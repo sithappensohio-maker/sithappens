@@ -183,14 +183,31 @@ def test_booking_holds_the_time_unpaid_and_paying_confirms_it_once(sent):
         assert len([m for m in sent if m["slug"] == "client_booking_approved"]) == 1
 
 
+def _video_line(day):
+    """What Finance shows on its "Video Sessions" line: (this week's tile, the range total)."""
+    week = run(server.weekly_summary(OWNER, ref_date=day))
+    tile = next((b for b in week["by_service"] if b["name"] == "Video Sessions"), {"total": 0.0, "count": 0})
+    assert week["video_sessions_total"] == tile["total"] and week["video_sessions_count"] == tile["count"]
+    return tile["total"], tile["count"], run(server.summary_range(OWNER, start_date=day, end_date=day))["video_sessions_total"]
+
+
 def test_the_income_is_filed_once_not_as_merchandise_and_done_adds_nothing():
+    today = server.business_today().isoformat()
     with _buyer() as user:
+        before = _video_line(today)
         booked = _book(user, _wednesday())
         order, _, _ = _pay(user, booked)
         rows = run(server.db.retail_sales.find({"shop_order_id": order["id"]}, {"_id": 0}).to_list(10))
         assert [(r["source_kind"], r["amount"], r.get("tax_amount")) for r in rows] == [("tab_payment", 50.0, 0.0)]
         assert rows[0]["payment_id"] and "Video Help Session" in rows[0]["description"]
-        assert server._finance_income_category(rows[0]) == "account_payments"
+        # Finance gives video sessions a line of their own (it used to be lumped
+        # into "Invoice / Account Payments"), told by the session the row paid for.
+        assert rows[0]["video_booking_id"] == booked["id"]
+        assert server._finance_income_category(rows[0]) == "video_sessions"
+        assert server.FINANCE_INCOME_CATEGORY_LABELS["video_sessions"] == "Video Sessions"
+        assert server._finance_income_category({"source_kind": "tab_payment", "amount": 20.0}) == "account_payments"
+        after = _video_line(today)
+        assert (round(after[0] - before[0], 2), after[1] - before[1], round(after[2] - before[2], 2)) == (50.0, 1, 50.0)
         # "Session done" closes it with no money on the booking: nothing is counted twice.
         run(server.db.bookings.update_one({"id": booked["id"]}, {"$set": {"date": server.business_today().isoformat()}}))
         done = run(server.admin_video_session_done(booked["id"], OWNER))

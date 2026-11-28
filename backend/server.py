@@ -35880,6 +35880,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "training_programs": "Training Programs",
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
+    "video_sessions": "Video Sessions",
     "refunds_reversals": "Refunds & reversals",
 }
 
@@ -35912,7 +35913,11 @@ def _finance_income_category(row: Dict[str, Any]) -> str:
     if kind == "payment_plan_installment":
         return "payment_plans"
     if kind in ("invoice_payment", "tab_payment", "stripe_online_payment"):
-        return "account_payments"
+        # A Video Help Session's payment (online, or taken in person) is
+        # written as a payment toward a service, and carries the session it
+        # paid for. That marker — not its wording — gives it its own line, so
+        # every such row ever written is filed there, old ones included.
+        return "video_sessions" if row.get("video_booking_id") else "account_payments"
     return "retail"  # POS/manual merchandise, incl. shop_order
 
 
@@ -36210,7 +36215,9 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         # sales tax, so the projection must carry the tax decomposition.
         # gift_card_funded likewise — the revenue helper subtracts it, and an
         # omitted field reads as zero, double-counting every redemption.
-        {"_id": 0, "amount": 1, "source_kind": 1, "tax_amount": 1, "gift_card_funded": 1},
+        # video_booking_id too: it is what files a video session's payment on
+        # its own line (_finance_income_category); dropped, it reads as a tab payment.
+        {"_id": 0, "amount": 1, "source_kind": 1, "tax_amount": 1, "gift_card_funded": 1, "video_booking_id": 1},
     )]
     # Step 4B-4 — magnitude of this week's refund/void/reversal rows (any
     # negative retail row, matching the register's bucketing rule) so the
@@ -36245,6 +36252,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     plan_revenue_count = len(cat_rows.get("payment_plans", []))
     account_payments_total = _cat_total("account_payments")
     account_payments_count = len(cat_rows.get("account_payments", []))
+    video_sessions_total = _cat_total("video_sessions")
+    video_sessions_count = len(cat_rows.get("video_sessions", []))
     reversals_signed_total = _cat_total("refunds_reversals")
     reversals_count = len(cat_rows.get("refunds_reversals", []))
     # Identity: the categories partition retail_rows_all, so this equals the
@@ -36270,6 +36279,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # NEGATIVE line (never a positive revenue category).
     if account_payments_total > 0 or account_payments_count > 0:
         by_service["__account_payments"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["account_payments"], "count": account_payments_count, "total": account_payments_total}
+    if video_sessions_total > 0 or video_sessions_count > 0:
+        by_service["__video_sessions"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["video_sessions"], "count": video_sessions_count, "total": video_sessions_total}
     if reversals_count > 0:
         by_service["__refunds_reversals"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["refunds_reversals"], "count": reversals_count, "total": reversals_signed_total}
 
@@ -36277,7 +36288,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # so roll them into both `completed_total` AND `paid_total` so the
     # Paid/Unpaid split stays mathematically honest.
     completed_total += other_revenue_total
-    completed_count += retail_count + credit_pack_sales_count + training_revenue_count + plan_revenue_count + account_payments_count + reversals_count
+    completed_count += (retail_count + credit_pack_sales_count + training_revenue_count + plan_revenue_count
+                        + account_payments_count + video_sessions_count + reversals_count)
     paid_total += other_revenue_total
 
     # Unpaid = what this week's completed visits still owe, by the same rule as
@@ -36327,6 +36339,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         # Step 4B-5 — categories that used to be folded into retail_total.
         "account_payments_total": account_payments_total,
         "account_payments_count": account_payments_count,
+        "video_sessions_total": video_sessions_total,
+        "video_sessions_count": video_sessions_count,
         "service_total": round(completed_total - other_revenue_total, 2),
         # Step 4B-4 — gross_total used to be a copy of completed_total (net of
         # refunds/voids) wearing the wrong name. It is now TRUE gross: positive
@@ -36449,6 +36463,7 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
     credit_pack_sales_total = _range_cat_total("credit_packs")
     payment_plans_total = _range_cat_total("payment_plans")
     account_payments_total = _range_cat_total("account_payments")
+    video_sessions_total = _range_cat_total("video_sessions")
     refunds_reversals_signed = _range_cat_total("refunds_reversals")
     # RH1 — business revenue for the whole window, sales tax excluded.
     other_revenue_total = round(other_revenue_total, 2)
@@ -36512,6 +36527,7 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
         "credit_pack_sales_total": credit_pack_sales_total,
         "payment_plans_total": payment_plans_total,
         "account_payments_total": account_payments_total,
+        "video_sessions_total": video_sessions_total,
         "refunds_reversals_total": round(-refunds_reversals_signed, 2),
         # RH1 — pass-through liability, reported beside revenue, never inside it.
         "sales_tax_collected": round(range_sales_tax_collected + booking_sales_tax_collected, 2),
@@ -37041,7 +37057,7 @@ async def analytics_overview(
     # the whole mix total negative and invert every percentage.
     retail_rows_for_mix = await db.retail_sales.find(
         {"date": {"$gte": year_start, "$lte": year_end}},
-        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1},
+        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1, "video_booking_id": 1},
     ).to_list(50000)
     pack_service_for_mix = await _credit_pack_service_types(r.get("pack_id") for r in retail_rows_for_mix)
     retail_cat_totals: Dict[str, float] = {}
@@ -37314,7 +37330,7 @@ async def analytics_services(
 
     retail_rows_for_mix = await db.retail_sales.find(
         {"date": {"$gte": year_start, "$lte": year_end}},
-        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1, "date": 1},
+        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1, "date": 1, "video_booking_id": 1},
     ).to_list(50000)
     pack_service_for_mix = await _credit_pack_service_types(r.get("pack_id") for r in retail_rows_for_mix)
     retail_cat_totals: Dict[str, float] = {}
