@@ -41,6 +41,50 @@ export function missedOutcome(session) {
   return "They have already used their free new time, so this session will be forfeited and the payment kept. You can override that afterwards.";
 }
 
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
+// Paid at the desk in a way the app can't send back by itself (not online, not the card reader).
+const inPerson = (session) => !!session?.paid_how && !["online", "stripe_terminal"].includes(session.paid_how);
+
+// What cancelling will do with the money, said to staff BEFORE they press.
+export function cancelMoneyLine(session) {
+  if (!session?.paid) return "The time opens up again. Nothing is charged.";
+  if (inPerson(session)) return `The time opens up again. They paid ${usd(session.price)} in person, so you'll need to give it back.`;
+  if (session.paid_how === "stripe_terminal") return `The time opens up again. Their ${usd(session.price)} goes back to the card they paid with.`;
+  return `The time opens up again. Their ${usd(session.price)} goes back to their card.`;
+}
+
+// After a cancel or a refund, how the money went, in one line. `refund` is
+// what the server said: { state: sent | pending | manual | none, amount, in_person }.
+export function refundToast(refund, { client = false, done = "Video session cancelled" } = {}) {
+  const amount = usd(refund?.amount);
+  switch (refund?.state) {
+    case "sent":
+    case "pending":
+      if (client) return `Cancelled. Your ${amount} is on its way back to your card. It can take a few days to show.`;
+      return refund.state === "sent" ? `${done}. ${amount} refunded to their card.` : `${done}. ${amount} is on its way back to their card.`;
+    case "manual":
+      if (client) return `Cancelled. We'll refund your ${amount} and be in touch.`;
+      return refund.in_person
+        ? `${done}. Give back the ${amount} they paid in person, then press "Money given back".`
+        : `${done}, but the refund didn't go through by itself. Finish it in Shop → Online Orders.`;
+    default:
+      return done;
+  }
+}
+
+// On a staff row: how the money for a cancelled session stands, when there
+// is something to say. { tone, text }.
+export function refundNote(session) {
+  if (Number(session?.owed_back) > 0) return { tone: "orange", text: `Give back ${usd(session.owed_back)}: they paid in person` };
+  const amount = usd(session?.refund_amount);
+  switch (session?.refund_state) {
+    case "sent": return { tone: "lime", text: `Refunded ${amount}` };
+    case "pending": return { tone: "cyan", text: `Refund of ${amount} on its way to their card` };
+    case "manual": return { tone: "orange", text: `Refund of ${amount} still to do in Shop → Online Orders` };
+    default: return null;
+  }
+}
+
 // The staff list, grouped the way the screen shows it. `bucket` is set by the
 // backend: past (never wrapped up) · today · upcoming · waiting · finished.
 export const STAFF_SECTIONS = [

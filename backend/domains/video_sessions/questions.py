@@ -71,7 +71,7 @@ async def ask(g: dict, user: dict, *, dog_id: str, message: str) -> dict:
     client_id = user.get("client_id")
     if user.get("role") != "client" or not client_id:
         raise HTTPException(status_code=403, detail="Client account required")
-    cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+    cfg, svc = await sessions.live_config(g), await sessions.service(g)
     if not sessions.open_to_clients(cfg, svc):
         raise HTTPException(status_code=409, detail="Questions can't be sent here right now. Please message us instead.")
     message = str(message or "").strip()[:MESSAGE_MAX]

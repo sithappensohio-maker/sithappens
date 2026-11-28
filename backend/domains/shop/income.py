@@ -156,7 +156,7 @@ async def _insert_missing_units(db, rows: List[dict]) -> int:
 
 
 _ANCHOR_UNIT_FIELDS = ("source_kind", "description", "tax_amount", "tax_rate_pct", "shop_income_ref", "pack_id",
-                       "pack_name", "note", "program_id", "category", "notes")
+                       "pack_name", "note", "program_id", "category", "notes", "video_booking_id")
 
 
 async def _split_whole(db, anchor: dict, rows: List[dict]) -> bool:

@@ -1,10 +1,15 @@
 """Video Help Session routes — see domains/video_sessions/sessions.py for the rules."""
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from domains.video_sessions import around_call, clips, questions, sessions, shop_line
+from typing import List, Optional
+
+from domains.video_sessions import around_call, clips, in_person, meet, questions, sessions, shop_line
 
 
 class VideoSettingsIn(BaseModel):
@@ -13,6 +18,32 @@ class VideoSettingsIn(BaseModel):
     min_lead_hours: int = Field(default=12, ge=0, le=720)
     max_advance_days: int = Field(default=60, ge=1, le=365)
     hours: dict = Field(default_factory=dict)
+    clip_keep_days: int = Field(default=30, ge=1, le=3650)   # one of sessions.CLIP_KEEP_CHOICES
+
+
+class VideoTenderIn(BaseModel):
+    # One part of a payment split between ways of paying.
+    method: str = Field(min_length=2, max_length=20)
+    amount: float = Field(gt=0, le=100000)
+    tendered_amount: Optional[float] = Field(default=None, ge=0)
+    provider_ref: Optional[str] = Field(default=None, max_length=200)
+
+
+class VideoPayIn(BaseModel):
+    # Money taken in person (domains/video_sessions/in_person.py). Paid one
+    # way: `method`, and never an amount (the price is the one saved on the
+    # booking). Split between ways: `tenders`, whose amounts must add up to
+    # that price.
+    method: str = Field(default="", max_length=20)
+    tendered_amount: Optional[float] = Field(default=None, ge=0)   # cash only: what they handed over
+    provider_ref: Optional[str] = Field(default=None, max_length=200)   # card reader only: Stripe's id for the charge
+    tenders: Optional[List[VideoTenderIn]] = Field(default=None, max_length=4)
+    workstation_id: Optional[str] = Field(default=None, max_length=100)
+
+    def parts(self) -> list:
+        if self.tenders:
+            return [t.model_dump() for t in self.tenders]
+        return [{"method": self.method, "tendered_amount": self.tendered_amount, "provider_ref": self.provider_ref}]
 
 
 class VideoScheduleIn(BaseModel):
@@ -20,10 +51,15 @@ class VideoScheduleIn(BaseModel):
     dog_id: str
     date: str
     time: str
-    # Staff schedule free sessions; a paid one is booked and paid by the client.
+    # Staff schedule a session free, or take the money for it in person
+    # (`payment`). Otherwise a paid one is booked and paid by the client.
     free: bool = False
     free_reason: str = Field(default="", max_length=300)
     notes: str = Field(default="", max_length=1000)
+    payment: Optional[VideoPayIn] = None
+    # About to be paid on the card reader: book it unpaid, holding its time,
+    # so the reader is only charged for a time that is really theirs.
+    hold_for_payment: bool = False
 
 
 class VideoBookIn(BaseModel):
@@ -89,7 +125,7 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
     @api.get("/video-sessions/info")
     async def video_session_info(user: dict = Depends(get_current_user)):
         """What a video session is and whether clients can book one now."""
-        cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+        cfg, svc = await sessions.live_config(g), await sessions.service(g)
         return {
             "available": sessions.open_to_clients(cfg, svc),
             "name": svc.get("name") or sessions.NAME, "description": svc.get("description") or "",
@@ -234,15 +270,31 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         _need(user, "booking_edit")
         out = await sessions.staff_list(g)
         out["can_make_free"] = bool(g["_perms_for"](user).get("pricing"))
+        out["can_take_payments"] = bool(g["_perms_for"](user).get("take_payments"))
+        status = await meet.status(g)   # so the screen can say when Google needs connecting again
+        out["meet"] = {"connected": status["connected"], "needs_reconnect": status["needs_reconnect"],
+                       "last_error": status["last_error"]}
         out["questions"] = await questions.staff_list(g)   # "I need help" from clients
         return out
 
     @api.post("/admin/video-sessions")
     async def admin_schedule_video_session(body: VideoScheduleIn, user: dict = Depends(staff_only)):
         _need(user, "booking_edit")
+        if sum(map(bool, (body.free, body.payment, body.hold_for_payment))) > 1:
+            raise HTTPException(status_code=400, detail="A session is either free or paid for, not both.")
+        if body.hold_for_payment:   # the card reader comes next ("Take payment")
+            _need(user, "take_payments")
+            return await _staff_view(await in_person.hold(
+                g, user, client_id=body.client_id, dog_id=body.dog_id, day=body.date, when=body.time, notes=body.notes))
+        if body.payment:   # paid at the desk, now
+            _need(user, "take_payments")
+            done = await in_person.schedule_and_pay(
+                g, user, client_id=body.client_id, dog_id=body.dog_id, day=body.date, when=body.time, notes=body.notes,
+                tenders=body.payment.parts(), workstation_id=body.payment.workstation_id)
+            return await _paid_view(done)
         if not body.free:
-            raise HTTPException(status_code=400, detail="A paid video session is booked and paid for by the client online. "
-                                                        "Tick Free to schedule one at no charge.")
+            raise HTTPException(status_code=400, detail="Choose how this session is settled: take payment for it now, or "
+                                                        "make it free. (A client can also book and pay for one online.)")
         _need(user, "pricing")   # giving a session away is a price decision
         booking = await sessions.schedule_free(
             g, client_id=body.client_id, dog_id=body.dog_id, day=body.date, when=body.time,
@@ -260,6 +312,34 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
     async def _staff_view(booking: dict) -> dict:
         cfg = sessions.config(await g["get_settings"]())
         return sessions.view(g, booking, join_url=cfg["join_url"], staff=True)
+
+    async def _paid_view(done: dict) -> dict:
+        """The session after money changed hands in person, with what the desk needs: change, and the drawer."""
+        return {**await _staff_view(done["booking"]), "taken": {
+            "amount": done["amount"], "change": done.get("change"), "pos_open_drawer_token": done.get("open_drawer_token"),
+            "pos_print_receipt_token": done.get("print_receipt_token"), "receipt_id": done.get("receipt_id")}}
+
+    @api.post("/admin/video-sessions/{booking_id}/pay")
+    async def admin_video_session_pay(booking_id: str, body: VideoPayIn, user: dict = Depends(staff_only)):
+        """Take a session's price in person (one a client booked and hasn't paid for yet)."""
+        _need(user, "booking_edit")
+        _need(user, "take_payments")
+        return await _paid_view(await in_person.pay(g, booking_id, user, tenders=body.parts(), workstation_id=body.workstation_id))
+
+    @api.post("/admin/video-sessions/{booking_id}/receipt/print-token")
+    async def admin_video_session_receipt_print_token(booking_id: str, user: dict = Depends(staff_only)):
+        """A fresh token that prints the desk payment's receipt on the front-desk printer (a reprint)."""
+        _need(user, "booking_edit")
+        _need(user, "take_payments")
+        return await in_person.print_token(g, booking_id)
+
+    @api.post("/admin/video-sessions/{booking_id}/money-given-back")
+    async def admin_video_session_money_given_back(booking_id: str, body: VideoPayIn, user: dict = Depends(staff_only)):
+        """A cancelled session that was paid in person: staff have handed the money back."""
+        _need(user, "booking_edit")
+        _need(user, "take_payments")
+        return await _paid_view({**await in_person.give_back(
+            g, booking_id, user, method=body.method, workstation_id=body.workstation_id), "change": None})
 
     @api.post("/admin/video-sessions/{booking_id}/notes")
     async def admin_video_session_notes(booking_id: str, body: VideoNotesIn, user: dict = Depends(staff_only)):
@@ -287,20 +367,60 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         _need(user, "pricing")   # keeping or returning a payment is a price decision
         return await _staff_view(await sessions.override(g, booking_id, user, action=body.action, reason=body.reason))
 
-    @api.get("/admin/video-sessions/settings")
-    async def admin_video_session_settings(user: dict = Depends(settings_admin)):
-        cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+    async def _settings_view() -> dict:
+        cfg, svc = await sessions.live_config(g), await sessions.service(g)
         return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
                 "service_active": svc.get("active") is not False,
-                "open_to_clients": sessions.open_to_clients(cfg, svc)}
+                "open_to_clients": sessions.open_to_clients(cfg, svc),
+                "clip_keep_choices": list(sessions.CLIP_KEEP_CHOICES),
+                "meet": await meet.status(g)}   # Google connection: facts only, never the key
+
+    @api.get("/admin/video-sessions/settings")
+    async def admin_video_session_settings(user: dict = Depends(settings_admin)):
+        return await _settings_view()
 
     @api.put("/admin/video-sessions/settings")
     async def admin_save_video_session_settings(body: VideoSettingsIn, user: dict = Depends(settings_admin)):
-        cfg = await sessions.save_settings(g, body.model_dump())
-        svc = await sessions.service(g)
-        return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
-                "service_active": svc.get("active") is not False,
-                "open_to_clients": sessions.open_to_clients(cfg, svc)}
+        await sessions.save_settings(g, body.model_dump())
+        return await _settings_view()
+
+    # ------------------------------- a Meet link per session (meet.py)
+
+    def _owner_only(user: dict) -> None:
+        # Connecting hands this app a lasting key to the owner's Google
+        # account, so it is the owner's login only, whatever a staff
+        # member's permissions say.
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only the owner's login can connect or disconnect Google.")
+
+    @api.post("/admin/video-sessions/meet/connect")
+    async def admin_video_meet_connect(user: dict = Depends(settings_admin)):
+        """Where to send the owner's browser so Google can ask them to allow Meet links."""
+        _owner_only(user)
+        return {"url": meet.connect_url(g, user)}
+
+    @api.post("/admin/video-sessions/meet/disconnect")
+    async def admin_video_meet_disconnect(user: dict = Depends(settings_admin)):
+        _owner_only(user)
+        await meet.disconnect(g)
+        return await _settings_view()
+
+    @api.get("/video-sessions/meet/callback")
+    async def video_meet_callback(code: str = Query(default=""), state: str = Query(default=""),
+                                  error: str = Query(default="")):
+        """Google sends the owner's browser back here. No login is sent with
+        a redirect, so the signed `state` is what proves who started it.
+        Always ends on the Video Sessions screen, which says how it went."""
+        back = f"{meet.app_url()}/admin/training/video"
+        if error or not code:
+            why = "You didn't allow it on Google's screen, so nothing was connected." if error == "access_denied" \
+                else "Google didn't finish the sign-in. Please press Connect again."
+            return RedirectResponse(f"{back}?{urlencode({'meet': 'failed', 'why': why})}", status_code=303)
+        try:
+            await meet.finish_connect(g, code=code, state=state)
+        except meet.MeetError as exc:
+            return RedirectResponse(f"{back}?{urlencode({'meet': 'failed', 'why': str(exc)})}", status_code=303)
+        return RedirectResponse(f"{back}?meet=connected", status_code=303)
 
     return {
         "video_session_info": video_session_info, "video_session_slots": video_session_slots,
@@ -322,4 +442,9 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         "admin_override_video_session": admin_override_video_session, "portal_move_video_session": portal_move_video_session,
         "admin_video_session_settings": admin_video_session_settings,
         "admin_save_video_session_settings": admin_save_video_session_settings,
+        "admin_video_session_pay": admin_video_session_pay,
+        "admin_video_session_money_given_back": admin_video_session_money_given_back,
+        "admin_video_session_receipt_print_token": admin_video_session_receipt_print_token,
+        "admin_video_meet_connect": admin_video_meet_connect, "admin_video_meet_disconnect": admin_video_meet_disconnect,
+        "video_meet_callback": video_meet_callback,
     }

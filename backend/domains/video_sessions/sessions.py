@@ -87,6 +87,11 @@ JOIN_LATE_MINUTES = 60         # ...and this long after the session's end
 HOLD_MINUTES = 15              # an unpaid client booking keeps its time this long to reach the card page
 HOLD_PAST_CARD_PAGE_SECONDS = 600   # ...and, once there, this long past the card page's own expiry
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# How long a client's video is kept after its session is over (or its
+# question answered) — the owner's choice in Setup. Videos are big files and
+# are not in the nightly backup (clips.py says why), so this is also how
+# much disk they are allowed to take.
+CLIP_KEEP_CHOICES = (30, 90, 180, 365)
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _log = logging.getLogger(__name__)
@@ -126,7 +131,17 @@ def default_hours() -> dict:
 def default_settings() -> dict:
     """Settings → video_sessions. No join link yet, so nothing is offered to
     clients until the owner saves one."""
-    return {"enabled": True, "join_url": "", "min_lead_hours": 12, "max_advance_days": 60, "hours": default_hours()}
+    return {"enabled": True, "join_url": "", "min_lead_hours": 12, "max_advance_days": 60, "hours": default_hours(),
+            "clip_keep_days": CLIP_KEEP_CHOICES[0]}
+
+
+def clean_keep_days(raw: Any) -> int:
+    """One of the offered choices; anything else is the shortest."""
+    try:
+        days = int(raw)
+    except (TypeError, ValueError):
+        return CLIP_KEEP_CHOICES[0]
+    return days if days in CLIP_KEEP_CHOICES else CLIP_KEEP_CHOICES[0]
 
 
 def config(settings: Optional[dict]) -> dict:
@@ -139,7 +154,19 @@ def config(settings: Optional[dict]) -> dict:
         "min_lead_hours": _int(saved.get("min_lead_hours"), 12, 0, 24 * 30),
         "max_advance_days": _int(saved.get("max_advance_days"), 60, 1, 365),
         "hours": hours,
+        "clip_keep_days": clean_keep_days(saved.get("clip_keep_days")),
+        # Whether each session gets a Meet link of its own (Google connected:
+        # meet.py). Not a saved setting; `live_config` fills it in.
+        "own_links": False,
     }
+
+
+async def live_config(g: dict, settings: Optional[dict] = None) -> dict:
+    """`config`, plus whether Google is connected right now."""
+    from domains.video_sessions import meet   # late: keeps this module importable on its own
+    cfg = config(settings if settings is not None else await g["get_settings"]())
+    cfg["own_links"] = await meet.connected(g)
+    return cfg
 
 
 def clean_join_url(raw: Optional[str]) -> str:
@@ -180,6 +207,7 @@ async def save_settings(g: dict, body: dict) -> dict:
         "min_lead_hours": _int(body.get("min_lead_hours"), 12, 0, 24 * 30),
         "max_advance_days": _int(body.get("max_advance_days"), 60, 1, 365),
         "hours": clean_hours(body.get("hours")),
+        "clip_keep_days": clean_keep_days(body.get("clip_keep_days")),
     }
     await g["db"].settings.update_one({"id": "global"}, {"$set": {"video_sessions": cfg}})
     return cfg
@@ -223,8 +251,15 @@ def minutes_of(svc: dict) -> int:
 
 
 def open_to_clients(cfg: dict, svc: dict) -> bool:
-    """Clients can book only once there is a call link to send them."""
-    return bool(cfg["enabled"] and cfg["join_url"] and svc.get("active") is not False)
+    """Clients can book only once there is a call link to send them: the
+    saved one, or one made per session (pass a `live_config`)."""
+    return bool(cfg["enabled"] and (cfg["join_url"] or cfg.get("own_links")) and svc.get("active") is not False)
+
+
+def link_of(booking: dict, saved_link: str) -> str:
+    """The call link for THIS session: its own Meet link when it has one,
+    else the link saved in Setup."""
+    return str((booking.get("video") or {}).get("meet_url") or saved_link or "")
 
 
 # ───────────────────────────────────────────── a session's state
@@ -302,6 +337,7 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
     says whether it is time yet."""
     v = booking.get("video") or {}
     can_join = join_open(g, booking, now)
+    join_url = link_of(booking, join_url)
     out = {
         "id": booking.get("id"), "date": booking.get("date"), "time": booking.get("time"),
         "date_label": pretty_date(booking.get("date")), "time_label": pretty_time(booking.get("time") or ""),
@@ -318,6 +354,9 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
         "has_clip": bool(v.get("clip_media_id")), "clip_filename": v.get("clip_filename") or "",
         "clip_size_bytes": int(v.get("clip_size_bytes") or 0),
         "summary": v.get("summary") or "",   # what the trainer wrote FOR the client
+        # Money going back after a cancel: "" · sent · pending · manual (a person must do it).
+        "refund_state": "sent" if v.get("refunded") else str((v.get("refund") or {}).get("state") or ""),
+        "refund_amount": round(float((v.get("refund") or {}).get("amount") or 0), 2),
     }
     if staff:
         out.update({
@@ -329,8 +368,31 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
             "new_times_left": new_times_left(booking) if v.get("paid") else 0,
             "missed": list(v.get("missed") or []), "overrides": list(v.get("overrides") or []),
             "has_started": has_started(g, booking, now),
+            "own_link": bool(v.get("meet_url")),   # a Meet link made for this session alone
+            # How it was paid: "online", or the way the money was taken in person.
+            "paid_how": (v.get("paid_in_person") or {}).get("method") or ("online" if v.get("paid") else ""),
+            # A payment split between ways: each part, for the row to say.
+            "paid_parts": [{"method": p.get("method"), "amount": round(float(p.get("amount") or 0), 2)}
+                           for p in ((v.get("paid_in_person") or {}).get("tenders") or [])],
+            # The desk payment's receipt (view / print / email), when it has one.
+            "receipt_id": (v.get("paid_in_person") or {}).get("receipt_id") or "",
+            # A cancelled session paid in person: what staff still have to hand back.
+            "owed_back": _owed_back(booking),
+            # The card company is questioning a card-reader payment for this session.
+            "dispute_status": str((v.get("dispute") or {}).get("status") or ""),
         })
     return out
+
+
+def _owed_back(booking: dict) -> float:
+    """What a person still has to hand back for a cancelled session paid in
+    person (any card-reader part has already gone back to its card)."""
+    v = booking.get("video") or {}
+    stamp, refund = v.get("paid_in_person") or {}, v.get("refund") or {}
+    waiting = booking.get("status") == "cancelled" and refund.get("state") == "manual"
+    if not stamp or v.get("refunded") or not waiting:
+        return 0.0
+    return round(float(refund.get("amount") if refund.get("amount") is not None else stamp.get("amount") or 0), 2)
 
 
 def has_started(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
@@ -354,7 +416,7 @@ async def day_slots(g: dict, day: str, *, staff: bool, exclude_id: Optional[str]
     day = the_date.isoformat()
     await release_lapsed(g)
     settings = await g["get_settings"]()
-    cfg, svc = config(settings), await service(g)
+    cfg, svc = await live_config(g, settings), await service(g)
     minutes = minutes_of(svc)
     out = {"date": day, "duration_minutes": minutes, "closed": True, "slots": []}
     now = datetime.now(g["BUSINESS_TZ"])
@@ -472,8 +534,7 @@ async def schedule_free(g: dict, *, client_id: str, dog_id: str, day: str, when:
         video={"free": True, "free_reason": str(reason or "").strip()[:300], "free_by": user.get("id"),
                "free_by_name": _who(user), "free_at": g["now_iso"](), "booked_by": "staff",
                "scheduled_by": user.get("id"), "scheduled_by_name": _who(user)})
-    await send_confirmation(g, booking)
-    return booking
+    return await send_confirmation(g, booking)
 
 
 async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: str, notes: str = "") -> dict:
@@ -484,7 +545,7 @@ async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: st
     if user.get("role") != "client" or not client_id:
         raise HTTPException(status_code=403, detail="Client account required")
     settings = await g["get_settings"]()
-    cfg, svc = config(settings), await service(g)
+    cfg, svc = await live_config(g, settings), await service(g)
     if not open_to_clients(cfg, svc):
         raise BookingBlocked(409, "Video sessions can't be booked online right now. Please message us and we'll set one up.",
                              code="service_not_online", action="contact_us")
@@ -500,21 +561,50 @@ async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: st
         video = {"booked_by": "client", "hold_until": utc_in(HOLD_MINUTES * 60)}
     booking = await create(g, client_id=client_id, dog_id=dog_id, day=day, when=when, notes=notes, staff=False, video=video)
     if confirmed(booking):
-        await send_confirmation(g, booking)
+        booking = await send_confirmation(g, booking)
     return booking
 
 
-async def send_confirmation(g: dict, booking: dict) -> None:
-    """The booking-confirmed email, with the call link. Sent once a session
-    is confirmed (scheduled free, or paid). Never fails the booking."""
+async def ensure_link(g: dict, booking: dict) -> dict:
+    """Give a confirmed session a Meet link of its own, if Google is
+    connected and it has none yet (meet.py). Returns the booking as it now
+    is. Never raises: without a link of its own the session simply uses the
+    one saved in Setup."""
+    v = booking.get("video") or {}
+    if v.get("meet_url") or booking.get("status") != "approved" or not confirmed(booking):
+        return booking
+    try:
+        from domains.video_sessions import meet   # late: keeps this module importable on its own
+        made = await meet.link_for_session(g, booking)
+        if not made:
+            return booking
+        fields = {"meet_url": made["url"], "meet_space": made["space"], "meet_made_at": g["now_iso"]()}
+        res = await g["db"].bookings.update_one(
+            {"id": booking["id"], FLAG: True, "video.meet_url": {"$exists": False}},
+            {"$set": {f"video.{k}": val for k, val in fields.items()}})
+        if res.matched_count != 1:   # another request gave it one first: use that
+            saved = await g["db"].bookings.find_one({"id": booking["id"]}, {"_id": 0, "video": 1})
+            fields = {k: ((saved or {}).get("video") or {}).get(k) for k in fields}
+        return {**booking, "video": {**v, **{k: val for k, val in fields.items() if val}}}
+    except Exception as exc:
+        _log.warning("could not give video session %s its own call link: %s", booking.get("id"), exc)
+        return booking
+
+
+async def send_confirmation(g: dict, booking: dict) -> dict:
+    """A session is confirmed (scheduled free, paid, or moved): give it its
+    own call link if Google is connected, then send the booking-confirmed
+    email with the link in it. Returns the booking as it now is. Never
+    fails the booking."""
+    booking = await ensure_link(g, booking)
     try:
         client = await g["db"].clients.find_one({"id": booking.get("client_id")}, {"_id": 0})
-        if not client or not client.get("email"):
-            return
-        cfg = config(await g["get_settings"]())
-        await g["notify_client_booking_approved"]({**booking, "video_join_url": cfg["join_url"]}, client)
+        if client and client.get("email"):
+            cfg = config(await g["get_settings"]())
+            await g["notify_client_booking_approved"]({**booking, "video_join_url": link_of(booking, cfg["join_url"])}, client)
     except Exception as exc:
         _log.warning("video session confirmation email failed for %s: %s", booking.get("id"), exc)
+    return booking
 
 
 # ───────────────────────────────────────────── finishing one
@@ -535,8 +625,8 @@ async def mark_done(g: dict, booking_id: str, user: dict) -> dict:
     if booking.get("status") != "approved":
         raise HTTPException(status_code=409, detail="This video session was cancelled, so it can't be marked done.")
     if not confirmed(booking):
-        raise HTTPException(status_code=409, detail="This video session hasn't been paid for yet. Ask the client to pay "
-                                                    "online first, or make it free.")
+        raise HTTPException(status_code=409, detail="This video session hasn't been paid for yet. Take payment for it, "
+                                                    "or ask the client to pay online.")
     today = g["business_today"]().isoformat()
     if str(booking.get("date") or "") > today:
         raise HTTPException(status_code=409, detail=f"This video session is on {pretty_date(booking.get('date'))}. "
@@ -587,9 +677,19 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     if (booking.get("video") or {}).get("paid"):
-        from domains.video_sessions import shop_line   # late: shop_line imports this module
-        await shop_line.on_cancelled(g, booking)
+        done["refund"] = await money_back(g, booking, user)   # tells the screen how the refund went
     return done
+
+
+async def money_back(g: dict, booking: dict, user: dict, why: str = "") -> dict:
+    """A paid session was cancelled: get the money back to the client.
+    Paid online, or on the card reader → refunded to the card by itself
+    (shop_line, in_person). Paid in person any other way → the app can't
+    hand cash back, so staff are shown that they must (in_person). Returns {"state": sent|pending|manual|none, "amount", …}."""
+    from domains.video_sessions import in_person, shop_line   # late: both import this module
+    if (booking.get("video") or {}).get("paid_in_person"):
+        return await in_person.on_cancelled(g, booking, user)
+    return await shop_line.refund_cancelled(g, booking, user, why=why)
 
 
 async def _client_notice(g: dict, booking: dict) -> tuple:
@@ -688,8 +788,7 @@ async def move(g: dict, booking_id: str, user: dict, *, day: str, when: str) -> 
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     after = await get(g, booking_id)
-    await send_confirmation(g, after)
-    return after
+    return await send_confirmation(g, after)
 
 
 OVERRIDES = ("allow_new_time", "forfeit", "refund")
@@ -702,7 +801,7 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
       allow_new_time  one more free new time — also reopens a session that
                       was forfeited or closed as missed
       forfeit         close it now and keep the payment (no new time)
-      refund          close it and send its online order for a refund
+      refund          close it and send the payment back to the card
     """
     if action not in OVERRIDES:
         raise HTTPException(status_code=400, detail="Unknown override.")
@@ -738,7 +837,7 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
                   "$unset": {"video.needs_new_time": ""}}
     else:   # refund
         if not v.get("paid"):
-            raise HTTPException(status_code=409, detail="This video session wasn't paid for online, so there is nothing to refund.")
+            raise HTTPException(status_code=409, detail="This video session was free, so there is nothing to refund.")
         update = {"$set": {"status": "cancelled", "video.refund_requested": entry["at"],
                            **({} if closed else {"cancelled_at": entry["at"]})},
                   "$unset": {"video.needs_new_time": ""}}
@@ -748,8 +847,8 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     after = await get(g, booking_id)
     if action == "refund":
-        from domains.video_sessions import shop_line   # late: shop_line imports this module
-        await shop_line.on_cancelled(g, after, why=f"The owner chose to refund it: {reason}")
+        await money_back(g, after, user, why=f"The owner chose to refund it: {reason}")
+        after = await get(g, booking_id)   # now carries how the refund went
     return after
 
 
@@ -762,7 +861,7 @@ async def staff_list(g: dict) -> dict:
     await release_lapsed(g)
     today = g["business_today"]().isoformat()
     since = (g["business_today"]() - timedelta(days=30)).isoformat()
-    cfg = config(await g["get_settings"]())
+    cfg = await live_config(g)
     rows = await g["db"].bookings.find(
         {FLAG: True, "$or": [{"status": "approved"}, {"date": {"$gte": since}}]}, {"_id": 0},
     ).sort([("date", 1), ("time", 1)]).to_list(None)
@@ -782,7 +881,7 @@ async def staff_list(g: dict) -> dict:
         live = s["status"] == "approved"
         s["bucket"] = ("waiting" if s["needs_new_time"] else
                        "past" if s["date"] < today else "today" if s["date"] == today else "upcoming") if live else "finished"
-    return {"today": today, "join_url": cfg["join_url"], "sessions": sessions}
+    return {"today": today, "join_url": cfg["join_url"], "own_links": cfg["own_links"], "sessions": sessions}
 
 
 async def client_list(g: dict, client_id: str) -> List[dict]:

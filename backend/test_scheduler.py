@@ -241,7 +241,7 @@ def test_scheduler_jobs_and_status_endpoint():
     assert names == ["daily_jobs", "archive_bookings", "trophy_recheck", "recurring_auto_extend", "auto_backup",
                      "practice_reminders", "announcement_broadcast_resume", "shop_abandoned_checkouts", "audit_log_secret_scrub", "reopened_bill_rebuild",
                      "gift_card_funding_spread", "friends_family_group_bills", "shop_income_split", "archive_sync", "prepaid_session_close",
-                     "school_enrollment_mirror_sync"]
+                     "school_enrollment_mirror_sync", "printify_outbox", "video_clip_prune"]
     st = run(server.admin_scheduler_status(_admin_user()))
     assert st["enabled"] is False, "_test_env disables the loop for tests"
     assert st["jobs"] == names and "lease" in st and "markers" in st

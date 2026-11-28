@@ -286,7 +286,8 @@ async def run_appointment_reminder_job(db) -> dict:
             v = booking.get("video") or {}
             if not (v.get("free") or v.get("paid")):
                 continue  # not paid for yet: it is not happening until it is
-            booking["video_join_url"] = str((settings.get("video_sessions") or {}).get("join_url") or "")
+            # Its own Meet link when it has one, else the link saved in Setup.
+            booking["video_join_url"] = str(v.get("meet_url") or (settings.get("video_sessions") or {}).get("join_url") or "")
         key = f"appointment_reminder:{booking.get('id')}"
         if await _already_notified(db, key):
             skipped += 1

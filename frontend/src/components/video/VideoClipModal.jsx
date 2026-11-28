@@ -44,6 +44,16 @@ export default function VideoClipModal({ session, question, onClose }) {
         <video src={`${API_BASE}${clip.stream_path}`} controls playsInline preload="metadata" data-testid="video-clip-player"
                onError={() => setPlayError(true)} className="w-full max-h-[60vh] rounded-lg bg-black" />
       )}
+      {clip?.download_path && (
+        // Staff only (the server sends this link to nobody else): the video is
+        // cleared after the keep time and is not in the backups.
+        <p className="text-[14px] text-shTextMuted mt-3" data-testid="video-clip-keep">
+          <a href={`${API_BASE}${clip.download_path}`} download className="underline text-shText font-bold" data-testid="video-clip-download">
+            <i className="fas fa-download mr-2" />Save a copy
+          </a>
+          {clip.keep_days ? ` · kept here for ${clip.keep_days === 365 ? "1 year" : `${clip.keep_days} days`} after the ${question ? "question is answered" : "session"}` : ""}
+        </p>
+      )}
       {playError && (
         <p className="text-[14px] text-shTextMuted mt-2" data-testid="video-clip-play-error">
           This browser couldn't play the video. Close this and open it again; if it still won't play, the file may be in a

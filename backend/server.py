@@ -89,6 +89,8 @@ from domains.school import ownership as school_ownership, curriculum_moves, stru
 from domains.school import removal as training_removal
 from domains.video_sessions import sessions as video_sessions_domain   # video calls: a booking with no dog on site
 from domains.video_sessions import shop_line as video_session_shop     # ...and its online payment, a Shop basket line
+from domains.video_sessions import clips as video_session_clips        # ...and the videos clients send with one
+from domains.video_sessions import in_person as video_session_desk     # ...and one paid for at the desk (its receipt)
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -8293,6 +8295,11 @@ async def _build_tab_payment_receipt_payload(ledger_id: str) -> dict:
     to a booking or invoice). Reads the payment_ledger row + client only."""
     row = await db.payment_ledger.find_one({"id": ledger_id}, {"_id": 0})
     if not row:
+        # A video session paid at the desk has this same kind of receipt (what was
+        # paid, how, change given) but no ledger row: it is not money toward a tab.
+        video_receipt = await video_session_desk.receipt_payload(globals(), ledger_id)
+        if video_receipt:
+            return video_receipt
         raise HTTPException(status_code=404, detail="Ledger row not found")
     client = await db.clients.find_one({"id": row.get("client_id")}, {"_id": 0, "name": 1})
     amount = round(abs(float(row.get("amount") or 0)), 2)
@@ -30710,6 +30717,7 @@ BACKUP_EXCLUDED = {
     "auto_backup_runs": "the backup system's own run history",
     "shop_events": "Shop analytics funnel that deletes itself after 180 days; Shop revenue lives on shop_orders",
     "restore_jobs": "the restore system's own job history and one-at-a-time lock",
+    "video_meet_connection": "the key to the owner's Google account for making Meet links: a secret, sealed with this server's own key, so a copy in a backup file would be a leak and unreadable anywhere else. Reconnect Google after a restore.",
 }
 # Collections whose primary key is a string `_id` (no separate `id` field).
 # These get special handling during export (we preserve `_id`) and restore
@@ -30953,6 +30961,9 @@ def _scheduler_jobs() -> List[job_scheduler.Job]:
         ("school_enrollment_mirror_sync", lambda: _run_once_per_business_day(school_mirror.SYNC_JOB, lambda: school_mirror.sync(db))),  # School HQ's copy (audit #54)
         # Queued Printify production orders — a no-op whenever PRINTIFY_API_KEY isn't set.
         ("printify_outbox", lambda: printify_client.process_outbox(db)),
+        # Clients' session videos past their keep time, and uploads nobody finished. It used to
+        # run only when someone opened Video Sessions, so an unvisited screen meant a filling disk.
+        ("video_clip_prune", lambda: _run_once_per_business_day("video_clip_prune", lambda: video_session_clips.prune(globals()))),
     ]
 
 
@@ -35879,6 +35890,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "training_programs": "Training Programs",
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
+    "video_sessions": "Video Sessions",
     "refunds_reversals": "Refunds & reversals",
 }
 
@@ -35911,7 +35923,11 @@ def _finance_income_category(row: Dict[str, Any]) -> str:
     if kind == "payment_plan_installment":
         return "payment_plans"
     if kind in ("invoice_payment", "tab_payment", "stripe_online_payment"):
-        return "account_payments"
+        # A Video Help Session's payment (online, or taken in person) is
+        # written as a payment toward a service, and carries the session it
+        # paid for. That marker — not its wording — gives it its own line, so
+        # every such row ever written is filed there, old ones included.
+        return "video_sessions" if row.get("video_booking_id") else "account_payments"
     return "retail"  # POS/manual merchandise, incl. shop_order
 
 
@@ -36100,8 +36116,11 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # "boarding" get merged into one bucket. Also lets us surface every
     # registered service category (e.g. Photography) even with 0 bookings
     # this week so the operator sees a complete picture.
+    # Not the Video Help Session row: a session's booking never carries money (its
+    # payment is the "Video Sessions" line below), so as a service tile it could
+    # only ever read "$0 (0)" beside the line that has the money.
     services_catalog = await db.services.find(
-        {"$or": [{"active": True}, {"active": {"$exists": False}}]},
+        {"$or": [{"active": True}, {"active": {"$exists": False}}], booking_guards.VIDEO_SESSION_ONLY: {"$ne": True}},
         {"_id": 0, "id": 1, "name": 1, "service_type": 1, "active": 1},
     ).to_list(200)
     # Group services per type so we can detect multi-service categories
@@ -36209,7 +36228,9 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         # sales tax, so the projection must carry the tax decomposition.
         # gift_card_funded likewise — the revenue helper subtracts it, and an
         # omitted field reads as zero, double-counting every redemption.
-        {"_id": 0, "amount": 1, "source_kind": 1, "tax_amount": 1, "gift_card_funded": 1},
+        # video_booking_id too: it is what files a video session's payment on
+        # its own line (_finance_income_category); dropped, it reads as a tab payment.
+        {"_id": 0, "amount": 1, "source_kind": 1, "tax_amount": 1, "gift_card_funded": 1, "video_booking_id": 1},
     )]
     # Step 4B-4 — magnitude of this week's refund/void/reversal rows (any
     # negative retail row, matching the register's bucketing rule) so the
@@ -36244,6 +36265,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     plan_revenue_count = len(cat_rows.get("payment_plans", []))
     account_payments_total = _cat_total("account_payments")
     account_payments_count = len(cat_rows.get("account_payments", []))
+    video_sessions_total = _cat_total("video_sessions")
+    video_sessions_count = len(cat_rows.get("video_sessions", []))
     reversals_signed_total = _cat_total("refunds_reversals")
     reversals_count = len(cat_rows.get("refunds_reversals", []))
     # Identity: the categories partition retail_rows_all, so this equals the
@@ -36269,6 +36292,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # NEGATIVE line (never a positive revenue category).
     if account_payments_total > 0 or account_payments_count > 0:
         by_service["__account_payments"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["account_payments"], "count": account_payments_count, "total": account_payments_total}
+    if video_sessions_total > 0 or video_sessions_count > 0:
+        by_service["__video_sessions"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["video_sessions"], "count": video_sessions_count, "total": video_sessions_total}
     if reversals_count > 0:
         by_service["__refunds_reversals"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["refunds_reversals"], "count": reversals_count, "total": reversals_signed_total}
 
@@ -36276,7 +36301,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # so roll them into both `completed_total` AND `paid_total` so the
     # Paid/Unpaid split stays mathematically honest.
     completed_total += other_revenue_total
-    completed_count += retail_count + credit_pack_sales_count + training_revenue_count + plan_revenue_count + account_payments_count + reversals_count
+    completed_count += (retail_count + credit_pack_sales_count + training_revenue_count + plan_revenue_count
+                        + account_payments_count + video_sessions_count + reversals_count)
     paid_total += other_revenue_total
 
     # Unpaid = what this week's completed visits still owe, by the same rule as
@@ -36326,6 +36352,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         # Step 4B-5 — categories that used to be folded into retail_total.
         "account_payments_total": account_payments_total,
         "account_payments_count": account_payments_count,
+        "video_sessions_total": video_sessions_total,
+        "video_sessions_count": video_sessions_count,
         "service_total": round(completed_total - other_revenue_total, 2),
         # Step 4B-4 — gross_total used to be a copy of completed_total (net of
         # refunds/voids) wearing the wrong name. It is now TRUE gross: positive
@@ -36448,6 +36476,7 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
     credit_pack_sales_total = _range_cat_total("credit_packs")
     payment_plans_total = _range_cat_total("payment_plans")
     account_payments_total = _range_cat_total("account_payments")
+    video_sessions_total = _range_cat_total("video_sessions")
     refunds_reversals_signed = _range_cat_total("refunds_reversals")
     # RH1 — business revenue for the whole window, sales tax excluded.
     other_revenue_total = round(other_revenue_total, 2)
@@ -36511,6 +36540,7 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
         "credit_pack_sales_total": credit_pack_sales_total,
         "payment_plans_total": payment_plans_total,
         "account_payments_total": account_payments_total,
+        "video_sessions_total": video_sessions_total,
         "refunds_reversals_total": round(-refunds_reversals_signed, 2),
         # RH1 — pass-through liability, reported beside revenue, never inside it.
         "sales_tax_collected": round(range_sales_tax_collected + booking_sales_tax_collected, 2),
@@ -37040,7 +37070,7 @@ async def analytics_overview(
     # the whole mix total negative and invert every percentage.
     retail_rows_for_mix = await db.retail_sales.find(
         {"date": {"$gte": year_start, "$lte": year_end}},
-        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1},
+        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1, "video_booking_id": 1},
     ).to_list(50000)
     pack_service_for_mix = await _credit_pack_service_types(r.get("pack_id") for r in retail_rows_for_mix)
     retail_cat_totals: Dict[str, float] = {}
@@ -37313,7 +37343,7 @@ async def analytics_services(
 
     retail_rows_for_mix = await db.retail_sales.find(
         {"date": {"$gte": year_start, "$lte": year_end}},
-        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1, "date": 1},
+        {"_id": 0, "amount": 1, "tax_amount": 1, "source_kind": 1, "gift_card_funded": 1, "pack_id": 1, "date": 1, "video_booking_id": 1},
     ).to_list(50000)
     pack_service_for_mix = await _credit_pack_service_types(r.get("pack_id") for r in retail_rows_for_mix)
     retail_cat_totals: Dict[str, float] = {}
@@ -42303,6 +42333,13 @@ async def _handle_stripe_dispute_event(dispute_obj: dict) -> None:
             {"$set": {"stripe_dispute_id": dispute_id, "stripe_dispute_status": status,
                       "stripe_disputed_amount": amount, "updated_at": ts}},
         )
+        # A card-reader payment for a video session: say so on the session too,
+        # so whoever opens Video Sessions sees the card company is questioning it.
+        video_booking_id = (payment.get("source") or {}).get("video_booking_id")
+        if video_booking_id:
+            await db.bookings.update_one(
+                {"id": video_booking_id, video_sessions_domain.FLAG: True},
+                {"$set": {"video.dispute": {"id": dispute_id, "status": status, "amount": amount, "at": ts}}})
     fresh = await db.stripe_disputes.find_one({"id": dispute_id}, {"_id": 0})
     if fresh:
         await _apply_dispute_financial_state(fresh)
@@ -42618,7 +42655,8 @@ async def _load_receipt_payload_and_client(kind: str, ref_id: str) -> tuple:
         payload = await _build_pos_sale_receipt_payload(ref_id)
         client = await db.clients.find_one({"id": sale.get("client_id")}, {"_id": 0, "email": 1}) if sale.get("client_id") else None
     elif kind == "tab_payment":
-        row = await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+        row = (await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+               or await video_session_desk.receipt_owner(globals(), ref_id))   # ...or a video session paid at the desk
         if not row:
             raise HTTPException(status_code=404, detail="Ledger row not found")
         payload = await _build_tab_payment_receipt_payload(ref_id)
@@ -42647,7 +42685,8 @@ async def _receipt_owner_client_id(kind: str, ref_id: str) -> Optional[str]:
     elif kind == "pos_sale":
         doc = await db.pos_sales.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
     elif kind == "tab_payment":
-        doc = await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+        doc = (await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+               or await video_session_desk.receipt_owner(globals(), ref_id))
     elif kind == "credit_pack":
         doc = await db.credit_lots.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
     elif kind == "shop_order":
@@ -61369,7 +61408,7 @@ from domains.bookings.undo_check_in import register_undo_check_in_routes  # noqa
 globals().update(register_undo_check_in_routes(api=api, server_globals=globals()))
 # Video Help Sessions — a call with a trainer, booked like an appointment (domains/video_sessions).
 from domains.video_sessions.routes import (  # noqa: E402,F401
-    VideoBookIn, VideoClipStartIn, VideoHomeworkIn, VideoMoveIn, VideoNotesIn, VideoOverrideIn, VideoQuestionIn,
+    VideoBookIn, VideoClipStartIn, VideoHomeworkIn, VideoMoveIn, VideoNotesIn, VideoOverrideIn, VideoPayIn, VideoQuestionIn,
     VideoQuestionReplyIn, VideoQuestionSessionIn, VideoScheduleIn, VideoSettingsIn,
     register_video_session_routes,
 )

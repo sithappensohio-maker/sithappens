@@ -31,6 +31,7 @@ import { toast } from "sonner";
 import Clients from "./Clients";
 import Incidents from "./Incidents";
 import Pipeline from "./Pipeline";
+import VideoSessions from "./VideoSessions";
 import { RegisterTab } from "./Staff";
 import AdminBookingModal from "../components/AdminBookingModal";
 import StepHeader from "../components/StepHeader";
@@ -81,7 +82,13 @@ export default function EmployeePortal() {
   const { user, logout, can } = useAuth();
   // Stage 11.5 — /admin/training (the Today/Training deep link) opens the Staff
   // Portal straight on the Training tab; every other path lands on Clock.
-  const [tab, setTab] = useState(() => (typeof window !== "undefined" && /^\/admin\/training/.test(window.location.pathname)) ? "training" : "clock");
+  // /admin/training/video (where the owner's Video Sessions lives, and where
+  // Google sends a login back to) opens the Video tab.
+  const [tab, setTab] = useState(() => {
+    const path = typeof window !== "undefined" ? window.location.pathname : "";
+    if (/^\/admin\/training\/video/.test(path)) return "video";
+    return /^\/admin\/training/.test(path) ? "training" : "clock";
+  });
   const [incidentOpen, setIncidentOpen] = useState(false);
 
   // Permission-matrix fix — additional tabs, gated per-employee by their
@@ -95,6 +102,11 @@ export default function EmployeePortal() {
   // Queue the owner uses, gated by the training-sessions permission from the
   // staff-role matrix — never by admin role. Front Desk does not hold that key.
   const canTraining = can("manage_training_sessions");
+  // Video Sessions — the same screen the owner has under Training → Video
+  // Sessions, gated by the SAME permission its server routes check
+  // (booking_edit). It was only in the owner's shell, so a trainer or front
+  // desk login had no way to start a call or mark one done.
+  const canVideo = can("booking_edit");
   // Register access — "the ones I give access to" (owner's Permission
   // Matrix). Reuses the EXACT same RegisterTab component AdminShell's Front
   // Desk mounts (Staff.jsx), which already self-gates each of its own
@@ -113,8 +125,9 @@ export default function EmployeePortal() {
     if (tab === "clients" && !canClients) setTab("clock");
     if (tab === "incidents" && !canIncidents) setTab("clock");
     if (tab === "training" && !canTraining) setTab("clock");
+    if (tab === "video" && !canVideo) setTab("clock");
     if (tab === "register" && !canRegister) setTab("clock");
-  }, [tab, canClients, canIncidents, canTraining, canRegister]);
+  }, [tab, canClients, canIncidents, canTraining, canVideo, canRegister]);
 
   return (
     <PortalSurfaceProvider value="staff_portal">
@@ -142,6 +155,7 @@ export default function EmployeePortal() {
           items={[
             { key: "clock", label: "Clock", icon: "fa-clock", testid: "emp-tab-clock" },
             ...(canTraining ? [{ key: "training", label: "Training", icon: "fa-graduation-cap", testid: "emp-tab-training", accent: "lime" }] : []),
+            ...(canVideo ? [{ key: "video", label: "Video", icon: "fa-video", testid: "emp-tab-video", accent: "purple" }] : []),
             { key: "roster", label: "Roster", icon: "fa-paw", testid: "emp-tab-roster", accent: "cyan" },
             ...(canRegister ? [{ key: "register", label: "Register", icon: "fa-cash-register", testid: "emp-tab-register", accent: "lime" }] : []),
             ...(canClients ? [{ key: "clients", label: "Clients", icon: "fa-users", testid: "emp-tab-clients", accent: "cyan" }] : []),
@@ -156,9 +170,11 @@ export default function EmployeePortal() {
         />
       </div>
 
-      <main className={`flex-1 ${tab === "training" ? "p-0 sm:p-0" : "p-3 sm:p-5"} pb-28 sm:pb-8 w-full mx-auto ${(tab === "clients" || tab === "incidents" || tab === "training" || tab === "register") ? "max-w-6xl" : "max-w-3xl"}`}>
+      <main className={`flex-1 ${tab === "training" ? "p-0 sm:p-0" : "p-3 sm:p-5"} pb-28 sm:pb-8 w-full mx-auto ${(tab === "clients" || tab === "incidents" || tab === "training" || tab === "video" || tab === "register") ? "max-w-6xl" : "max-w-3xl"}`}>
         {tab === "clock" && <ClockTab />}
         {tab === "training" && canTraining && <div data-testid="emp-training"><Pipeline /></div>}
+        {/* Assigning practice from a template is an owner-login action on the server, so it is not offered here. */}
+        {tab === "video" && canVideo && <div data-testid="emp-video"><VideoSessions can={can} canAssignPractice={false} /></div>}
         {tab === "roster" && <RosterTab />}
         {tab === "register" && canRegister && <div data-testid="emp-register"><RegisterTab /></div>}
         {tab === "clients" && canClients && <Clients canEditClients={can("clients_edit")} />}

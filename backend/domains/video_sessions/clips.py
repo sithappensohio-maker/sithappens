@@ -315,11 +315,22 @@ async def watch_link(g: dict, kind: str, owner_id: str, user: dict) -> dict:
     if not _safe_file(g, row):
         raise HTTPException(status_code=404, detail="This video's file is no longer on the server. Ask the client to send it again.")
     expires = datetime.now(timezone.utc) + timedelta(minutes=LINK_MINUTES)
-    token = g["jwt"].encode({"kind": _TOKEN_KIND, "mid": row["id"], "exp": int(expires.timestamp())},
-                            g["JWT_SECRET"], algorithm=g["JWT_ALG"])
-    return {"id": row["id"], "kind": "video", "filename": row.get("filename") or "clip", "mime": row.get("mime") or "video/mp4",
-            "size_bytes": int(row.get("size_bytes") or 0), "uploaded_at": row.get("uploaded_at") or "",
-            "stream_path": f"/video-sessions/clip-stream/{token}"}
+
+    def link(**extra) -> str:
+        token = g["jwt"].encode({"kind": _TOKEN_KIND, "mid": row["id"], "exp": int(expires.timestamp()), **extra},
+                                g["JWT_SECRET"], algorithm=g["JWT_ALG"])
+        return f"/video-sessions/clip-stream/{token}"
+
+    out = {"id": row["id"], "kind": "video", "filename": row.get("filename") or "clip", "mime": row.get("mime") or "video/mp4",
+           "size_bytes": int(row.get("size_bytes") or 0), "uploaded_at": row.get("uploaded_at") or "",
+           "stream_path": link(),
+           "keep_days": keep_days(await g["get_settings"]())}
+    if is_staff:
+        # A second link that SAVES the file instead of playing it. Videos are
+        # not in the backups and are deleted after the keep time, so this is
+        # how staff hold on to one that matters.
+        out["download_path"] = link(dl=1)
+    return out
 
 
 def _byte_range(header: Optional[str], size: int) -> Optional[tuple]:
@@ -360,7 +371,14 @@ async def stream(g: dict, token: str, range_header: Optional[str]):
         raise HTTPException(status_code=404, detail="This video is no longer on the server.")
     mime = row.get("mime") if row.get("mime") in MIME_EXT else "application/octet-stream"
     size = path.stat().st_size
-    headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
+    disposition = "inline"
+    if claims.get("dl"):   # the staff "Save a copy" link: download under its own name
+        ext = MIME_EXT.get(row.get("mime"), "")
+        stem = re.sub(r"[^A-Za-z0-9 ._-]+", "_", str(row.get("filename") or "client-video")).strip(" .") or "client-video"
+        if ext and not stem.lower().endswith(ext):
+            stem = f"{stem.rsplit('.', 1)[0] if '.' in stem else stem}{ext}"
+        disposition = f'attachment; filename="{stem[:120]}"'
+    headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "Content-Disposition": disposition,
                "Cache-Control": "private, no-store"}
     wanted = _byte_range(range_header, size)
     if wanted == (-1, -1):
@@ -387,10 +405,17 @@ async def stream(g: dict, token: str, range_header: Optional[str]):
 
 # ───────────────────────────────────────────── keeping the disk from filling
 
+def keep_days(settings: Optional[dict]) -> int:
+    """How long a finished session's (or answered question's) video is
+    kept: the owner's choice in Setup, CLIP_KEEP_DAYS until they make one."""
+    return sessions.config(settings)["clip_keep_days"]
+
+
 async def prune(g: dict) -> dict:
     """Clear uploads nobody finished, and clips whose session ended (or whose
-    question was answered) more than CLIP_KEEP_DAYS ago. Cheap, and safe to
-    run any number of times."""
+    question was answered) longer ago than the owner keeps them. Cheap, and
+    safe to run any number of times. Runs once a day from the scheduler, and
+    whenever staff open Video Sessions."""
     out = {"stale_uploads": 0, "old_clips": 0}
     incoming = root(g) / "_incoming"
     if incoming.is_dir():
@@ -403,11 +428,12 @@ async def prune(g: dict) -> dict:
             except OSError:
                 pass
     db = g["db"]
-    before_day = (g["business_today"]() - timedelta(days=CLIP_KEEP_DAYS)).isoformat()
+    keep = keep_days(await g["get_settings"]())
+    before_day = (g["business_today"]() - timedelta(days=keep)).isoformat()
     old_sessions = await db.bookings.find(
         {sessions.FLAG: True, "video.clip_media_id": {"$type": "string"}, "status": {"$ne": "approved"}, "date": {"$lt": before_day}},
         {"_id": 0}).to_list(200)
-    before_time = (datetime.now(timezone.utc) - timedelta(days=CLIP_KEEP_DAYS)).isoformat()
+    before_time = (datetime.now(timezone.utc) - timedelta(days=keep)).isoformat()
     old_questions = await db.help_requests.find(
         {"type": QUESTION_TYPE, "clip_media_id": {"$type": "string"}, "status": {"$nin": list(QUESTION_OPEN)},
          "updated_at": {"$lt": before_time}}, {"_id": 0}).to_list(200)

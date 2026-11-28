@@ -435,6 +435,7 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
     credit_pack_sales_total = _pl_cat_total(pl_cat_rows.get("credit_packs", []))
     payment_plans_total = _pl_cat_total(pl_cat_rows.get("payment_plans", []))
     account_payments_total = _pl_cat_total(pl_cat_rows.get("account_payments", []))
+    video_sessions_total = _pl_cat_total(pl_cat_rows.get("video_sessions", []))
     retail_all_net = _pl_cat_total(retail_sales)
     sales_tax_collected_total = round(
         sum(_sales_tax_collected_on_row(r) for r in retail_sales), 2)
@@ -589,6 +590,7 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
             "credit_pack_sales_total": credit_pack_sales_total,
             "payment_plans_total": payment_plans_total,
             "account_payments_total": account_payments_total,
+            "video_sessions_total": video_sessions_total,
             # gross_total is now TRUE gross (positive collected income before
             # reversals) — every internal consumer audited/updated in 4B-4.
             "gross_total": gross_income,

@@ -11,8 +11,13 @@ import VideoMoveModal from "../components/video/VideoMoveModal";
 import VideoClipModal from "../components/video/VideoClipModal";
 import VideoNotesModal from "../components/video/VideoNotesModal";
 import VideoReplyModal from "../components/video/VideoReplyModal";
+import VideoTakePaymentModal from "../components/video/VideoTakePaymentModal";
+import VideoReceiptModal from "../components/video/VideoReceiptModal";
+import { payWord } from "../components/video/VideoPayFields";
 import TemplatePicker from "../components/HomeworkTemplatePicker";
-import { STAFF_SECTIONS, formatTime12, groupSessions, missedOutcome, settledBadge, stateBadge } from "../lib/videoSessions";
+import {
+  STAFF_SECTIONS, cancelMoneyLine, formatTime12, groupSessions, missedOutcome, refundNote, refundToast, settledBadge, stateBadge,
+} from "../lib/videoSessions";
 
 // Tints are inline rgba from the shared accent tokens: this app's theme colors
 // are plain CSS variables, so Tailwind's "/40" opacity classes produce nothing.
@@ -33,8 +38,12 @@ function Badge({ tone = "neutral", children, testid }) {
  * Training → Video Sessions. Staff's whole view of video help sessions:
  * what is booked, the button that opens the call, and how each one ended.
  * A video session is never checked in or out — "Session done" closes it.
+ *
+ * `canAssignPractice` is false in the Employee Portal: assigning practice
+ * from a template is an owner-login action on the server, so the button
+ * would only ever fail there.
  */
-export default function VideoSessions({ can = () => false }) {
+export default function VideoSessions({ can = () => false, canAssignPractice = true }) {
   const confirm = useConfirm();
   const ask = usePromptDialog();
   const [moving, setMoving] = useState(null);
@@ -48,6 +57,8 @@ export default function VideoSessions({ can = () => false }) {
   const [info, setInfo] = useState(null);
   const [scheduling, setScheduling] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
+  const [money, setMoney] = useState(null);           // { session, mode }: taking payment, or recording money given back
+  const [receipt, setReceipt] = useState(null);       // the session whose desk-payment receipt is open
   const [busyId, setBusyId] = useState("");
   const acting = useRef(false);
 
@@ -59,13 +70,27 @@ export default function VideoSessions({ can = () => false }) {
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  // Back from Google's "allow this app" screen (Setup → Connect Google): the
+  // server sends the browser here with how it went. Say so once, open Setup
+  // so the owner sees the result, and take the note off the address.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("meet");
+    if (!outcome) return;
+    if (outcome === "connected") toast.success("Google connected. Each new session now gets its own Meet link.");
+    else toast.error(params.get("why") || "Google wasn't connected. Please try again.");
+    setSettingUp(true);
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
+  // `done` is the toast: a sentence, or a function of what the server sent back.
   const act = async (session, run, done) => {
     if (acting.current) return;
     acting.current = true;
     setBusyId(session.id);
     try {
-      await run();
-      toast.success(done);
+      const res = await run();
+      toast.success(typeof done === "function" ? done(res?.data) : done);
       load();
     } catch (e) {
       toast.error(formatErr(e.response?.data?.detail) || "That didn't go through. Please try again.");
@@ -92,13 +117,12 @@ Use this once the call has happened.`,
   const cancel = async (s) => {
     const ok = await confirm({
       title: "Cancel this video session?",
-      body: `${s.dog_name} · ${s.client_name}, ${s.date_label} at ${formatTime12(s.time)}.
-The time opens up again. Nothing is charged.`,
+      body: `${s.dog_name} · ${s.client_name}, ${s.date_label} at ${formatTime12(s.time)}.\n${cancelMoneyLine(s)}`,
       confirmText: "Cancel session",
       cancelText: "Keep it",
       tone: "danger",
     });
-    if (ok) act(s, () => api.delete(`/bookings/${s.id}`), "Video session cancelled");
+    if (ok) act(s, () => api.delete(`/bookings/${s.id}`), (data) => refundToast(data?.refund));
   };
 
   const didNotJoin = async (s) => {
@@ -116,7 +140,12 @@ The time opens up again. Nothing is charged.`,
   const OVERRIDE = {
     allow_new_time: { title: "Allow another new time?", done: "They can pick a new time", cta: "Allow new time" },
     forfeit: { title: "Forfeit this session now?", done: "Session forfeited", cta: "Forfeit" },
-    refund: { title: "Send this session for a refund?", done: "Sent for a refund. Finish it in Shop → Online Orders.", cta: "Send for refund" },
+    // The money goes back by itself when it was paid online; the toast says how it went.
+    refund: {
+      title: "Refund this session?", cta: "Refund",
+      done: (data) => refundToast({ state: data?.refund_state, amount: data?.refund_amount || data?.owed_back, in_person: Number(data?.owed_back) > 0 },
+                                  { done: "Session closed" }),
+    },
   };
   const overrideIt = async (s, action) => {
     const cfg = OVERRIDE[action];
@@ -153,7 +182,10 @@ The time opens up again. Nothing is charged.`,
   };
 
   const groups = groupSessions(data?.sessions);
-  const hasLink = !!data?.join_url;
+  // There is a call link when one is saved in Setup, or when Google makes one per session.
+  const hasLink = !!data?.join_url || !!data?.own_links;
+  const canTakePayments = !!data?.can_take_payments;
+  const owedBack = (data?.sessions || []).filter((s) => Number(s.owed_back) > 0);
   // "I need help" from clients: answer it, book them a session, or close it.
   const closeQuestion = async (q) => {
     const ok = await confirm({
@@ -165,9 +197,13 @@ The time opens up again. Nothing is charged.`,
     });
     if (ok) act(q, () => api.post(`/admin/video-questions/${q.id}/close`), "Question closed");
   };
-  const sessionBooked = async (booked) => {
+  // `next.chargeReader`: it was booked to be paid on the card reader, so go straight there.
+  const sessionBooked = async (booked, next) => {
     const question = scheduling?.question;
     setScheduling(false);
+    if (next?.chargeReader && booked?.id) {
+      setMoney({ session: booked, mode: "take", presetPay: next.pay || { method: "stripe_terminal" }, autoCharge: true });
+    }
     if (question && booked?.id) {
       try {
         await api.post(`/admin/video-questions/${question.id}/session`, { booking_id: booked.id });
@@ -199,9 +235,11 @@ The time opens up again. Nothing is charged.`,
               <i className="fas fa-gear" />Setup
             </PremiumButton>
           )}
-          <PremiumButton type="button" onClick={() => setScheduling(true)} data-testid="video-open-schedule">
-            <i className="fas fa-plus" />Schedule a session
-          </PremiumButton>
+          {can("clients_view") && (
+            <PremiumButton type="button" onClick={() => setScheduling(true)} data-testid="video-open-schedule">
+              <i className="fas fa-plus" />Schedule a session
+            </PremiumButton>
+          )}
         </div>
       </div>
 
@@ -210,8 +248,33 @@ The time opens up again. Nothing is charged.`,
              style={{ border: `1px solid rgba(${accentRgb("orange")},0.4)`, background: `rgba(${accentRgb("orange")},0.1)` }}>
           <p className="font-bold"><i className="fas fa-link mr-2 text-shAccent" />No call link saved yet</p>
           <p className="text-shTextMuted mt-1">
-            Clients can't book or join until you save your Google Meet or Zoom link.
-            {canSettings ? " Open Setup to add it." : " Ask the owner to add it in Setup."}
+            Clients can't book or join until you save your Google Meet or Zoom link, or connect Google so each session gets its own.
+            {canSettings ? " Open Setup to do either." : " Ask the owner to do it in Setup."}
+          </p>
+        </div>
+      )}
+
+      {data?.meet?.needs_reconnect && (
+        <div className="rounded-xl p-4 text-[14px] text-shText" data-testid="video-meet-reconnect"
+             style={{ border: `1px solid rgba(${accentRgb("orange")},0.4)`, background: `rgba(${accentRgb("orange")},0.1)` }}>
+          <p className="font-bold"><i className="fas fa-plug-circle-xmark mr-2 text-shAccent" />Google needs connecting again</p>
+          <p className="text-shTextMuted mt-1">
+            New sessions are using your backup call link until then.
+            {canSettings ? " Open Setup and press Connect Google." : " Ask the owner to reconnect it in Setup."}
+          </p>
+        </div>
+      )}
+
+      {owedBack.length > 0 && (
+        <div className="rounded-xl p-4 text-[14px] text-shText" data-testid="video-owed-back"
+             style={{ border: `1px solid rgba(${accentRgb("orange")},0.4)`, background: `rgba(${accentRgb("orange")},0.1)` }}>
+          <p className="font-bold">
+            <i className="fas fa-hand-holding-dollar mr-2 text-shAccent" />
+            {owedBack.length === 1 ? "1 cancelled session has money to give back" : `${owedBack.length} cancelled sessions have money to give back`}
+          </p>
+          <p className="text-shTextMuted mt-1">
+            {owedBack.map((s) => `${s.client_name} · $${Number(s.owed_back).toFixed(2)}`).join(", ")}. They paid in person, so the app
+            can't send it back for you. Hand it back, then press "Money given back" on the session below.
           </p>
         </div>
       )}
@@ -307,6 +370,8 @@ The time opens up again. Nothing is charged.`,
                 const canMiss = live && s.state === "confirmed" && s.has_started;
                 const canOverride = !!data?.can_make_free && ["needs_new_time", "forfeited", "missed"].includes(s.state);
                 const busy = busyId === s.id;
+                const moneyBack = refundNote(s);
+                const unpaid = live && s.state === "awaiting_payment";
                 return (
                   <div key={s.id} data-testid={`video-row-${s.id}`}
                        className="rounded-xl border border-shBorder p-4" style={{ background: "var(--sh-card-base)" }}>
@@ -325,7 +390,32 @@ The time opens up again. Nothing is charged.`,
                             </span>
                           )}
                           {s.free && s.free_reason && <span className="text-[13px] text-shTextMuted">{s.free_reason}</span>}
+                          {s.paid && s.paid_how && (
+                            <span className="text-[13px] text-shTextMuted" data-testid={`video-paid-how-${s.id}`}>
+                              {s.paid_how === "online" ? "Paid online"
+                                : (s.paid_parts || []).length > 1
+                                  ? `Paid by ${s.paid_parts.map((p) => `${payWord(p.method)} $${Number(p.amount).toFixed(2)}`).join(" + ")}`
+                                  : `Paid by ${payWord(s.paid_how)}`}
+                            </span>
+                          )}
+                          {s.dispute_status && (
+                            <Badge tone={s.dispute_status === "won" ? "lime" : "danger"} testid={`video-dispute-${s.id}`}>
+                              {s.dispute_status === "lost" ? "Card dispute lost" : s.dispute_status === "won" ? "Card dispute won"
+                                : "Card payment disputed"}
+                            </Badge>
+                          )}
+                          {live && s.own_link && (
+                            <span className="text-[13px] text-shTextMuted" data-testid={`video-own-link-${s.id}`}>
+                              <i className="fas fa-link mr-1" />Its own Meet link
+                            </span>
+                          )}
                         </div>
+                        {moneyBack && (
+                          <p className="text-[14px] font-bold mt-2" data-testid={`video-money-back-${s.id}`}
+                             style={{ color: `rgb(${accentRgb(moneyBack.tone)})` }}>
+                            {moneyBack.text}
+                          </p>
+                        )}
                         {s.notes && <p className="text-[14px] text-shText mt-2 whitespace-pre-wrap">{s.notes}</p>}
                         {(s.summary || s.staff_note) && (
                           <div className="mt-2 text-[14px] text-shText" data-testid={`video-writeup-${s.id}`}>
@@ -338,11 +428,16 @@ The time opens up again. Nothing is charged.`,
                             Practice assigned: <span className="text-shText">{s.practice.map((p) => p.title).join(", ")}</span>
                           </p>
                         )}
-                        {(s.has_clip || s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
+                        {(s.has_clip || s.receipt_id || s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
                           <div className="flex flex-wrap items-center gap-2 mt-3">
                             {s.has_clip && (
                               <PremiumButton variant="secondary" type="button" onClick={() => setWatching(s)} data-testid={`video-clip-${s.id}`}>
                                 <i className="fas fa-circle-play" />Watch their clip
+                              </PremiumButton>
+                            )}
+                            {s.receipt_id && (
+                              <PremiumButton variant="secondary" type="button" onClick={() => setReceipt(s)} data-testid={`video-receipt-${s.id}`}>
+                                <i className="fas fa-receipt" />Receipt
                               </PremiumButton>
                             )}
                             {(s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
@@ -350,7 +445,7 @@ The time opens up again. Nothing is charged.`,
                                 <i className="fas fa-pen" />{s.summary || s.staff_note ? "Edit notes" : "Write notes"}
                               </PremiumButton>
                             )}
-                            {s.state === "done" && (
+                            {s.state === "done" && canAssignPractice && (
                               <PremiumButton variant="secondary" type="button" onClick={() => assignPractice(s)} data-testid={`video-assign-${s.id}`}>
                                 <i className="fas fa-book-open" />Assign practice
                               </PremiumButton>
@@ -358,6 +453,14 @@ The time opens up again. Nothing is charged.`,
                           </div>
                         )}
                       </div>
+                      {!live && Number(s.owed_back) > 0 && canTakePayments && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <PremiumButton type="button" disabled={busy} onClick={() => setMoney({ session: s, mode: "give_back" })}
+                                         data-testid={`video-give-back-${s.id}`}>
+                            <i className="fas fa-hand-holding-dollar" />Money given back
+                          </PremiumButton>
+                        </div>
+                      )}
                       {!live && canOverride && (
                         <div className="flex flex-wrap items-center gap-2">
                           <PremiumButton variant="secondary" type="button" disabled={busy} onClick={() => overrideIt(s, "allow_new_time")}
@@ -396,7 +499,13 @@ The time opens up again. Nothing is charged.`,
                       )}
                       {live && !waiting && (
                         <div className="flex flex-wrap items-center gap-2">
-                          {hasLink ? (
+                          {unpaid && canTakePayments && (
+                            <PremiumButton type="button" disabled={busy} onClick={() => setMoney({ session: s, mode: "take" })}
+                                           data-testid={`video-take-payment-${s.id}`}>
+                              <i className="fas fa-cash-register" />Take payment
+                            </PremiumButton>
+                          )}
+                          {unpaid ? null : s.join_url ? (
                             <PremiumButton as="a" variant="cyan" href={s.join_url} target="_blank" rel="noopener noreferrer"
                                            data-testid={`video-start-${s.id}`}>
                               <i className="fas fa-video" />Start call
@@ -441,9 +550,11 @@ The time opens up again. Nothing is charged.`,
       {scheduling && (
         <VideoScheduleModal
           canMakeFree={!!data?.can_make_free}
+          canTakePayments={canTakePayments}
           price={info?.price}
           presetClientId={scheduling?.question?.client_id || ""}
           presetDogId={scheduling?.question?.dog_id || ""}
+          defaultSettle={scheduling?.question && data?.can_make_free ? "free" : ""}
           onClose={() => setScheduling(false)}
           onCreated={sessionBooked}
         />
@@ -480,6 +591,17 @@ The time opens up again. Nothing is charged.`,
           onAssigned={(hw) => practiceAssigned(assigning.session, hw)}
         />
       )}
+      {money && (
+        <VideoTakePaymentModal
+          session={money.session}
+          mode={money.mode}
+          presetPay={money.presetPay || null}
+          autoCharge={!!money.autoCharge}
+          onClose={() => { setMoney(null); load(); }}
+          onDone={() => { setMoney(null); load(); }}
+        />
+      )}
+      {receipt && <VideoReceiptModal session={receipt} onClose={() => setReceipt(null)} />}
       {settingUp && (
         <VideoSettingsModal
           onClose={() => setSettingUp(false)}

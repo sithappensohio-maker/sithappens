@@ -283,6 +283,51 @@ def test_unfinished_uploads_and_clips_of_sessions_long_over_are_cleared():
         assert (clips.root(G) / "_incoming" / fresh).exists()
 
 
+def _keep(days):
+    from domains.video_sessions import sessions
+    return run(server.admin_save_video_session_settings(server.VideoSettingsIn(
+        enabled=True, join_url="https://meet.example.com/pay-room", min_lead_hours=12, max_advance_days=365,
+        hours=sessions.default_hours(), clip_keep_days=days), OWNER))
+
+
+def test_the_owner_chooses_how_long_videos_are_kept_and_the_clean_up_runs_daily():
+    """Was a gap: 30 days, fixed, and cleared only when someone opened the
+    staff screen. Videos are not in the nightly backup, so how long they
+    stay is the owner's call."""
+    assert _keep(90)["clip_keep_days"] == 90 and _keep(90)["clip_keep_choices"] == [30, 90, 180, 365]
+    with _buyer() as user:
+        at_60, at_100 = _paid(user, "10:00"), _paid(user, "13:00")
+        today = server.business_today()
+        for booked, age in ((at_60, 60), (at_100, 100)):
+            _upload(user, booked)
+            run(server.db.bookings.update_one({"id": booked["id"]}, {"$set": {
+                "status": "completed", "date": (today - timedelta(days=age)).isoformat()}}))
+        assert _link(at_60, OWNER)["keep_days"] == 90   # the screen can say how long it has
+        out = run(clips.prune(G))
+        assert out["old_clips"] == 1 and len(_media(at_60)) == 1 and _media(at_100) == []
+        assert _keep(30)["clip_keep_days"] == 30
+        assert run(clips.prune(G))["old_clips"] == 1 and _media(at_60) == []
+    # Anything that isn't one of the offered choices is the shortest, never "forever" by accident.
+    assert _keep(7)["clip_keep_days"] == 30 and _keep(3650)["clip_keep_days"] == 30
+    # The clean-up is a daily job of its own, not a side effect of opening a screen.
+    assert "video_clip_prune" in [name for name, _ in server._scheduler_jobs()]
+
+
+def test_staff_can_save_a_copy_of_a_clients_video():
+    """Videos are deleted after the keep time and are not in the backups, so
+    staff need a way to hold on to one that matters."""
+    with _buyer() as user:
+        booked = _paid(user)
+        _upload(user, booked, filename='Rex "barks" at <door>.MOV', mime="video/quicktime")
+        assert "download_path" not in _link(booked, user), "the client already has their own file"
+        link = _link(booked, DESK)
+        assert link["download_path"] != link["stream_path"]
+        resp, body = _play({"stream_path": link["download_path"]})
+        assert body == VIDEO and resp.headers["content-disposition"] == 'attachment; filename="Rex _barks_ at _door_.MOV"'
+        resp, _ = _play(link)   # the ordinary link still plays in the page
+        assert resp.headers["content-disposition"] == "inline"
+
+
 # ───────────────────────────── backups
 
 def test_the_nightly_media_archive_leaves_clips_out_and_a_restore_does_not_wipe_them(media_in_tmp, monkeypatch):
