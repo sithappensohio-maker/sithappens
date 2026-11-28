@@ -24,7 +24,7 @@ const money = (n) => `$${Number(n || 0).toFixed(2)}`;
  * the call link from 30 minutes before the start, so this card re-reads
  * the list every minute while a session is today.
  */
-export default function PortalVideoSessions({ dogs = [], onChanged }) {
+export default function PortalVideoSessions({ dogs = [], onChanged, onSessions }) {
   const confirm = useConfirm();
   const [info, setInfo] = useState(null);
   const [sessions, setSessions] = useState([]);
@@ -41,11 +41,17 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
   const [busyId, setBusyId] = useState("");
   const payKeys = useRef({}); // one checkout key per session, so a retry resumes it
   const acting = useRef(false);
+  // Kept in a ref so a new function from the parent never restarts the loading effect.
+  const onSessionsRef = useRef(onSessions);
+  useEffect(() => { onSessionsRef.current = onSessions; }, [onSessions]);
 
   const load = useCallback(() => {
     api.get("/video-sessions/info").then((r) => setInfo(r.data)).catch(() => setInfo(null));
     api.get("/portal/video-sessions")
-      .then((r) => { setSessions(r.data?.sessions || []); setPast(r.data?.past || []); setQuestions(r.data?.questions || []); })
+      .then((r) => {
+        setSessions(r.data?.sessions || []); setPast(r.data?.past || []); setQuestions(r.data?.questions || []);
+        onSessionsRef.current?.(r.data?.sessions || []);   // the banner at the top of Home shows the next one
+      })
       .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -187,7 +193,9 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
                         ? `Not confirmed yet: ${money(s.price)} to pay. We're holding this time for a few minutes.`
                         : s.can_join
                           ? "It's time. Tap Join and we'll let you in."
-                          : "Confirmed. The Join button turns on 30 minutes before your session."}
+                          : s.join_url
+                            ? "Confirmed. Tap Join at your session time and we'll let you in."
+                            : "Confirmed. We'll send you the call link before your session."}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -203,7 +211,9 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
                         <i className="fas fa-calendar-days" />Pick a new time
                       </PremiumButton>
                     )}
-                    {!waiting && !missed && (s.can_join && s.join_url ? (
+                    {/* The call link is given as soon as the session is confirmed (the
+                        email has it too); the call's waiting room handles anyone early. */}
+                    {!waiting && !missed && (s.join_url ? (
                       <PremiumButton as="a" variant="cyan" href={s.join_url} target="_blank" rel="noopener noreferrer"
                                      data-testid={`portal-video-join-${s.id}`}>
                         <i className="fas fa-video" />Join
