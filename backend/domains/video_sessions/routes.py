@@ -35,6 +35,16 @@ class VideoBookIn(BaseModel):
     notes: str = Field(default="", max_length=1000)
 
 
+class VideoMoveIn(BaseModel):
+    date: str
+    time: str
+
+
+class VideoOverrideIn(BaseModel):
+    action: str
+    reason: str = Field(default="", max_length=300)
+
+
 def register_video_session_routes(*, api, server_globals: dict) -> dict:
     g = server_globals
     shop_line.configure(server_globals=g)
@@ -88,6 +98,16 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         out["pay"] = {"kind": shop_line.KIND, "ref_id": shop_line.ref_id_for(booking["id"]), "amount": out["price"]} if owes else None
         return out
 
+    @api.post("/portal/video-sessions/{booking_id}/move")
+    async def portal_move_video_session(booking_id: str, body: VideoMoveIn, user: dict = Depends(get_current_user)):
+        """Pick a new time for the client's own session: after a miss, or
+        ahead of time with the notice a cancel needs."""
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        booking = await sessions.move(g, booking_id, user, day=body.date, when=body.time)
+        cfg = sessions.config(await g["get_settings"]())
+        return sessions.view(g, booking, join_url=cfg["join_url"], staff=False)
+
     # --------------------------------------------------------------- staff
 
     @api.get("/admin/video-sessions")
@@ -117,6 +137,26 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         cfg = sessions.config(await g["get_settings"]())
         return sessions.view(g, booking, join_url=cfg["join_url"], staff=True)
 
+    async def _staff_view(booking: dict) -> dict:
+        cfg = sessions.config(await g["get_settings"]())
+        return sessions.view(g, booking, join_url=cfg["join_url"], staff=True)
+
+    @api.post("/admin/video-sessions/{booking_id}/missed")
+    async def admin_video_session_missed(booking_id: str, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        return await _staff_view(await sessions.mark_missed(g, booking_id, user))
+
+    @api.post("/admin/video-sessions/{booking_id}/move")
+    async def admin_move_video_session(booking_id: str, body: VideoMoveIn, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        return await _staff_view(await sessions.move(g, booking_id, user, day=body.date, when=body.time))
+
+    @api.post("/admin/video-sessions/{booking_id}/override")
+    async def admin_override_video_session(booking_id: str, body: VideoOverrideIn, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        _need(user, "pricing")   # keeping or returning a payment is a price decision
+        return await _staff_view(await sessions.override(g, booking_id, user, action=body.action, reason=body.reason))
+
     @api.get("/admin/video-sessions/settings")
     async def admin_video_session_settings(user: dict = Depends(settings_admin)):
         cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
@@ -138,6 +178,8 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         "admin_video_sessions": admin_video_sessions,
         "admin_schedule_video_session": admin_schedule_video_session,
         "admin_video_session_done": admin_video_session_done,
+        "admin_video_session_missed": admin_video_session_missed, "admin_move_video_session": admin_move_video_session,
+        "admin_override_video_session": admin_override_video_session, "portal_move_video_session": portal_move_video_session,
         "admin_video_session_settings": admin_video_session_settings,
         "admin_save_video_session_settings": admin_save_video_session_settings,
     }

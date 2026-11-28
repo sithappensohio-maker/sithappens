@@ -37,6 +37,21 @@ The payment is a line on the Shop's one checkout
 paid. A booking never paid for stops holding its time when the hold runs
 out, and is then deleted — nothing unpaid lingers on the calendar.
 
+A missed session ("Client didn't join", pressed by staff — the call is
+outside the app, so the app can't see who joined):
+
+  * a PAID session gets ONE free new time, automatically. It stays booked,
+    marked `video.needs_new_time`, until the client (or staff) picks one.
+    Missed again, it is forfeited: closed, the payment kept;
+  * a FREE session is simply closed as missed;
+  * the owner can override either way — allow another new time, forfeit it
+    now, or send it for a refund — and every override is recorded with who
+    and why (`video.overrides`).
+
+Moving a session ahead of time is not a miss and uses nothing up: a client
+may move a confirmed session until the same notice a cancel needs; staff may
+move one at any time (the trainer was sick, the internet was down).
+
 The service itself ("Video Help Session") is a normal Settings → Services
 row, created on first use, so its price and length are edited there. It is
 flagged `video_session_only`: the ordinary booking screens never offer it.
@@ -222,14 +237,26 @@ def confirmed(booking: dict) -> bool:
     return bool(v.get("free") or v.get("paid"))
 
 
+FREE_NEW_TIMES = 1   # a missed paid session may be re-timed this many times at no charge
+
+
+def new_times_left(booking: dict) -> int:
+    """How many more misses this paid session can take before it is forfeited."""
+    v = booking.get("video") or {}
+    allowed = FREE_NEW_TIMES + int(v.get("extra_new_times") or 0)
+    return max(0, allowed - int(v.get("missed_count") or 0))
+
+
 def state_of(booking: dict) -> str:
-    """done · cancelled · confirmed · awaiting_payment"""
-    status = booking.get("status")
+    """done · forfeited · missed · cancelled · needs_new_time · confirmed · awaiting_payment"""
+    status, v = booking.get("status"), booking.get("video") or {}
     if status == "completed":
         return "done"
     if status in ("cancelled", "rejected"):
-        return "cancelled"
-    return "confirmed" if confirmed(booking) else "awaiting_payment"
+        return "forfeited" if v.get("forfeited") else "missed" if v.get("missed_final") else "cancelled"
+    if not confirmed(booking):
+        return "awaiting_payment"
+    return "needs_new_time" if v.get("needs_new_time") else "confirmed"
 
 
 def _start(g: dict, booking: dict) -> Optional[datetime]:
@@ -246,7 +273,7 @@ def _start(g: dict, booking: dict) -> Optional[datetime]:
 def join_open(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
     """Whether the client is shown the call link right now: a confirmed,
     still-booked session, from half an hour before it until an hour after."""
-    if booking.get("status") != "approved" or not confirmed(booking):
+    if booking.get("status") != "approved" or not confirmed(booking) or (booking.get("video") or {}).get("needs_new_time"):
         return False
     start = _start(g, booking)
     if start is None:
@@ -271,14 +298,24 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
         "notes": booking.get("notes") or "",
         "can_join": can_join,
         "join_url": join_url if (join_url and (staff or can_join)) else "",
+        "needs_new_time": bool(v.get("needs_new_time")) and booking.get("status") == "approved",
+        "missed_count": int(v.get("missed_count") or 0),
     }
     if staff:
         out.update({
             "client_id": booking.get("client_id"), "client_name": booking.get("client_name") or "",
             "free_reason": v.get("free_reason") or "", "booked_by": v.get("booked_by") or "",
             "done_at": v.get("done_at") or "", "done_by_name": v.get("done_by_name") or "",
+            "new_times_left": new_times_left(booking) if v.get("paid") else 0,
+            "missed": list(v.get("missed") or []), "overrides": list(v.get("overrides") or []),
+            "has_started": has_started(g, booking, now),
         })
     return out
+
+
+def has_started(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
+    start = _start(g, booking)
+    return bool(start) and start <= (now or datetime.now(g["BUSINESS_TZ"]))
 
 
 # ───────────────────────────────────────────── open times
@@ -486,7 +523,8 @@ async def mark_done(g: dict, booking_id: str, user: dict) -> dict:
     res = await g["db"].bookings.update_one(
         {"id": booking_id, FLAG: True, "status": "approved"},
         {"$set": {"status": "completed", "actual_price": 0.0, "payment_status": "comped" if v.get("free") else "paid",
-                  "video.done_at": g["now_iso"](), "video.done_by": user.get("id"), "video.done_by_name": _who(user)}})
+                  "video.done_at": g["now_iso"](), "video.done_by": user.get("id"), "video.done_by_name": _who(user)},
+         "$unset": {"video.needs_new_time": ""}})   # "didn't join" pressed by mistake: done settles it
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     return await get(g, booking_id)
@@ -514,9 +552,10 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
         await g["db"].bookings.delete_one({"id": booking_id, FLAG: True, "status": "approved", **UNPAID})
         return done
     if is_client:
-        settings = await g["get_settings"]()
-        cutoff = _int((settings.get("booking_rules") or {}).get("cancellation_cutoff_hours"), 24, 0, 24 * 60)
-        start = _start(g, booking)
+        if (booking.get("video") or {}).get("needs_new_time"):
+            raise BookingBlocked(409, "This session was missed, so it can't be cancelled here. Pick a new time for it at no "
+                                      "charge, or message us.", code="video_missed", action="contact_us")
+        cutoff, start = await _client_notice(g, booking)
         if start and start - datetime.now(g["BUSINESS_TZ"]) < timedelta(hours=cutoff):
             raise booking_guards.cancel_cutoff_block(cutoff, start)
     res = await g["db"].bookings.update_one(
@@ -529,6 +568,167 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
         from domains.video_sessions import shop_line   # late: shop_line imports this module
         await shop_line.on_cancelled(g, booking)
     return done
+
+
+async def _client_notice(g: dict, booking: dict) -> tuple:
+    """(hours of notice a client must give to cancel or move it, when it starts)."""
+    settings = await g["get_settings"]()
+    cutoff = _int((settings.get("booking_rules") or {}).get("cancellation_cutoff_hours"), 24, 0, 24 * 60)
+    return cutoff, _start(g, booking)
+
+
+# ───────────────────────────────────────────── missed, moved, overridden
+
+async def mark_missed(g: dict, booking_id: str, user: dict) -> dict:
+    """"Client didn't join". A paid session gets its free new time (or is
+    forfeited once those are used up); a free one is closed as missed."""
+    booking = await get(g, booking_id)
+    v = booking.get("video") or {}
+    if booking.get("status") != "approved":
+        raise HTTPException(status_code=409, detail="This video session is already closed.")
+    if not confirmed(booking):
+        raise HTTPException(status_code=409, detail="This video session was never paid for, so there is nothing to mark missed.")
+    if v.get("needs_new_time"):
+        return booking   # already marked: a second press changes nothing
+    if not has_started(g, booking):
+        raise HTTPException(status_code=409, detail="This video session hasn't started yet. It can be marked missed once its time has come.")
+    stamp = {"date": booking.get("date"), "time": booking.get("time"), "at": g["now_iso"](),
+             "by": user.get("id"), "by_name": _who(user)}
+    guard = {"id": booking_id, FLAG: True, "status": "approved", "date": booking.get("date"), "time": booking.get("time"),
+             "video.needs_new_time": {"$ne": True}}
+    if v.get("free"):
+        update = {"$set": {"status": "cancelled", "cancelled_at": stamp["at"], "no_show": True, "video.missed_final": True},
+                  "$push": {"video.missed": stamp}, "$inc": {"video.missed_count": 1}}
+    elif new_times_left(booking) > 0:
+        update = {"$set": {"video.needs_new_time": True}, "$push": {"video.missed": stamp}, "$inc": {"video.missed_count": 1}}
+    else:
+        update = {"$set": {"status": "cancelled", "cancelled_at": stamp["at"], "no_show": True, "video.forfeited": True,
+                           "video.forfeited_at": stamp["at"]},
+                  "$push": {"video.missed": stamp}, "$inc": {"video.missed_count": 1}}
+    res = await g["db"].bookings.update_one(guard, update)
+    if res.matched_count != 1:
+        raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
+    after = await get(g, booking_id)
+    if state_of(after) == "needs_new_time":
+        await _send_missed_email(g, after, stamp)
+    return after
+
+
+async def _send_missed_email(g: dict, booking: dict, missed: dict) -> None:
+    try:
+        client = await g["db"].clients.find_one({"id": booking.get("client_id")}, {"_id": 0})
+        if client and client.get("email"):
+            await g["email_service"].notify_client_video_session_missed({**booking, "date": missed["date"], "time": missed["time"]}, client)
+    except Exception as exc:
+        _log.warning("video session missed email failed for %s: %s", booking.get("id"), exc)
+
+
+async def move(g: dict, booking_id: str, user: dict, *, day: str, when: str) -> dict:
+    """Give a session a new day and time. Never a miss, never a charge.
+
+    A client may move their own confirmed session until the notice a cancel
+    needs — or at any time when it is waiting for a new time after a miss —
+    and only onto a time the booking screen offers. Staff may move any
+    session still booked, onto any free time."""
+    booking = await get(g, booking_id)
+    is_client = user.get("role") == "client"
+    v = booking.get("video") or {}
+    if is_client and booking.get("client_id") != user.get("client_id"):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    if booking.get("status") != "approved":
+        raise HTTPException(status_code=409, detail="This video session is closed, so it can't be moved.")
+    if not confirmed(booking):
+        raise HTTPException(status_code=409, detail="This video session isn't paid for yet. Pay for it first, or book a new time.")
+    when = str(when or "").strip()
+    if not _HHMM.match(when):
+        raise BookingBlocked(400, "Please pick a time for the video session.", code="time_required", action="pick_time")
+    try:
+        day = date.fromisoformat(str(day or "")[:10]).isoformat()
+    except ValueError:
+        raise BookingBlocked(400, "That date isn't valid. Please pick a date from the calendar.", code="invalid_date", action="pick_date")
+    if day == booking.get("date") and when == booking.get("time") and not v.get("needs_new_time"):
+        return booking
+    if is_client and not v.get("needs_new_time"):
+        cutoff, start = await _client_notice(g, booking)
+        if start and start - datetime.now(g["BUSINESS_TZ"]) < timedelta(hours=cutoff):
+            raise BookingBlocked(
+                409, f"Video sessions can be moved online until {cutoff} hours before they start, so this one can't be moved "
+                     "here. Please message us and we'll help.", code="move_cutoff", action="contact_us")
+    await booking_guards.refuse_archived_dog(g["db"], dog_id=booking.get("dog_id"), client_id=booking.get("client_id"))
+    moved = {"from_date": booking.get("date"), "from_time": booking.get("time"), "to_date": day, "to_time": when,
+             "at": g["now_iso"](), "by": user.get("id"), "by_role": "client" if is_client else "staff",
+             "after_miss": bool(v.get("needs_new_time"))}
+    async with time_pool.lease(day, g["_acquire_capacity_locks"], g["_release_capacity_locks"]):
+        await _assert_free(g, day, when, staff=not is_client, exclude_id=booking_id)
+        res = await g["db"].bookings.update_one(
+            {"id": booking_id, FLAG: True, "status": "approved", "date": booking.get("date"), "time": booking.get("time")},
+            {"$set": {"date": day, "time": when}, "$unset": {"video.needs_new_time": ""}, "$push": {"video.moves": moved}})
+    if res.matched_count != 1:
+        raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
+    after = await get(g, booking_id)
+    await send_confirmation(g, after)
+    return after
+
+
+OVERRIDES = ("allow_new_time", "forfeit", "refund")
+
+
+async def override(g: dict, booking_id: str, user: dict, *, action: str, reason: str) -> dict:
+    """The owner's call on a missed session, recorded with who and why
+    (the caller has checked the `pricing` permission):
+
+      allow_new_time  one more free new time — also reopens a session that
+                      was forfeited or closed as missed
+      forfeit         close it now and keep the payment (no new time)
+      refund          close it and send its online order for a refund
+    """
+    if action not in OVERRIDES:
+        raise HTTPException(status_code=400, detail="Unknown override.")
+    reason = str(reason or "").strip()[:300]
+    if not reason:
+        raise HTTPException(status_code=400, detail="Please say why, so the record explains the decision.")
+    booking = await get(g, booking_id)
+    v, status = booking.get("video") or {}, booking.get("status")
+    if status == "completed":
+        raise HTTPException(status_code=409, detail="This video session is done, so there is nothing to override.")
+    if not confirmed(booking):
+        raise HTTPException(status_code=409, detail="This video session was never paid for or made free.")
+    if v.get("refunded"):
+        raise HTTPException(status_code=409, detail="This video session has already been refunded.")
+    entry = {"action": action, "reason": reason, "at": g["now_iso"](), "by": user.get("id"), "by_name": _who(user)}
+    closed = status in ("cancelled", "rejected")
+    guard = {"id": booking_id, FLAG: True, "status": status}
+    if action == "allow_new_time":
+        if not (v.get("forfeited") or v.get("missed_final") or v.get("needs_new_time")):
+            raise HTTPException(status_code=409, detail="This video session hasn't been missed, so it needs no extra new time. Use Move to change its time.")
+        if v.get("needs_new_time"):
+            update = {"$inc": {"video.extra_new_times": 1}}   # already waiting for a new time: one more in reserve
+        else:
+            update = {"$set": {"status": "approved", "video.needs_new_time": True, "no_show": False},
+                      "$unset": {"video.forfeited": "", "video.forfeited_at": "", "video.missed_final": "", "cancelled_at": ""},
+                      "$inc": {"video.extra_new_times": 1}}
+    elif action == "forfeit":
+        if closed:
+            raise HTTPException(status_code=409, detail="This video session is already closed.")
+        if not v.get("paid"):
+            raise HTTPException(status_code=409, detail="A free session has no payment to keep. Cancel it instead.")
+        update = {"$set": {"status": "cancelled", "cancelled_at": entry["at"], "video.forfeited": True, "video.forfeited_at": entry["at"]},
+                  "$unset": {"video.needs_new_time": ""}}
+    else:   # refund
+        if not v.get("paid"):
+            raise HTTPException(status_code=409, detail="This video session wasn't paid for online, so there is nothing to refund.")
+        update = {"$set": {"status": "cancelled", "video.refund_requested": entry["at"],
+                           **({} if closed else {"cancelled_at": entry["at"]})},
+                  "$unset": {"video.needs_new_time": ""}}
+    update.setdefault("$push", {})["video.overrides"] = entry
+    res = await g["db"].bookings.update_one(guard, update)
+    if res.matched_count != 1:
+        raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
+    after = await get(g, booking_id)
+    if action == "refund":
+        from domains.video_sessions import shop_line   # late: shop_line imports this module
+        await shop_line.on_cancelled(g, after, why=f"The owner chose to refund it: {reason}")
+    return after
 
 
 # ───────────────────────────────────────────── lists
@@ -548,7 +748,8 @@ async def staff_list(g: dict) -> dict:
     sessions = [view(g, b, join_url=cfg["join_url"], staff=True, now=now) for b in rows]
     for s in sessions:
         live = s["status"] == "approved"
-        s["bucket"] = ("past" if s["date"] < today else "today" if s["date"] == today else "upcoming") if live else "finished"
+        s["bucket"] = ("waiting" if s["needs_new_time"] else
+                       "past" if s["date"] < today else "today" if s["date"] == today else "upcoming") if live else "finished"
     return {"today": today, "join_url": cfg["join_url"], "sessions": sessions}
 
 
@@ -558,7 +759,17 @@ async def client_list(g: dict, client_id: str) -> List[dict]:
     today = g["business_today"]().isoformat()
     cfg = config(await g["get_settings"]())
     rows = await g["db"].bookings.find(
-        {FLAG: True, "client_id": client_id, "status": "approved", "date": {"$gte": today}}, {"_id": 0},
+        {FLAG: True, "client_id": client_id, "status": "approved",
+         "$or": [{"date": {"$gte": today}}, {"video.needs_new_time": True}]}, {"_id": 0},
     ).sort([("date", 1), ("time", 1)]).to_list(None)
     now = datetime.now(g["BUSINESS_TZ"])
-    return [view(g, b, join_url=cfg["join_url"], staff=False, now=now) for b in rows]
+    cutoff = _int(((await g["get_settings"]()).get("booking_rules") or {}).get("cancellation_cutoff_hours"), 24, 0, 24 * 60)
+    out = []
+    for b in rows:
+        s = view(g, b, join_url=cfg["join_url"], staff=False, now=now)
+        start = _start(g, b)
+        # Whether "Move" will be accepted: after a miss, or with enough notice.
+        s["can_move"] = s["state"] == "needs_new_time" or (
+            s["state"] == "confirmed" and bool(start) and start - now >= timedelta(hours=cutoff))
+        out.append(s)
+    return out

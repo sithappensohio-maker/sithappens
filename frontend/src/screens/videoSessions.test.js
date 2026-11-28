@@ -15,7 +15,8 @@ jest.mock("../lib/api", () => ({
 }));
 jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn() }) }));
 const mockConfirm = jest.fn();
-jest.mock("../lib/useConfirm", () => ({ useConfirm: () => mockConfirm }));
+const mockAsk = jest.fn();
+jest.mock("../lib/useConfirm", () => ({ useConfirm: () => mockConfirm, usePromptDialog: () => mockAsk }));
 
 const { api } = require("../lib/api");
 
@@ -43,6 +44,7 @@ async function mount(can = () => true) {
 beforeEach(() => {
   listing = { today: "2031-05-05", join_url: LINK, can_make_free: true, sessions: [] };
   mockConfirm.mockReset();
+  mockAsk.mockReset();
   api.get.mockReset();
   api.post.mockReset();
   api.delete.mockReset();
@@ -130,4 +132,60 @@ test("Setup is only offered to someone who manages settings", async () => {
   expect(q("video-open-settings")).toBeNull();
   expect(q("video-open-schedule")).not.toBeNull();
   expect(q("video-empty")).not.toBeNull();
+});
+
+test("Client didn't join is offered only once the time has come, and says what will happen", async () => {
+  listing.sessions = [
+    row("soon", "today", { has_started: false }),
+    row("now", "today", { has_started: true, free: false, paid: true, new_times_left: 1 }),
+  ];
+  await mount();
+  expect(q("video-missed-soon")).toBeNull();
+  mockConfirm.mockResolvedValueOnce(true);
+  await act(async () => { q("video-missed-now").click(); });
+  await flush();
+  expect(mockConfirm.mock.calls[0][0].body).toMatch(/one new time at no charge/);
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/now/missed"]]);
+});
+
+test("one waiting for a new time can be re-timed, settled or overridden, but not started or cancelled", async () => {
+  listing.sessions = [row("w", "waiting", { state: "needs_new_time", needs_new_time: true, free: false, paid: true, missed_count: 1 })];
+  await mount();
+  expect(q("video-section-waiting").textContent).toMatch(/waiting for a new time/);
+  expect(q("video-state-w").textContent).toMatch(/needs a new time/);
+  expect(q("video-missed-count-w").textContent).toBe("Missed once");
+  expect(q("video-start-w")).toBeNull();
+  expect(q("video-cancel-w")).toBeNull();
+  expect(q("video-move-w")).not.toBeNull();
+  expect(q("video-forfeit-w")).not.toBeNull();
+  expect(q("video-refund-w")).not.toBeNull();
+});
+
+test("an override always asks why and sends the reason", async () => {
+  listing.sessions = [row("f", "finished", { status: "cancelled", state: "forfeited", free: false, paid: true, missed_count: 2 })];
+  await mount();
+  expect(q("video-state-f").textContent).toMatch(/payment kept/);
+  mockAsk.mockResolvedValueOnce(null);          // backed out
+  await act(async () => { q("video-allow-f").click(); });
+  await flush();
+  mockAsk.mockResolvedValueOnce("   ");         // no reason given
+  await act(async () => { q("video-allow-f").click(); });
+  await flush();
+  expect(api.post).not.toHaveBeenCalled();
+  mockAsk.mockResolvedValueOnce("Their wifi was down");
+  await act(async () => { q("video-allow-f").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/f/override", { action: "allow_new_time", reason: "Their wifi was down" }]]);
+});
+
+test("overrides are hidden from a login without the pricing permission", async () => {
+  listing = { ...listing, can_make_free: false, sessions: [
+    row("f", "finished", { status: "cancelled", state: "forfeited", free: false, paid: true }),
+    row("w", "waiting", { state: "needs_new_time", needs_new_time: true, free: false, paid: true }),
+  ] };
+  await mount();
+  expect(q("video-allow-f")).toBeNull();
+  expect(q("video-forfeit-w")).toBeNull();
+  expect(q("video-refund-w")).toBeNull();
+  expect(q("video-move-w")).not.toBeNull();   // picking the new time is ordinary booking work
 });

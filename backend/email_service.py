@@ -2604,6 +2604,33 @@ async def notify_client_appointment_reminder(
     ))
 
 
+async def notify_client_video_session_missed(booking: dict, client: dict) -> bool:
+    """A paid video session was missed: the client may pick a new time at no
+    charge (domains/video_sessions). `booking` carries the missed date/time."""
+    to_email = client.get("email", "")
+    if not to_email:
+        return False
+    first_name = (client.get("name") or "there").split(" ")[0]
+    when = f"{pretty_date(booking.get('date'))} at {pretty_time(booking.get('time') or '')}"
+    rows = [
+        ("Dog", booking.get("dog_name", "—")),
+        ("Missed session", when),
+        ("What to do", "Open your portal, find your video session and tap Pick a new time. There is no charge."),
+    ]
+    return bool(await _dispatch(
+        slug="client_video_session_missed",
+        to_email=to_email,
+        ctx={"first_name": first_name, "client_name": client.get("name", ""), "dog_name": booking.get("dog_name", ""),
+             "missed_when": when},
+        rows=rows,
+        fallback_subject=f"We missed you: pick a new time for {booking.get('dog_name') or 'your'} video session",
+        fallback_title="We missed you",
+        fallback_intro=(f"Hi {_h(first_name)}, we didn't see you on the video call for <strong>{_h(booking.get('dog_name', 'your dog'))}</strong> "
+                        f"on {_h(when)}. These things happen, so you can pick a new time once at no charge."),
+        fallback_cta_text="Open Portal",
+    ))
+
+
 async def notify_client_booking_rejected(booking: dict, client: dict) -> None:
     """Booking rejected — approve already emails the client; reject never
     did, so a declined request could sit with no explanation from the

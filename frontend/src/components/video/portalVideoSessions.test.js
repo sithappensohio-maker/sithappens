@@ -174,3 +174,34 @@ test("cancelling asks first and says a paid one is refunded", async () => {
   await flush();
   expect(api.delete.mock.calls).toEqual([["/bookings/s-1"]]);
 });
+
+test("a missed session asks for a new time at no charge, and nothing else", async () => {
+  mine = [session("m", { state: "needs_new_time", needs_new_time: true, can_move: true, missed_count: 1 })];
+  await mount();
+  expect(q("portal-video-status-m").textContent).toMatch(/no charge/);
+  expect(q("portal-video-join-m")).toBeNull();
+  expect(q("portal-video-cancel-m")).toBeNull();
+  expect(q("portal-video-move-m")).toBeNull();
+  await act(async () => { q("portal-video-newtime-m").click(); });
+  await flush();
+  expect(q("video-move-intro").textContent).toMatch(/was missed. There is no charge/);
+  const date = q("video-move-slots-date");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(date, "2031-05-05");
+    date.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await flush();
+  await act(async () => { q("video-move-slots-time-10:00").click(); });
+  api.post.mockResolvedValueOnce({ data: session("m", { date_label: "Mon, May 5, 2031", time: "10:00" }) });
+  await act(async () => { q("video-move-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/portal/video-sessions/m/move", { date: "2031-05-05", time: "10:00" }]]);
+  expect(posts("/shop/checkout")).toHaveLength(0);
+});
+
+test("Move is offered only while the server says there is enough notice", async () => {
+  mine = [session("far", { can_move: true }), session("near", { can_move: false })];
+  await mount();
+  expect(q("portal-video-move-far")).not.toBeNull();
+  expect(q("portal-video-move-near")).toBeNull();
+});

@@ -7,6 +7,8 @@ import SectionCard from "../premium/SectionCard";
 import PremiumButton from "../premium/PremiumButton";
 import { accentRgb } from "../premium/tokens";
 import VideoBookModal, { payForVideoSession } from "./VideoBookModal";
+import VideoMoveModal from "./VideoMoveModal";
+import { addDaysISO, todayISO } from "../../lib/date";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
@@ -24,6 +26,7 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
   const [info, setInfo] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [booking, setBooking] = useState(false);
+  const [moving, setMoving] = useState(null);
   const [busyId, setBusyId] = useState("");
   const payKeys = useRef({}); // one checkout key per session, so a retry resumes it
   const acting = useRef(false);
@@ -105,17 +108,20 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
         <div className="mt-4 space-y-2" data-testid="portal-video-list">
           {sessions.map((s) => {
             const waiting = s.state === "awaiting_payment";
+            const missed = s.state === "needs_new_time";
             const busy = busyId === s.id;
             return (
               <div key={s.id} data-testid={`portal-video-row-${s.id}`} className="rounded-xl border border-shBorder p-3"
-                   style={waiting ? { borderColor: `rgba(${orange},0.45)` } : undefined}>
+                   style={waiting || missed ? { borderColor: `rgba(${orange},0.45)` } : undefined}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-[15px] font-bold text-shText">{s.date_label} at {formatTime12(s.time)}</p>
                     <p className="text-[14px] text-shTextMuted">{s.dog_name} · {s.duration_minutes} minutes</p>
                     <p className="text-[13px] mt-1" data-testid={`portal-video-status-${s.id}`}
-                       style={{ color: waiting ? `rgb(${orange})` : undefined }}>
-                      {waiting
+                       style={{ color: waiting || missed ? `rgb(${orange})` : undefined }}>
+                      {missed
+                        ? "We missed you at this one. Pick a new time: there's no charge."
+                        : waiting
                         ? `Not confirmed yet: ${money(s.price)} to pay. We're holding this time for a few minutes.`
                         : s.can_join
                           ? "It's time. Tap Join and we'll let you in."
@@ -129,7 +135,13 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
                         <i className="fas fa-credit-card" />{busy ? "Opening…" : `Pay ${money(s.price)}`}
                       </PremiumButton>
                     )}
-                    {!waiting && (s.can_join && s.join_url ? (
+                    {missed && (
+                      <PremiumButton variant="orange" type="button" disabled={busy} onClick={() => setMoving(s)}
+                                     data-testid={`portal-video-newtime-${s.id}`}>
+                        <i className="fas fa-calendar-days" />Pick a new time
+                      </PremiumButton>
+                    )}
+                    {!waiting && !missed && (s.can_join && s.join_url ? (
                       <PremiumButton as="a" variant="cyan" href={s.join_url} target="_blank" rel="noopener noreferrer"
                                      data-testid={`portal-video-join-${s.id}`}>
                         <i className="fas fa-video" />Join
@@ -140,10 +152,18 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
                         <i className="fas fa-video" />Join
                       </PremiumButton>
                     ))}
-                    <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => cancel(s)}
-                                   data-testid={`portal-video-cancel-${s.id}`}>
-                      Cancel
-                    </PremiumButton>
+                    {!missed && s.can_move && (
+                      <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => setMoving(s)}
+                                     data-testid={`portal-video-move-${s.id}`}>
+                        Move
+                      </PremiumButton>
+                    )}
+                    {!missed && (
+                      <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => cancel(s)}
+                                     data-testid={`portal-video-cancel-${s.id}`}>
+                        Cancel
+                      </PremiumButton>
+                    )}
                   </div>
                 </div>
               </div>
@@ -152,6 +172,14 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
         </div>
       )}
 
+      {moving && (
+        <VideoMoveModal
+          session={moving}
+          maxDate={info.max_advance_days ? addDaysISO(todayISO(), Number(info.max_advance_days)) : ""}
+          onClose={() => setMoving(null)}
+          onMoved={() => { setMoving(null); load(); onChanged?.(); }}
+        />
+      )}
       {booking && (
         <VideoBookModal
           info={info}

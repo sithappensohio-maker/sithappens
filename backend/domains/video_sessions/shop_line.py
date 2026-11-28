@@ -181,7 +181,7 @@ async def revoke_line(order: dict, line: dict, attempt_id: str) -> None:
         {"$set": {"lines.$.fulfillment_status": "refunded"}})
 
 
-async def on_cancelled(g: dict, booking: dict) -> None:
+async def on_cancelled(g: dict, booking: dict, why: str = "") -> None:
     """A paid session was cancelled: the client is owed that money back, so
     put the order in front of a person. Never blocks the cancel."""
     v = booking.get("video") or {}
@@ -191,7 +191,8 @@ async def on_cancelled(g: dict, booking: dict) -> None:
     try:
         db = g["db"]
         reason = (f"{booking.get('dog_name') or 'The dog'}'s video session on {_when(booking)} was cancelled, and "
-                  f"${float(v.get('paid_amount') or 0):.2f} was paid for it online. Refund the video session on this order.")
+                  f"${float(v.get('paid_amount') or 0):.2f} was paid for it online. Refund the video session on this order."
+                  + (f" {why}" if why else ""))
         res = await db.shop_orders.update_one(
             {"id": order_id, "lines.kind": KIND},
             {"$set": {"fulfillment_status": "needs_attention", "lines.$.fulfillment_error": reason,

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, formatErr } from "../lib/api";
-import { useConfirm } from "../lib/useConfirm";
+import { useConfirm, usePromptDialog } from "../lib/useConfirm";
 import PremiumButton from "../components/premium/PremiumButton";
 import EmptyState from "../components/premium/EmptyState";
 import { accentRgb } from "../components/premium/tokens";
 import VideoScheduleModal from "../components/video/VideoScheduleModal";
 import VideoSettingsModal from "../components/video/VideoSettingsModal";
-import { STAFF_SECTIONS, formatTime12, groupSessions, settledBadge } from "../lib/videoSessions";
+import VideoMoveModal from "../components/video/VideoMoveModal";
+import { STAFF_SECTIONS, formatTime12, groupSessions, missedOutcome, settledBadge, stateBadge } from "../lib/videoSessions";
 
 // Tints are inline rgba from the shared accent tokens: this app's theme colors
 // are plain CSS variables, so Tailwind's "/40" opacity classes produce nothing.
@@ -31,6 +32,8 @@ function Badge({ tone = "neutral", children, testid }) {
  */
 export default function VideoSessions({ can = () => false }) {
   const confirm = useConfirm();
+  const ask = usePromptDialog();
+  const [moving, setMoving] = useState(null);
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [info, setInfo] = useState(null);
@@ -87,6 +90,36 @@ The time opens up again. Nothing is charged.`,
       tone: "danger",
     });
     if (ok) act(s, () => api.delete(`/bookings/${s.id}`), "Video session cancelled");
+  };
+
+  const didNotJoin = async (s) => {
+    const ok = await confirm({
+      title: "Client didn't join?",
+      body: `${s.dog_name} · ${s.client_name}, ${s.date_label} at ${formatTime12(s.time)}.\n${missedOutcome(s)}`,
+      confirmText: "They didn't join",
+      cancelText: "Go back",
+      tone: "warning",
+    });
+    if (ok) act(s, () => api.post(`/admin/video-sessions/${s.id}/missed`), "Marked as missed");
+  };
+
+  // The owner's call on a missed session. Always asks why: it is recorded.
+  const OVERRIDE = {
+    allow_new_time: { title: "Allow another new time?", done: "They can pick a new time", cta: "Allow new time" },
+    forfeit: { title: "Forfeit this session now?", done: "Session forfeited", cta: "Forfeit" },
+    refund: { title: "Send this session for a refund?", done: "Sent for a refund. Finish it in Shop → Online Orders.", cta: "Send for refund" },
+  };
+  const overrideIt = async (s, action) => {
+    const cfg = OVERRIDE[action];
+    const reason = await ask({
+      title: cfg.title,
+      body: `${s.dog_name} · ${s.client_name}. Say why, so the record explains the decision.`,
+      placeholder: "Reason",
+      confirmText: cfg.cta,
+    });
+    if (reason === null || reason === undefined) return;
+    if (!String(reason).trim()) { toast.error("Please say why."); return; }
+    act(s, () => api.post(`/admin/video-sessions/${s.id}/override`, { action, reason: String(reason).trim() }), cfg.done);
   };
 
   const groups = groupSessions(data?.sessions);
@@ -151,8 +184,13 @@ The time opens up again. Nothing is charged.`,
             <div className="mt-2 space-y-2">
               {rows.map((s) => {
                 const badge = settledBadge(s);
+                const ended = stateBadge(s);
                 const live = s.status === "approved";
-                const canFinish = live && s.state === "confirmed" && section.key !== "upcoming";
+                const waiting = s.state === "needs_new_time";
+                const settled = s.state === "confirmed" || waiting;
+                const canFinish = live && settled && section.key !== "upcoming";
+                const canMiss = live && s.state === "confirmed" && s.has_started;
+                const canOverride = !!data?.can_make_free && ["needs_new_time", "forfeited", "missed"].includes(s.state);
                 const busy = busyId === s.id;
                 return (
                   <div key={s.id} data-testid={`video-row-${s.id}`}
@@ -164,14 +202,54 @@ The time opens up again. Nothing is charged.`,
                           {s.date_label} at {formatTime12(s.time)} · {s.duration_minutes} min
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                          {s.state === "done" && <Badge tone="lime" testid={`video-state-${s.id}`}>Done</Badge>}
-                          {s.state === "cancelled" && <Badge tone="neutral" testid={`video-state-${s.id}`}>Cancelled</Badge>}
+                          {ended && <Badge tone={ended.tone} testid={`video-state-${s.id}`}>{ended.label}</Badge>}
                           <Badge tone={badge.tone} testid={`video-settled-${s.id}`}>{badge.label}</Badge>
+                          {s.missed_count > 0 && (
+                            <span className="text-[13px] text-shTextMuted" data-testid={`video-missed-count-${s.id}`}>
+                              Missed {s.missed_count === 1 ? "once" : `${s.missed_count} times`}
+                            </span>
+                          )}
                           {s.free && s.free_reason && <span className="text-[13px] text-shTextMuted">{s.free_reason}</span>}
                         </div>
                         {s.notes && <p className="text-[14px] text-shText mt-2 whitespace-pre-wrap">{s.notes}</p>}
                       </div>
-                      {live && (
+                      {!live && canOverride && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <PremiumButton variant="secondary" type="button" disabled={busy} onClick={() => overrideIt(s, "allow_new_time")}
+                                         data-testid={`video-allow-${s.id}`}>
+                            Allow a new time
+                          </PremiumButton>
+                          {s.paid && (
+                            <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => overrideIt(s, "refund")}
+                                           data-testid={`video-refund-${s.id}`}>
+                              Refund
+                            </PremiumButton>
+                          )}
+                        </div>
+                      )}
+                      {live && waiting && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <PremiumButton type="button" disabled={busy} onClick={() => setMoving(s)} data-testid={`video-move-${s.id}`}>
+                            <i className="fas fa-calendar-days" />Pick a new time
+                          </PremiumButton>
+                          <PremiumButton variant="secondary" type="button" disabled={busy} onClick={() => markDone(s)} data-testid={`video-done-${s.id}`}>
+                            It did happen
+                          </PremiumButton>
+                          {canOverride && s.paid && (
+                            <>
+                              <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => overrideIt(s, "forfeit")}
+                                             data-testid={`video-forfeit-${s.id}`}>
+                                Forfeit
+                              </PremiumButton>
+                              <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => overrideIt(s, "refund")}
+                                             data-testid={`video-refund-${s.id}`}>
+                                Refund
+                              </PremiumButton>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {live && !waiting && (
                         <div className="flex flex-wrap items-center gap-2">
                           {hasLink ? (
                             <PremiumButton as="a" variant="cyan" href={s.join_url} target="_blank" rel="noopener noreferrer"
@@ -187,6 +265,18 @@ The time opens up again. Nothing is charged.`,
                           {canFinish && (
                             <PremiumButton type="button" disabled={busy} onClick={() => markDone(s)} data-testid={`video-done-${s.id}`}>
                               <i className="fas fa-check" />Session done
+                            </PremiumButton>
+                          )}
+                          {canMiss && (
+                            <PremiumButton variant="secondary" type="button" disabled={busy} onClick={() => didNotJoin(s)}
+                                           data-testid={`video-missed-${s.id}`}>
+                              Client didn't join
+                            </PremiumButton>
+                          )}
+                          {s.state === "confirmed" && (
+                            <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => setMoving(s)}
+                                           data-testid={`video-move-${s.id}`}>
+                              Move
                             </PremiumButton>
                           )}
                           <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => cancel(s)} data-testid={`video-cancel-${s.id}`}>
@@ -209,6 +299,14 @@ The time opens up again. Nothing is charged.`,
           price={info?.price}
           onClose={() => setScheduling(false)}
           onCreated={() => { setScheduling(false); load(); }}
+        />
+      )}
+      {moving && (
+        <VideoMoveModal
+          session={moving}
+          staff
+          onClose={() => setMoving(null)}
+          onMoved={() => { setMoving(null); load(); }}
         />
       )}
       {settingUp && (
