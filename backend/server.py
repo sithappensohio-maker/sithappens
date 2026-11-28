@@ -11657,7 +11657,7 @@ async def delete_theme_preset(theme_id: str, _: dict = Depends(require_admin_and
     current_settings = await get_settings()
     if current_settings.get("active_theme_id") == theme_id:
         raise HTTPException(status_code=400, detail="Can't delete the active theme — switch to a different one first.")
-    await db.theme_presets.delete_one({"id": theme_id})
+    await deletion_log.delete_one(db, "theme_presets", {"id": theme_id})   # logged, so a merge restore doesn't bring it back
     return {"ok": True}
 
 
@@ -12131,7 +12131,7 @@ async def delete_theme_asset(asset_id: str, _: dict = Depends(require_admin_and_
     referenced_by = await _theme_asset_referenced_by(asset_id)
     if referenced_by:
         raise HTTPException(status_code=400, detail=f"Still used by {referenced_by} — remove it from that theme first.")
-    await db.theme_assets.delete_one({"id": asset_id})
+    await deletion_log.delete_one(db, "theme_assets", {"id": asset_id})   # logged, so a merge restore doesn't bring it back
     return {"ok": True}
 
 
@@ -30641,6 +30641,10 @@ BACKUP_COLLECTIONS = [
     #   Online Shop
     "shop_orders", "shop_payment_attempts", "shop_categories", "shop_subcategories",
     "shop_media", "shop_favorites", "shop_merch_clicks",
+    #   Discount codes (what each is worth, how often it has been used) and
+    #   the one-row-per-order record of who used them; customer product
+    #   reviews and their moderation. Merge rules: domains/backup/rules.py.
+    "shop_discount_codes", "shop_discount_code_redemptions", "shop_product_reviews",
     #   Events, Photo Specials, photography
     "events", "event_registrations", "event_media", "event_photo_orders", "event_counters",
     "photo_specials", "photo_special_media", "photo_special_orders", "photography_gallery",
@@ -30660,6 +30664,9 @@ BACKUP_COLLECTIONS = [
     # Theme Gallery — saved/named theme presets (admin-created palettes).
     # Real, hand-crafted admin work; must survive a backup/restore cycle.
     "theme_presets",
+    # The pictures those themes point at (Theme Studio uploads). Stored as raw
+    # bytes; the file carries them as base64 (rules.BINARY_COLLECTIONS).
+    "theme_assets",
     # Printify print-on-demand — a stuck/held row represents a real
     # production obligation (paid, not yet submitted); losing it on restore
     # would mean no record the order still needs to go out. The webhook
@@ -30699,7 +30706,11 @@ STRING_ID_COLLECTIONS = {"app_settings", "email_settings", "payment_plan_setting
 # backups remain accepted; collections absent from an older payload are left
 # untouched rather than wiped. v10 adds the register, gift card, invoice,
 # payment, Stripe, Shop, event and Photo Special records (see the list).
-BACKUP_VERSION = 10
+# v11 adds discount codes, product reviews and Theme Studio images. The images
+# are bytes carried as base64 text, which only a v11 server turns back into
+# pictures, so the number went up: an older server refuses the file ("update
+# the server first") instead of restoring text where the pictures should be.
+BACKUP_VERSION = 11
 
 # Persistent in-container backup root. docker-compose bind-mounts ./backups here,
 # so files survive backend container rebuilds. Operators may use subfolders,
@@ -30728,6 +30739,8 @@ async def _export_collection_docs(collection_name: str) -> List[Dict[str, Any]]:
                 continue
             if not isinstance(doc_id, str):
                 doc.pop("_id", None)
+        if collection_name in _backup_rules.BINARY_COLLECTIONS:
+            doc = _backup_rules.encode_binary(doc)   # bytes JSON can't carry, as base64 text
         docs.append(doc)
     return docs
 

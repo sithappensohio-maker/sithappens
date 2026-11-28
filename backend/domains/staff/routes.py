@@ -622,7 +622,7 @@ def make_staff_domain(*, ClockInIn, ClockOutIn, TIME_OFF_STATUSES, TIME_OFF_TYPE
         # the message says to look before adding it again.)
         racer = await _shift_in_the_way(emp["id"], ci, co, skip_id=row["id"])
         if racer:
-            await db.time_clock_entries.delete_one({"id": row["id"]})
+            await deletion_log.delete_one(db, "time_clock_entries", {"id": row["id"]})   # logged: a merge restore must not bring it back
             raise HTTPException(
                 status_code=409,
                 detail=f"Another shift for {name} was saved at the same moment, so this one was not added. Check the timecard, and add it again only if it isn't there.",

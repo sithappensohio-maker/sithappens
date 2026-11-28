@@ -4,6 +4,7 @@ Most collections round-trip by `id` (or by a string `_id`, see
 STRING_ID_COLLECTIONS in server.py). The few below need more, and each rule
 is pinned by backend/test_backup_coverage_guard.py.
 """
+import base64
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional, Tuple
 
@@ -18,6 +19,43 @@ from domains.operations import audit_redact
 OMIT_FIELDS: Dict[str, Tuple[str, ...]] = {
     "shop_media": ("derivatives", "derivatives_built_at"),
 }
+
+# Collections whose rows hold raw bytes that must come back as they were.
+# A Theme Studio image (theme_assets) is stored only as its resized pictures,
+# or as the original animation: unlike a Shop photo there is no original left
+# to rebuild them from, so they cannot simply be left out. JSON cannot carry
+# bytes (see OMIT_FIELDS above for what happened when it tried), so the file
+# carries each one as {BYTES_KEY: "<base64>"} and a restore turns it back.
+BINARY_COLLECTIONS = frozenset({"theme_assets"})
+BYTES_KEY = "__bytes_b64__"
+
+
+def encode_binary(value: Any) -> Any:
+    """`value` with every bytes value (bson Binary is bytes) written as base64 text."""
+    if isinstance(value, (bytes, bytearray)):
+        return {BYTES_KEY: base64.b64encode(bytes(value)).decode("ascii")}
+    if isinstance(value, dict):
+        return {k: encode_binary(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [encode_binary(v) for v in value]
+    return value
+
+
+def decode_binary(value: Any) -> Any:
+    """The reverse of encode_binary. Anything that is not exactly the marker
+    shape is left as it is; text that is not valid base64 stays a marker
+    rather than becoming wrong bytes."""
+    if isinstance(value, dict):
+        if set(value) == {BYTES_KEY} and isinstance(value[BYTES_KEY], str):
+            try:
+                return base64.b64decode(value[BYTES_KEY], validate=True)
+            except ValueError:
+                return value
+        return {k: decode_binary(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decode_binary(v) for v in value]
+    return value
+
 
 # Rows stored without an `id`. A merge matches them on their natural key (the
 # one the code itself writes them by). The old fallback inserted a second
@@ -181,6 +219,14 @@ MERGE_KEEP_LIVE: Dict[str, Tuple[str, ...]] = {
     # draft cannot be completed again and write a second log.
     "training_session_drafts": ("status", "completing_started_at", "completion_plan", "completing_claim_token",
                                 "completed_log_id", "completed_at", "completed_by", "completed_by_name", "recap_ready"),
+    # A discount code's use count only goes up, and switching a code off is the owner's decision: an older
+    # backup must not hand back uses already spent (its limit would let them be spent again) or switch a
+    # retired code back on.
+    "shop_discount_codes": ("uses_total", "active"),
+    # A review's moderation is a decision about particular words. Its status, and the rating and text that
+    # status was given to, stay live: an older backup cannot re-publish a review the owner rejected, or put a
+    # published badge on words the client has since rewritten (a rewrite goes back to pending).
+    "shop_product_reviews": ("status", "moderated_at", "moderated_by", "rating", "text", "updated_at"),
 }
 
 # Append-only money records and one-per-thing guards. A row that exists live is never rewritten; a row
@@ -196,6 +242,11 @@ MERGE_INSERT_ONLY = frozenset({
     "booking_checkout_stripe_terminal_claims",
     # A staff payment is recorded once and never edited; undoing it deletes it (through the deletion log).
     "payroll_payments",
+    # One row per paid order that used a discount code: written once, never edited. (The per-client limit
+    # counts these rows.)
+    "shop_discount_code_redemptions",
+    # A Theme Studio image is written once under its own id and never changed; a new upload is a new row.
+    "theme_assets",
 })
 
 
@@ -243,4 +294,6 @@ def restore_row(collection: str, doc: dict) -> dict:
     doc = strip_omitted(collection, doc)
     if collection == "audit_log":
         doc = audit_redact.clean_row(doc)
+    if collection in BINARY_COLLECTIONS:
+        doc = decode_binary(doc)   # the file's base64 text back into bytes
     return doc
