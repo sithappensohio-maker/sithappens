@@ -1,10 +1,13 @@
 """Video Help Session routes — see domains/video_sessions/sessions.py for the rules."""
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from domains.video_sessions import around_call, clips, questions, sessions, shop_line
+from domains.video_sessions import around_call, clips, meet, questions, sessions, shop_line
 
 
 class VideoSettingsIn(BaseModel):
@@ -89,7 +92,7 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
     @api.get("/video-sessions/info")
     async def video_session_info(user: dict = Depends(get_current_user)):
         """What a video session is and whether clients can book one now."""
-        cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+        cfg, svc = await sessions.live_config(g), await sessions.service(g)
         return {
             "available": sessions.open_to_clients(cfg, svc),
             "name": svc.get("name") or sessions.NAME, "description": svc.get("description") or "",
@@ -287,20 +290,59 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         _need(user, "pricing")   # keeping or returning a payment is a price decision
         return await _staff_view(await sessions.override(g, booking_id, user, action=body.action, reason=body.reason))
 
-    @api.get("/admin/video-sessions/settings")
-    async def admin_video_session_settings(user: dict = Depends(settings_admin)):
-        cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+    async def _settings_view() -> dict:
+        cfg, svc = await sessions.live_config(g), await sessions.service(g)
         return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
                 "service_active": svc.get("active") is not False,
-                "open_to_clients": sessions.open_to_clients(cfg, svc)}
+                "open_to_clients": sessions.open_to_clients(cfg, svc),
+                "meet": await meet.status(g)}   # Google connection: facts only, never the key
+
+    @api.get("/admin/video-sessions/settings")
+    async def admin_video_session_settings(user: dict = Depends(settings_admin)):
+        return await _settings_view()
 
     @api.put("/admin/video-sessions/settings")
     async def admin_save_video_session_settings(body: VideoSettingsIn, user: dict = Depends(settings_admin)):
-        cfg = await sessions.save_settings(g, body.model_dump())
-        svc = await sessions.service(g)
-        return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
-                "service_active": svc.get("active") is not False,
-                "open_to_clients": sessions.open_to_clients(cfg, svc)}
+        await sessions.save_settings(g, body.model_dump())
+        return await _settings_view()
+
+    # ------------------------------- a Meet link per session (meet.py)
+
+    def _owner_only(user: dict) -> None:
+        # Connecting hands this app a lasting key to the owner's Google
+        # account, so it is the owner's login only, whatever a staff
+        # member's permissions say.
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only the owner's login can connect or disconnect Google.")
+
+    @api.post("/admin/video-sessions/meet/connect")
+    async def admin_video_meet_connect(user: dict = Depends(settings_admin)):
+        """Where to send the owner's browser so Google can ask them to allow Meet links."""
+        _owner_only(user)
+        return {"url": meet.connect_url(g, user)}
+
+    @api.post("/admin/video-sessions/meet/disconnect")
+    async def admin_video_meet_disconnect(user: dict = Depends(settings_admin)):
+        _owner_only(user)
+        await meet.disconnect(g)
+        return await _settings_view()
+
+    @api.get("/video-sessions/meet/callback")
+    async def video_meet_callback(code: str = Query(default=""), state: str = Query(default=""),
+                                  error: str = Query(default="")):
+        """Google sends the owner's browser back here. No login is sent with
+        a redirect, so the signed `state` is what proves who started it.
+        Always ends on the Video Sessions screen, which says how it went."""
+        back = f"{meet.app_url()}/admin/training/video"
+        if error or not code:
+            why = "You didn't allow it on Google's screen, so nothing was connected." if error == "access_denied" \
+                else "Google didn't finish the sign-in. Please press Connect again."
+            return RedirectResponse(f"{back}?{urlencode({'meet': 'failed', 'why': why})}", status_code=303)
+        try:
+            await meet.finish_connect(g, code=code, state=state)
+        except meet.MeetError as exc:
+            return RedirectResponse(f"{back}?{urlencode({'meet': 'failed', 'why': str(exc)})}", status_code=303)
+        return RedirectResponse(f"{back}?meet=connected", status_code=303)
 
     return {
         "video_session_info": video_session_info, "video_session_slots": video_session_slots,
@@ -322,4 +364,6 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         "admin_override_video_session": admin_override_video_session, "portal_move_video_session": portal_move_video_session,
         "admin_video_session_settings": admin_video_session_settings,
         "admin_save_video_session_settings": admin_save_video_session_settings,
+        "admin_video_meet_connect": admin_video_meet_connect, "admin_video_meet_disconnect": admin_video_meet_disconnect,
+        "video_meet_callback": video_meet_callback,
     }

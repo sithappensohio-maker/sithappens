@@ -139,7 +139,18 @@ def config(settings: Optional[dict]) -> dict:
         "min_lead_hours": _int(saved.get("min_lead_hours"), 12, 0, 24 * 30),
         "max_advance_days": _int(saved.get("max_advance_days"), 60, 1, 365),
         "hours": hours,
+        # Whether each session gets a Meet link of its own (Google connected:
+        # meet.py). Not a saved setting; `live_config` fills it in.
+        "own_links": False,
     }
+
+
+async def live_config(g: dict, settings: Optional[dict] = None) -> dict:
+    """`config`, plus whether Google is connected right now."""
+    from domains.video_sessions import meet   # late: keeps this module importable on its own
+    cfg = config(settings if settings is not None else await g["get_settings"]())
+    cfg["own_links"] = await meet.connected(g)
+    return cfg
 
 
 def clean_join_url(raw: Optional[str]) -> str:
@@ -223,8 +234,15 @@ def minutes_of(svc: dict) -> int:
 
 
 def open_to_clients(cfg: dict, svc: dict) -> bool:
-    """Clients can book only once there is a call link to send them."""
-    return bool(cfg["enabled"] and cfg["join_url"] and svc.get("active") is not False)
+    """Clients can book only once there is a call link to send them: the
+    saved one, or one made per session (pass a `live_config`)."""
+    return bool(cfg["enabled"] and (cfg["join_url"] or cfg.get("own_links")) and svc.get("active") is not False)
+
+
+def link_of(booking: dict, saved_link: str) -> str:
+    """The call link for THIS session: its own Meet link when it has one,
+    else the link saved in Setup."""
+    return str((booking.get("video") or {}).get("meet_url") or saved_link or "")
 
 
 # ───────────────────────────────────────────── a session's state
@@ -302,6 +320,7 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
     says whether it is time yet."""
     v = booking.get("video") or {}
     can_join = join_open(g, booking, now)
+    join_url = link_of(booking, join_url)
     out = {
         "id": booking.get("id"), "date": booking.get("date"), "time": booking.get("time"),
         "date_label": pretty_date(booking.get("date")), "time_label": pretty_time(booking.get("time") or ""),
@@ -329,6 +348,7 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
             "new_times_left": new_times_left(booking) if v.get("paid") else 0,
             "missed": list(v.get("missed") or []), "overrides": list(v.get("overrides") or []),
             "has_started": has_started(g, booking, now),
+            "own_link": bool(v.get("meet_url")),   # a Meet link made for this session alone
         })
     return out
 
@@ -354,7 +374,7 @@ async def day_slots(g: dict, day: str, *, staff: bool, exclude_id: Optional[str]
     day = the_date.isoformat()
     await release_lapsed(g)
     settings = await g["get_settings"]()
-    cfg, svc = config(settings), await service(g)
+    cfg, svc = await live_config(g, settings), await service(g)
     minutes = minutes_of(svc)
     out = {"date": day, "duration_minutes": minutes, "closed": True, "slots": []}
     now = datetime.now(g["BUSINESS_TZ"])
@@ -472,8 +492,7 @@ async def schedule_free(g: dict, *, client_id: str, dog_id: str, day: str, when:
         video={"free": True, "free_reason": str(reason or "").strip()[:300], "free_by": user.get("id"),
                "free_by_name": _who(user), "free_at": g["now_iso"](), "booked_by": "staff",
                "scheduled_by": user.get("id"), "scheduled_by_name": _who(user)})
-    await send_confirmation(g, booking)
-    return booking
+    return await send_confirmation(g, booking)
 
 
 async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: str, notes: str = "") -> dict:
@@ -484,7 +503,7 @@ async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: st
     if user.get("role") != "client" or not client_id:
         raise HTTPException(status_code=403, detail="Client account required")
     settings = await g["get_settings"]()
-    cfg, svc = config(settings), await service(g)
+    cfg, svc = await live_config(g, settings), await service(g)
     if not open_to_clients(cfg, svc):
         raise BookingBlocked(409, "Video sessions can't be booked online right now. Please message us and we'll set one up.",
                              code="service_not_online", action="contact_us")
@@ -500,21 +519,50 @@ async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: st
         video = {"booked_by": "client", "hold_until": utc_in(HOLD_MINUTES * 60)}
     booking = await create(g, client_id=client_id, dog_id=dog_id, day=day, when=when, notes=notes, staff=False, video=video)
     if confirmed(booking):
-        await send_confirmation(g, booking)
+        booking = await send_confirmation(g, booking)
     return booking
 
 
-async def send_confirmation(g: dict, booking: dict) -> None:
-    """The booking-confirmed email, with the call link. Sent once a session
-    is confirmed (scheduled free, or paid). Never fails the booking."""
+async def ensure_link(g: dict, booking: dict) -> dict:
+    """Give a confirmed session a Meet link of its own, if Google is
+    connected and it has none yet (meet.py). Returns the booking as it now
+    is. Never raises: without a link of its own the session simply uses the
+    one saved in Setup."""
+    v = booking.get("video") or {}
+    if v.get("meet_url") or booking.get("status") != "approved" or not confirmed(booking):
+        return booking
+    try:
+        from domains.video_sessions import meet   # late: keeps this module importable on its own
+        made = await meet.link_for_session(g, booking)
+        if not made:
+            return booking
+        fields = {"meet_url": made["url"], "meet_space": made["space"], "meet_made_at": g["now_iso"]()}
+        res = await g["db"].bookings.update_one(
+            {"id": booking["id"], FLAG: True, "video.meet_url": {"$exists": False}},
+            {"$set": {f"video.{k}": val for k, val in fields.items()}})
+        if res.matched_count != 1:   # another request gave it one first: use that
+            saved = await g["db"].bookings.find_one({"id": booking["id"]}, {"_id": 0, "video": 1})
+            fields = {k: ((saved or {}).get("video") or {}).get(k) for k in fields}
+        return {**booking, "video": {**v, **{k: val for k, val in fields.items() if val}}}
+    except Exception as exc:
+        _log.warning("could not give video session %s its own call link: %s", booking.get("id"), exc)
+        return booking
+
+
+async def send_confirmation(g: dict, booking: dict) -> dict:
+    """A session is confirmed (scheduled free, paid, or moved): give it its
+    own call link if Google is connected, then send the booking-confirmed
+    email with the link in it. Returns the booking as it now is. Never
+    fails the booking."""
+    booking = await ensure_link(g, booking)
     try:
         client = await g["db"].clients.find_one({"id": booking.get("client_id")}, {"_id": 0})
-        if not client or not client.get("email"):
-            return
-        cfg = config(await g["get_settings"]())
-        await g["notify_client_booking_approved"]({**booking, "video_join_url": cfg["join_url"]}, client)
+        if client and client.get("email"):
+            cfg = config(await g["get_settings"]())
+            await g["notify_client_booking_approved"]({**booking, "video_join_url": link_of(booking, cfg["join_url"])}, client)
     except Exception as exc:
         _log.warning("video session confirmation email failed for %s: %s", booking.get("id"), exc)
+    return booking
 
 
 # ───────────────────────────────────────────── finishing one
@@ -688,8 +736,7 @@ async def move(g: dict, booking_id: str, user: dict, *, day: str, when: str) -> 
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     after = await get(g, booking_id)
-    await send_confirmation(g, after)
-    return after
+    return await send_confirmation(g, after)
 
 
 OVERRIDES = ("allow_new_time", "forfeit", "refund")
@@ -762,7 +809,7 @@ async def staff_list(g: dict) -> dict:
     await release_lapsed(g)
     today = g["business_today"]().isoformat()
     since = (g["business_today"]() - timedelta(days=30)).isoformat()
-    cfg = config(await g["get_settings"]())
+    cfg = await live_config(g)
     rows = await g["db"].bookings.find(
         {FLAG: True, "$or": [{"status": "approved"}, {"date": {"$gte": since}}]}, {"_id": 0},
     ).sort([("date", 1), ("time", 1)]).to_list(None)
@@ -782,7 +829,7 @@ async def staff_list(g: dict) -> dict:
         live = s["status"] == "approved"
         s["bucket"] = ("waiting" if s["needs_new_time"] else
                        "past" if s["date"] < today else "today" if s["date"] == today else "upcoming") if live else "finished"
-    return {"today": today, "join_url": cfg["join_url"], "sessions": sessions}
+    return {"today": today, "join_url": cfg["join_url"], "own_links": cfg["own_links"], "sessions": sessions}
 
 
 async def client_list(g: dict, client_id: str) -> List[dict]:

@@ -76,6 +76,14 @@ services:
       PRINTIFY_PICKUP_CITY: "${PRINTIFY_PICKUP_CITY:-}"
       PRINTIFY_PICKUP_REGION: "${PRINTIFY_PICKUP_REGION:-}"
       PRINTIFY_PICKUP_ZIP: "${PRINTIFY_PICKUP_ZIP:-}"
+      # Google Meet links for video sessions (domains/video_sessions/meet.py):
+      # a fresh link per session. Same optional convention: a safe no-op
+      # until both are set AND the owner presses "Connect Google" in
+      # Training → Video Sessions → Setup. From a Google Cloud OAuth client
+      # (type "Web application") whose redirect address is
+      # <APP_PUBLIC_URL>/api/video-sessions/meet/callback.
+      GOOGLE_MEET_CLIENT_ID: "${GOOGLE_MEET_CLIENT_ID:-}"
+      GOOGLE_MEET_CLIENT_SECRET: "${GOOGLE_MEET_CLIENT_SECRET:-}"
     volumes:
       # Persistent host bind mount for in-app JSON backups and pre-restore snapshots.
       # NOTE: ./backups is deliberately UNLABELLED - it is shared with the mongo
