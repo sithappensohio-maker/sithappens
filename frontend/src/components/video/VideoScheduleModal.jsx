@@ -6,7 +6,7 @@ import PremiumButton from "../premium/PremiumButton";
 import { accentRgb } from "../premium/tokens";
 import EntitySearchPicker from "../EntitySearchPicker";
 import VideoSlotPicker from "./VideoSlotPicker";
-import VideoPayFields, { afterDeskMoney, payBody, payReady } from "./VideoPayFields";
+import VideoPayFields, { READER, afterDeskMoney, payBody, payReady } from "./VideoPayFields";
 import { formatTime12 } from "../../lib/videoSessions";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
@@ -16,7 +16,11 @@ const money = (n) => `$${Number(n || 0).toFixed(2)}`;
  *
  *   free            it takes the `pricing` permission to give one away;
  *   paid, right now the client is paying at the desk (cash, check, Venmo…),
- *                   which takes the `take_payments` permission.
+ *                   which takes the `take_payments` permission. On the card
+ *                   reader the session is BOOKED first (its time held,
+ *                   unpaid) and `onCreated(session, { chargeReader: true })`
+ *                   sends the parent straight to the reader for it: a card
+ *                   is never charged for a time that turns out to be taken.
  *
  * There is no "charge later": a session nobody has paid for is the
  * client's to book and pay for in their portal.
@@ -60,6 +64,7 @@ export default function VideoScheduleModal({
   }, [clientId, clientDogs, presetDogId]);
 
   const paying = settle === "pay";
+  const onReader = paying && pay.method === READER;
   const settled = paying ? canTakePayments && payReady(pay, price) : settle === "free" && canMakeFree;
   const ready = settled && clientId && dogId && when.date && when.time && !saving;
 
@@ -70,8 +75,14 @@ export default function VideoScheduleModal({
     try {
       const { data } = await api.post("/admin/video-sessions", {
         client_id: clientId, dog_id: dogId, date: when.date, time: when.time, notes: notes.trim(),
-        ...(paying ? { free: false, payment: payBody(pay) } : { free: true, free_reason: reason.trim() }),
+        ...(onReader ? { free: false, hold_for_payment: true }
+          : paying ? { free: false, payment: payBody(pay) } : { free: true, free_reason: reason.trim() }),
       });
+      if (onReader) {   // booked and holding its time: the reader is next
+        toast.success(`Time held for ${data.date_label} at ${formatTime12(data.time)}. Now the card reader.`);
+        onCreated?.(data, { chargeReader: true });
+        return;
+      }
       const change = Number(data.taken?.change || 0);
       if (paying) afterDeskMoney(data.taken);
       toast.success(`Video session booked for ${data.date_label} at ${formatTime12(data.time)}`
@@ -96,7 +107,7 @@ export default function VideoScheduleModal({
         <div className="flex flex-wrap items-center justify-end gap-2">
           <PremiumButton variant="ghost" type="button" onClick={onClose} data-testid="video-schedule-cancel">Cancel</PremiumButton>
           <PremiumButton type="button" disabled={!ready} onClick={submit} data-testid="video-schedule-save">
-            <i className="fas fa-video" />{saving ? "Booking…" : paying ? `Book and take ${money(price)}` : "Book free session"}
+            <i className="fas fa-video" />{saving ? "Booking…" : onReader ? "Book, then charge the card reader" : paying ? `Book and take ${money(price)}` : "Book free session"}
           </PremiumButton>
         </div>
       )}
@@ -194,7 +205,8 @@ export default function VideoScheduleModal({
             <p className="text-[13px] text-shTextMuted mt-1 mb-3">
               They are paying you in person. It counts as today's income, and the session is confirmed straight away.
             </p>
-            <VideoPayFields amount={price} value={pay} onChange={setPay} testid="video-schedule-pay" />
+            <VideoPayFields amount={price} value={pay} onChange={setPay} testid="video-schedule-pay"
+                            readerNote="The session is booked first, holding its time. The card reader comes straight after." />
           </div>
         )}
 

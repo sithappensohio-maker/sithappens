@@ -195,9 +195,11 @@ Use this once the call has happened.`,
     });
     if (ok) act(q, () => api.post(`/admin/video-questions/${q.id}/close`), "Question closed");
   };
-  const sessionBooked = async (booked) => {
+  // `next.chargeReader`: it was booked to be paid on the card reader, so go straight there.
+  const sessionBooked = async (booked, next) => {
     const question = scheduling?.question;
     setScheduling(false);
+    if (next?.chargeReader && booked?.id) setMoney({ session: booked, mode: "take", presetMethod: "stripe_terminal", autoCharge: true });
     if (question && booked?.id) {
       try {
         await api.post(`/admin/video-questions/${question.id}/session`, { booking_id: booked.id });
@@ -575,7 +577,9 @@ Use this once the call has happened.`,
         <VideoTakePaymentModal
           session={money.session}
           mode={money.mode}
-          onClose={() => setMoney(null)}
+          presetMethod={money.presetMethod || ""}
+          autoCharge={!!money.autoCharge}
+          onClose={() => { setMoney(null); load(); }}
           onDone={() => { setMoney(null); load(); }}
         />
       )}

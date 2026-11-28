@@ -233,3 +233,127 @@ test("after cancelling, a client is told where their money is", () => {
   expect(refundToast(undefined, { client: true })).toBe("Video session cancelled");   // a free one: nothing to say
   expect(refundToast({ state: "manual", amount: 50, in_person: true })).toMatch(/Give back the \$50\.00 they paid in person/);
 });
+
+// ───────────── the card reader
+//
+// The real hook talks to the Register's reader routes and polls Stripe. Here it is a
+// stand-in the test drives: `mockReader.set(charge)` is "the reader now says this".
+const mockReader = {
+  start: jest.fn(), cancel: jest.fn(async () => undefined), reset: jest.fn(), set: null,
+};
+jest.mock("../../lib/useStripeTerminalCharge", () => ({
+  useStripeTerminalCharge: () => {
+    const React = require("react");
+    const [charge, setCharge] = React.useState(null);
+    mockReader.set = setCharge;
+    return {
+      charge,
+      start: (amount) => { mockReader.start(amount); setCharge({ paymentIntentId: null, phase: "waiting", amount }); },
+      cancel: async () => { const out = await mockReader.cancel(); if (out !== "already_succeeded") setCharge(null); return out; },
+      reset: () => { mockReader.reset(); setCharge(null); },
+    };
+  },
+}));
+const VideoTakePaymentModal = require("./VideoTakePaymentModal").default;
+
+const OWES = { id: "s-9", dog_name: "Biscuit", client_name: "Robin Vale", date_label: "Mon, May 5, 2031", time: "10:00", price: 50,
+               state: "awaiting_payment" };
+const readerSays = async (charge) => { await act(async () => { mockReader.set(charge); }); await flush(); };
+const resetReader = () => { mockReader.start.mockClear(); mockReader.cancel.mockReset(); mockReader.cancel.mockResolvedValue(undefined); mockReader.reset.mockClear(); };
+
+test("for the card reader the session is booked first, then handed to the reader", async () => {
+  resetReader();
+  const onCreated = jest.fn();
+  await openSchedule({ canMakeFree: false, canTakePayments: true, onCreated });
+  await setValue(q("video-schedule-pay-method"), "stripe_terminal");
+  expect(q("video-schedule-pay-reader-note").textContent).toMatch(/booked first, holding its time/);
+  expect(q("video-schedule-save").textContent).toMatch(/Book, then charge the card reader/);
+  const held = { ...OWES, id: "b-7" };
+  api.post.mockResolvedValueOnce({ data: held });
+  await act(async () => { q("video-schedule-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions", {
+    client_id: "c-1", dog_id: "d-1", date: "2031-05-05", time: "10:00", notes: "", free: false, hold_for_payment: true }]]);
+  expect(onCreated).toHaveBeenCalledWith(held, { chargeReader: true });
+  expect(mockReader.start).not.toHaveBeenCalled();           // no card is touched by the schedule form itself
+});
+
+test("the reader is charged for the session's price, and the charge is sent to the server once it goes through", async () => {
+  resetReader();
+  const onDone = jest.fn();
+  await mount(<VideoTakePaymentModal session={OWES} onDone={onDone} onClose={() => {}} />);
+  await setValue(q("video-take-payment-method"), "stripe_terminal");
+  expect(q("video-take-payment-save")).toBeNull();           // there is nothing to "take": the reader does it
+  expect(q("video-take-payment-charge").textContent).toMatch(/Charge \$50\.00 on the reader/);
+  await act(async () => { q("video-take-payment-charge").click(); });
+  expect(mockReader.start).toHaveBeenCalledWith(50);
+  expect(q("video-take-payment-reader-status").textContent).toMatch(/Waiting for the card on the reader/);
+  expect(q("video-take-payment-method").disabled).toBe(true); // the way of paying can't change mid-charge
+  expect(q("video-take-payment-charge").disabled).toBe(true);
+  expect(api.post).not.toHaveBeenCalled();                   // not paid until the card has gone through
+
+  api.post.mockResolvedValueOnce({ data: { taken: { amount: 50, change: null } } });
+  await readerSays({ paymentIntentId: "pi_1", phase: "succeeded", amount: 50 });
+  await readerSays({ paymentIntentId: "pi_1", phase: "succeeded", amount: 50 });   // the same charge reported again
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/s-9/pay", { method: "stripe_terminal", tendered_amount: null, provider_ref: "pi_1" }]]);
+  expect(toast.success).toHaveBeenLastCalledWith("Paid. The session is confirmed.");
+  expect(onDone).toHaveBeenCalledTimes(1);
+});
+
+test("opened from the schedule form it goes straight to the reader", async () => {
+  resetReader();
+  await mount(<VideoTakePaymentModal session={OWES} presetMethod="stripe_terminal" autoCharge onClose={() => {}} />);
+  expect(q("video-take-payment-method").value).toBe("stripe_terminal");
+  expect(mockReader.start.mock.calls).toEqual([[50]]);
+});
+
+test("a declined card says nothing was charged and can be tried again", async () => {
+  resetReader();
+  await mount(<VideoTakePaymentModal session={OWES} presetMethod="stripe_terminal" autoCharge onClose={() => {}} />);
+  await readerSays({ paymentIntentId: "pi_2", phase: "error", amount: 50, error: "Your card was declined." });
+  expect(q("video-take-payment-reader-status").textContent).toBe("Your card was declined. Nothing was charged.");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(q("video-take-payment-charge").textContent).toMatch(/Try the reader again/);
+  await act(async () => { q("video-take-payment-charge").click(); });
+  expect(mockReader.start).toHaveBeenCalledTimes(2);
+});
+
+test("if the session can't take a card that went through, what happened to the card stays on screen", async () => {
+  resetReader();
+  const onDone = jest.fn();
+  await mount(<VideoTakePaymentModal session={OWES} presetMethod="stripe_terminal" autoCharge onDone={onDone} onClose={() => {}} />);
+  api.post.mockRejectedValueOnce({ response: { data: { detail: "This video session is already paid for (or free). The card charge has been refunded." } } });
+  await readerSays({ paymentIntentId: "pi_3", phase: "succeeded", amount: 50 });
+  expect(q("video-take-payment-refused").textContent).toMatch(/card went through, but the session couldn't take the payment/);
+  expect(q("video-take-payment-refused").textContent).toMatch(/The card charge has been refunded\./);
+  expect(onDone).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalled();                // a toast would vanish; this must not
+});
+
+test("closing while the reader is waiting cancels the charge, unless the card had already gone through", async () => {
+  resetReader();
+  const onClose = jest.fn();
+  await mount(<VideoTakePaymentModal session={OWES} presetMethod="stripe_terminal" autoCharge onClose={onClose} />);
+  mockReader.cancel.mockResolvedValueOnce("already_succeeded");
+  await act(async () => { q("video-take-payment-cancel").click(); });
+  await flush();
+  expect(mockReader.cancel).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();                    // the card was charged: this must be seen through, not closed
+
+  await readerSays({ paymentIntentId: null, phase: "waiting", amount: 50 });
+  await act(async () => { q("video-take-payment-cancel").click(); });
+  await flush();
+  expect(mockReader.cancel).toHaveBeenCalledTimes(2);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("money is never 'given back' on the reader: the app refunds a reader payment itself", async () => {
+  resetReader();
+  const paidOnReader = { ...OWES, state: "cancelled", paid_how: "stripe_terminal", owed_back: 50 };
+  await mount(<VideoTakePaymentModal session={paidOnReader} mode="give_back" onClose={() => {}} />);
+  const offered = [...q("video-take-payment-method").options].map((o) => o.value);
+  expect(offered).not.toContain("stripe_terminal");
+  expect(offered).toContain("cash");
+  expect(q("video-take-payment-method").value).toBe("");     // it doesn't start on a way that isn't offered
+  expect(q("video-take-payment-charge")).toBeNull();
+});

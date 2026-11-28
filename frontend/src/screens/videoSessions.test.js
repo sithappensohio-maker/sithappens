@@ -27,9 +27,19 @@ jest.mock("../components/HomeworkTemplatePicker", () => ({
 jest.mock("../components/video/VideoScheduleModal", () => ({
   __esModule: true,
   default: ({ presetClientId, presetDogId, onCreated }) => (
-    <button data-testid="mock-schedule" data-client={presetClientId} data-dog={presetDogId}
-            onClick={() => onCreated({ id: "booked-1" })}>book</button>
+    <>
+      <button data-testid="mock-schedule" data-client={presetClientId} data-dog={presetDogId}
+              onClick={() => onCreated({ id: "booked-1" })}>book</button>
+      {/* Booked to be paid on the card reader: the form hands the held session back with this note. */}
+      <button data-testid="mock-schedule-reader"
+              onClick={() => onCreated({ id: "held-1", dog_name: "Biscuit", client_name: "Robin Vale", date_label: "Mon, May 5, 2031",
+                                         time: "10:00", price: 50, state: "awaiting_payment" }, { chargeReader: true })}>book for reader</button>
+    </>
   ),
+}));
+const mockReaderStart = jest.fn();
+jest.mock("../lib/useStripeTerminalCharge", () => ({
+  useStripeTerminalCharge: () => ({ charge: null, start: mockReaderStart, cancel: async () => undefined, reset: () => {} }),
 }));
 const mockConfirm = jest.fn();
 const mockAsk = jest.fn();
@@ -487,4 +497,26 @@ test("in the Employee Portal the screen offers only what that login can do on th
   expect(q("video-assign-d")).toBeNull();                    // assigning from a template is an owner-login action
   expect(q("video-open-schedule")).toBeNull();               // the schedule form needs the client list
   expect(q("video-open-settings")).toBeNull();
+});
+
+test("a session booked for the card reader goes straight to the reader, for that session", async () => {
+  listing = { ...listing, can_take_payments: true };
+  mockReaderStart.mockClear();
+  await mount();
+  await act(async () => { q("video-open-schedule").click(); });
+  await act(async () => { q("mock-schedule-reader").click(); });
+  await flush();
+  expect(body("video-take-payment-about").textContent).toMatch(/Biscuit · Robin Vale, Mon, May 5, 2031 at 10:00 AM/);
+  expect(body("video-take-payment-method").value).toBe("stripe_terminal");
+  expect(mockReaderStart.mock.calls).toEqual([[50]]);        // the session's price, charged once
+  expect(q("mock-schedule")).toBeNull();                     // the schedule form has closed
+});
+
+test("a session paid on the reader says its money goes back to that card", async () => {
+  listing.sessions = [row("r", "upcoming", { free: false, paid: true, paid_how: "stripe_terminal" })];
+  await mount();
+  expect(q("video-paid-how-r").textContent).toBe("Paid by card reader");
+  mockConfirm.mockResolvedValueOnce(false);
+  await act(async () => { q("video-cancel-r").click(); });
+  expect(mockConfirm.mock.calls.at(-1)[0].body).toMatch(/Their \$50\.00 goes back to the card they paid with/);
 });

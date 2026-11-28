@@ -42,12 +42,14 @@ export function missedOutcome(session) {
 }
 
 const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
-const inPerson = (session) => !!session?.paid_how && session.paid_how !== "online";
+// Paid at the desk in a way the app can't send back by itself (not online, not the card reader).
+const inPerson = (session) => !!session?.paid_how && !["online", "stripe_terminal"].includes(session.paid_how);
 
 // What cancelling will do with the money, said to staff BEFORE they press.
 export function cancelMoneyLine(session) {
   if (!session?.paid) return "The time opens up again. Nothing is charged.";
   if (inPerson(session)) return `The time opens up again. They paid ${usd(session.price)} in person, so you'll need to give it back.`;
+  if (session.paid_how === "stripe_terminal") return `The time opens up again. Their ${usd(session.price)} goes back to the card they paid with.`;
   return `The time opens up again. Their ${usd(session.price)} goes back to their card.`;
 }
 
