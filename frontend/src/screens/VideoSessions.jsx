@@ -8,6 +8,9 @@ import { accentRgb } from "../components/premium/tokens";
 import VideoScheduleModal from "../components/video/VideoScheduleModal";
 import VideoSettingsModal from "../components/video/VideoSettingsModal";
 import VideoMoveModal from "../components/video/VideoMoveModal";
+import VideoClipModal from "../components/video/VideoClipModal";
+import VideoNotesModal from "../components/video/VideoNotesModal";
+import TemplatePicker from "../components/HomeworkTemplatePicker";
 import { STAFF_SECTIONS, formatTime12, groupSessions, missedOutcome, settledBadge, stateBadge } from "../lib/videoSessions";
 
 // Tints are inline rgba from the shared accent tokens: this app's theme colors
@@ -34,6 +37,9 @@ export default function VideoSessions({ can = () => false }) {
   const confirm = useConfirm();
   const ask = usePromptDialog();
   const [moving, setMoving] = useState(null);
+  const [watching, setWatching] = useState(null);     // the session whose clip is open
+  const [writing, setWriting] = useState(null);       // the session whose notes are open
+  const [assigning, setAssigning] = useState(null);   // { session, dogs }: practice being assigned from a session
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [info, setInfo] = useState(null);
@@ -120,6 +126,27 @@ The time opens up again. Nothing is charged.`,
     if (reason === null || reason === undefined) return;
     if (!String(reason).trim()) { toast.error("Please say why."); return; }
     act(s, () => api.post(`/admin/video-sessions/${s.id}/override`, { action, reason: String(reason).trim() }), cfg.done);
+  };
+
+  // Practice is ordinary homework, assigned with the existing picker; the
+  // session only remembers which homework came out of it.
+  const assignPractice = async (s) => {
+    try {
+      const { data: dogs } = await api.get("/dogs/options");
+      setAssigning({ session: s, dogs: (dogs || []).filter((d) => d.id === s.dog_id) });
+    } catch (e) {
+      toast.error(formatErr(e.response?.data?.detail) || "Couldn't open the practice picker.");
+    }
+  };
+  const practiceAssigned = async (session, homework) => {
+    if (!homework?.id) { load(); return; }
+    try {
+      await api.post(`/admin/video-sessions/${session.id}/homework`, { homework_id: homework.id });
+      toast.success("Practice assigned");
+    } catch (e) {
+      toast.error(formatErr(e.response?.data?.detail) || "The practice was assigned, but couldn't be linked to this session.");
+    }
+    load();
   };
 
   const groups = groupSessions(data?.sessions);
@@ -212,6 +239,36 @@ The time opens up again. Nothing is charged.`,
                           {s.free && s.free_reason && <span className="text-[13px] text-shTextMuted">{s.free_reason}</span>}
                         </div>
                         {s.notes && <p className="text-[14px] text-shText mt-2 whitespace-pre-wrap">{s.notes}</p>}
+                        {(s.summary || s.staff_note) && (
+                          <div className="mt-2 text-[14px] text-shText" data-testid={`video-writeup-${s.id}`}>
+                            {s.summary && <p className="whitespace-pre-wrap"><span className="text-shTextMuted">Sent to client: </span>{s.summary}</p>}
+                            {s.staff_note && <p className="whitespace-pre-wrap mt-1"><span className="text-shTextMuted">Staff note: </span>{s.staff_note}</p>}
+                          </div>
+                        )}
+                        {(s.practice || []).length > 0 && (
+                          <p className="text-[14px] text-shTextMuted mt-2" data-testid={`video-practice-${s.id}`}>
+                            Practice assigned: <span className="text-shText">{s.practice.map((p) => p.title).join(", ")}</span>
+                          </p>
+                        )}
+                        {(s.has_clip || s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
+                          <div className="flex flex-wrap items-center gap-2 mt-3">
+                            {s.has_clip && (
+                              <PremiumButton variant="secondary" type="button" onClick={() => setWatching(s)} data-testid={`video-clip-${s.id}`}>
+                                <i className="fas fa-circle-play" />Watch their clip
+                              </PremiumButton>
+                            )}
+                            {(s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
+                              <PremiumButton variant="secondary" type="button" onClick={() => setWriting(s)} data-testid={`video-notes-${s.id}`}>
+                                <i className="fas fa-pen" />{s.summary || s.staff_note ? "Edit notes" : "Write notes"}
+                              </PremiumButton>
+                            )}
+                            {s.state === "done" && (
+                              <PremiumButton variant="secondary" type="button" onClick={() => assignPractice(s)} data-testid={`video-assign-${s.id}`}>
+                                <i className="fas fa-book-open" />Assign practice
+                              </PremiumButton>
+                            )}
+                          </div>
+                        )}
                       </div>
                       {!live && canOverride && (
                         <div className="flex flex-wrap items-center gap-2">
@@ -307,6 +364,22 @@ The time opens up again. Nothing is charged.`,
           staff
           onClose={() => setMoving(null)}
           onMoved={() => { setMoving(null); load(); }}
+        />
+      )}
+      {watching && <VideoClipModal session={watching} onClose={() => setWatching(null)} />}
+      {writing && (
+        <VideoNotesModal
+          session={writing}
+          onClose={() => setWriting(null)}
+          onSaved={() => { setWriting(null); load(); }}
+        />
+      )}
+      {assigning && (
+        <TemplatePicker
+          dogs={assigning.dogs}
+          defaultDogId={assigning.session.dog_id}
+          onClose={() => setAssigning(null)}
+          onAssigned={(hw) => practiceAssigned(assigning.session, hw)}
         />
       )}
       {settingUp && (

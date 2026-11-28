@@ -10,10 +10,19 @@ import { createRoot } from "react-dom/client";
 import VideoSessions from "./VideoSessions";
 
 jest.mock("../lib/api", () => ({
+  API_BASE: "/api",
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatErr: (e) => String(e || ""),
 }));
 jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn() }) }));
+// The real picker is the whole homework template screen; these tests only need "practice was assigned".
+jest.mock("../components/HomeworkTemplatePicker", () => ({
+  __esModule: true,
+  default: ({ dogs, defaultDogId, onAssigned, onClose }) => (
+    <button data-testid="mock-picker" data-dog={defaultDogId} data-dogs={dogs.map((d) => d.id).join(",")}
+            onClick={() => { onAssigned({ id: "hw-1", title: "Door routine" }); onClose(); }}>assign</button>
+  ),
+}));
 const mockConfirm = jest.fn();
 const mockAsk = jest.fn();
 jest.mock("../lib/useConfirm", () => ({ useConfirm: () => mockConfirm, usePromptDialog: () => mockAsk }));
@@ -188,4 +197,73 @@ test("overrides are hidden from a login without the pricing permission", async (
   expect(q("video-forfeit-w")).toBeNull();
   expect(q("video-refund-w")).toBeNull();
   expect(q("video-move-w")).not.toBeNull();   // picking the new time is ordinary booking work
+});
+
+test("a clip the client sent can be watched, and is only fetched when opened", async () => {
+  listing.sessions = [row("c", "upcoming", { has_clip: true, clip_filename: "barking.mp4" }), row("n", "upcoming")];
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/video-sessions") return Promise.resolve({ data: listing });
+    if (url === "/video-sessions/info") return Promise.resolve({ data: { price: 50, duration_minutes: 60 } });
+    if (url === "/video-sessions/c/clip") return Promise.resolve({ data: { id: "m", filename: "barking.mp4", size_bytes: 314572800, stream_path: "/video-sessions/clip-stream/tok.en" } });
+    return Promise.resolve({ data: [] });
+  });
+  await mount();
+  expect(q("video-clip-n")).toBeNull();
+  expect(api.get.mock.calls.some((c) => c[0] === "/video-sessions/c/clip")).toBe(false);
+  await act(async () => { q("video-clip-c").click(); });
+  await flush();
+  const player = document.body.querySelector('[data-testid="video-clip-player"]');
+  // Streamed from the signed link, not downloaded into the page first.
+  expect(player.getAttribute("src")).toBe("/api/video-sessions/clip-stream/tok.en");
+  expect(document.body.querySelector('[data-testid="video-clip-modal"]').textContent).toMatch(/300 MB/);
+});
+
+test("the write-up has a part for the client and a part for staff, and says when it will be sent", async () => {
+  listing.sessions = [row("d", "finished", { status: "completed", state: "done" })];
+  await mount();
+  await act(async () => { q("video-notes-d").click(); });
+  await flush();
+  const body = (id) => document.body.querySelector(`[data-testid="${id}"]`);
+  const type = async (el, text) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  expect(body("video-notes-save").textContent).toBe("Save notes");
+  await type(body("video-notes-summary"), "  Practise the door routine.  ");
+  await type(body("video-notes-staff"), "Follow up in two weeks");
+  expect(body("video-notes-save").textContent).toBe("Save and send to client");
+  await act(async () => { body("video-notes-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/d/notes", { summary: "Practise the door routine.", staff_note: "Follow up in two weeks" }]]);
+});
+
+test("a saved write-up and assigned practice show on the session", async () => {
+  listing.sessions = [row("d", "finished", { status: "completed", state: "done", summary: "Door routine twice a day",
+                                             staff_note: "Owner inconsistent", practice: [{ id: "hw-1", title: "Door routine" }] })];
+  await mount();
+  expect(q("video-writeup-d").textContent).toMatch(/Sent to client: Door routine twice a day/);
+  expect(q("video-writeup-d").textContent).toMatch(/Staff note: Owner inconsistent/);
+  expect(q("video-practice-d").textContent).toMatch(/Door routine/);
+  expect(q("video-notes-d").textContent).toMatch(/Edit notes/);
+});
+
+test("practice is assigned with the existing picker, for that dog, and linked to the session", async () => {
+  listing.sessions = [row("d", "finished", { status: "completed", state: "done", dog_id: "dog-9" }), row("u", "upcoming")];
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/video-sessions") return Promise.resolve({ data: listing });
+    if (url === "/dogs/options") return Promise.resolve({ data: [{ id: "dog-9", name: "Biscuit" }, { id: "dog-2", name: "Other" }] });
+    return Promise.resolve({ data: {} });
+  });
+  await mount();
+  expect(q("video-assign-u")).toBeNull();   // only once the session has happened
+  await act(async () => { q("video-assign-d").click(); });
+  await flush();
+  const picker = document.body.querySelector('[data-testid="mock-picker"]');
+  expect(picker.getAttribute("data-dog")).toBe("dog-9");
+  expect(picker.getAttribute("data-dogs")).toBe("dog-9");
+  await act(async () => { picker.click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/d/homework", { homework_id: "hw-1" }]]);
 });

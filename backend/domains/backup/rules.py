@@ -57,6 +57,12 @@ def decode_binary(value: Any) -> Any:
     return value
 
 
+# Folders inside the School media folder that the nightly media archive leaves
+# out, and that a media restore carries across untouched. Video-session clips
+# (domains/video_sessions/clips.py) are several hundred megabytes each and the
+# archive is rewritten in full every night.
+MEDIA_DIRS_NOT_ARCHIVED: Tuple[str, ...] = ("video_session_clips",)
+
 # Rows stored without an `id`. A merge matches them on their natural key (the
 # one the code itself writes them by). The old fallback inserted a second
 # copy: a unique index refused it (favourites), or — found by a full-size

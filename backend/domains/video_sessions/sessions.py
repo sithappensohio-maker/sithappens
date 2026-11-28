@@ -301,9 +301,15 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
         "join_url": join_url if (join_url and (staff or can_join)) else "",
         "needs_new_time": bool(v.get("needs_new_time")) and booking.get("status") == "approved",
         "missed_count": int(v.get("missed_count") or 0),
+        # Before and after the call (domains/video_sessions/around_call.py).
+        "has_clip": bool(v.get("clip_media_id")), "clip_filename": v.get("clip_filename") or "",
+        "clip_size_bytes": int(v.get("clip_size_bytes") or 0),
+        "summary": v.get("summary") or "",   # what the trainer wrote FOR the client
     }
     if staff:
         out.update({
+            "staff_note": v.get("staff_note") or "", "notes_by_name": v.get("notes_by_name") or "",
+            "homework_ids": list(v.get("homework_ids") or []),
             "client_id": booking.get("client_id"), "client_name": booking.get("client_name") or "",
             "free_reason": v.get("free_reason") or "", "booked_by": v.get("booked_by") or "",
             "done_at": v.get("done_at") or "", "done_by_name": v.get("done_by_name") or "",
@@ -748,7 +754,17 @@ async def staff_list(g: dict) -> dict:
         {FLAG: True, "$or": [{"status": "approved"}, {"date": {"$gte": since}}]}, {"_id": 0},
     ).sort([("date", 1), ("time", 1)]).to_list(None)
     now = datetime.now(g["BUSINESS_TZ"])
-    sessions = [view(g, b, join_url=cfg["join_url"], staff=True, now=now) for b in rows]
+    from domains.video_sessions import around_call, clips   # late: both import this module
+    try:
+        await clips.prune(g)   # unfinished uploads, and clips of sessions long over
+    except Exception as exc:
+        _log.warning("video clip clean-up failed: %s", exc)
+    titles = await around_call.homework_titles(g, rows)
+    sessions = []
+    for b in rows:
+        s = view(g, b, join_url=cfg["join_url"], staff=True, now=now)
+        s["practice"] = around_call.homework_of(b, titles)
+        sessions.append(s)
     for s in sessions:
         live = s["status"] == "approved"
         s["bucket"] = ("waiting" if s["needs_new_time"] else

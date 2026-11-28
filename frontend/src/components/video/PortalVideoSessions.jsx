@@ -8,7 +8,9 @@ import PremiumButton from "../premium/PremiumButton";
 import { accentRgb } from "../premium/tokens";
 import VideoBookModal, { payForVideoSession } from "./VideoBookModal";
 import VideoMoveModal from "./VideoMoveModal";
+import VideoClipModal from "./VideoClipModal";
 import { addDaysISO, todayISO } from "../../lib/date";
+import { clipProblem, formatBytes, uploadClip } from "../../lib/videoClipUpload";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
@@ -25,7 +27,12 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
   const confirm = useConfirm();
   const [info, setInfo] = useState(null);
   const [sessions, setSessions] = useState([]);
-  const [booking, setBooking] = useState(false);
+  const [past, setPast] = useState([]);
+  const [watching, setWatching] = useState(null);
+  const [uploadingId, setUploadingId] = useState("");
+  const [uploadPct, setUploadPct] = useState(0);   // how much of the clip has gone up, 0-100
+  const stopUpload = useRef(false);
+  const [booking, setBooking] = useState(false);   // false, or { dogId } while the book form is open
   const [moving, setMoving] = useState(null);
   const [busyId, setBusyId] = useState("");
   const payKeys = useRef({}); // one checkout key per session, so a retry resumes it
@@ -33,7 +40,9 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
 
   const load = useCallback(() => {
     api.get("/video-sessions/info").then((r) => setInfo(r.data)).catch(() => setInfo(null));
-    api.get("/portal/video-sessions").then((r) => setSessions(r.data?.sessions || [])).catch(() => {});
+    api.get("/portal/video-sessions")
+      .then((r) => { setSessions(r.data?.sessions || []); setPast(r.data?.past || []); })
+      .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
@@ -83,8 +92,47 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
     }
   };
 
+  // One video of the problem, for the trainer to watch before the call. The
+  // client picks one file and sees one progress bar; lib/videoClipUpload.js
+  // sends it in pieces behind that.
+  const attachClip = async (s, file) => {
+    if (!file || uploadingId) return;
+    const problem = clipProblem(file, info?.clip_max_bytes);
+    if (problem) { toast.error(problem); return; }
+    stopUpload.current = false;
+    setUploadPct(0);
+    setUploadingId(s.id);
+    try {
+      await uploadClip(s.id, file, {
+        onProgress: (fraction) => setUploadPct(Math.round(fraction * 100)),
+        shouldStop: () => stopUpload.current,
+      });
+      toast.success("Video added. Your trainer will watch it before the call.");
+    } catch (e) {
+      if (e?.name === "ClipUploadStopped") toast("Upload stopped. Nothing was added.");
+      else toast.error(formatErr(e?.response?.data?.detail) || "The video didn't finish uploading. Check your connection and try again.");
+    } finally {
+      setUploadingId("");
+      setUploadPct(0);
+      load();
+    }
+  };
+
+  const removeClip = async (s) => {
+    if (uploadingId) return;
+    setUploadingId(s.id);
+    try {
+      await api.delete(`/portal/video-sessions/${s.id}/clip`);
+    } catch (e) {
+      toast.error(formatErr(e?.response?.data?.detail) || "We couldn't remove that clip.");
+    } finally {
+      setUploadingId("");
+      load();
+    }
+  };
+
   if (!info) return null;
-  if (!info.available && sessions.length === 0) return null;
+  if (!info.available && sessions.length === 0 && past.length === 0) return null;
   const orange = accentRgb("orange");
 
   return (
@@ -98,7 +146,7 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
           </p>
         </div>
         {info.available && (
-          <PremiumButton variant="cyan" type="button" onClick={() => setBooking(true)} data-testid="portal-video-book">
+          <PremiumButton variant="cyan" type="button" onClick={() => setBooking({ dogId: "" })} data-testid="portal-video-book">
             <i className="fas fa-plus" />Book a session
           </PremiumButton>
         )}
@@ -166,9 +214,89 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
                     )}
                   </div>
                 </div>
+                {s.summary && (
+                  <p className="text-[14px] text-shText mt-3 whitespace-pre-wrap" data-testid={`portal-video-summary-${s.id}`}>
+                    <span className="text-shTextMuted">From your trainer: </span>{s.summary}
+                  </p>
+                )}
+                {(s.state === "confirmed" || missed) && (
+                  <div className="mt-3 pt-3 border-t border-shBorder" data-testid={`portal-video-clip-${s.id}`}>
+                    {s.has_clip ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[14px] text-shText">
+                          <i className="fas fa-circle-check text-shPrimary mr-2" />Video attached: {s.clip_filename}
+                          {s.clip_size_bytes ? ` (${formatBytes(s.clip_size_bytes)})` : ""}
+                        </span>
+                        <PremiumButton variant="ghost" type="button" onClick={() => setWatching(s)} data-testid={`portal-video-clip-watch-${s.id}`}>Watch</PremiumButton>
+                        <PremiumButton variant="ghost" type="button" disabled={!!uploadingId} onClick={() => removeClip(s)}
+                                       data-testid={`portal-video-clip-remove-${s.id}`}>Remove</PremiumButton>
+                      </div>
+                    ) : (
+                      <p className="text-[14px] text-shTextMuted">
+                        Want your trainer to see the problem first? Add one video, a few minutes at most
+                        {info.clip_max_bytes ? ` (up to ${formatBytes(info.clip_max_bytes)})` : ""}.
+                      </p>
+                    )}
+                    {uploadingId === s.id ? (
+                      <div className="mt-2" data-testid={`portal-video-clip-progress-${s.id}`}>
+                        <div className="flex items-center justify-between gap-3 text-[14px] text-shText">
+                          <span>Uploading… {uploadPct}%</span>
+                          <PremiumButton variant="ghost" type="button" onClick={() => { stopUpload.current = true; }}
+                                         data-testid={`portal-video-clip-stop-${s.id}`}>Stop</PremiumButton>
+                        </div>
+                        <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--sh-border)" }}
+                             role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadPct}
+                             aria-label="Video upload progress">
+                          <div className="h-full rounded-full transition-all" style={{ width: `${uploadPct}%`, background: "var(--sh-primary)" }} />
+                        </div>
+                        <p className="text-[13px] text-shTextMuted mt-1">Keep this page open until it finishes. A long video can take a few minutes.</p>
+                      </div>
+                    ) : (
+                      <label className={`inline-flex items-center gap-2 mt-2 px-4 py-3 min-h-[44px] rounded-md border border-shBorder text-[14px] font-bold text-shText ${uploadingId ? "opacity-50" : "cursor-pointer"}`}>
+                        <i className="fas fa-film" />
+                        {s.has_clip ? "Replace video" : "Add a video"}
+                        <input type="file" accept="video/*" className="sr-only" disabled={!!uploadingId}
+                               data-testid={`portal-video-clip-input-${s.id}`}
+                               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; attachClip(s, f); }} />
+                      </label>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {past.length > 0 && (
+        <div className="mt-5" data-testid="portal-video-past">
+          <p className="text-[13px] font-black uppercase tracking-widest text-shTextMuted">Past sessions</p>
+          <div className="mt-2 space-y-2">
+            {past.map((p) => (
+              <div key={p.id} data-testid={`portal-video-past-${p.id}`} className="rounded-xl border border-shBorder p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-bold text-shText">{p.date_label} at {formatTime12(p.time)}</p>
+                    <p className="text-[14px] text-shTextMuted">{p.dog_name}</p>
+                  </div>
+                  {info.available && (
+                    <PremiumButton variant="secondary" type="button" onClick={() => setBooking({ dogId: p.dog_id })}
+                                   data-testid={`portal-video-again-${p.id}`}>
+                      <i className="fas fa-rotate-right" />Book another
+                    </PremiumButton>
+                  )}
+                </div>
+                {p.summary
+                  ? <p className="text-[14px] text-shText mt-2 whitespace-pre-wrap"><span className="text-shTextMuted">From your trainer: </span>{p.summary}</p>
+                  : <p className="text-[14px] text-shTextMuted mt-2">Your trainer hasn't written this one up yet.</p>}
+                {(p.practice || []).length > 0 && (
+                  <p className="text-[14px] text-shTextMuted mt-2">
+                    Practice to do: <span className="text-shText">{p.practice.map((x) => x.title).join(", ")}</span>. It's with your practice in this portal.
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -180,10 +308,12 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
           onMoved={() => { setMoving(null); load(); onChanged?.(); }}
         />
       )}
+      {watching && <VideoClipModal session={watching} onClose={() => setWatching(null)} />}
       {booking && (
         <VideoBookModal
           info={info}
           dogs={dogs}
+          defaultDogId={booking.dogId}
           onClose={() => { setBooking(false); load(); }}
           onBooked={() => { load(); onChanged?.(); }}
         />

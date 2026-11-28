@@ -38,8 +38,9 @@ export async function payForVideoSession(pay, keyRef) {
  * The booking is saved first (it holds the time for a few minutes), then
  * the card page opens. Nothing is confirmed until the payment lands.
  */
-export default function VideoBookModal({ info, dogs = [], onClose, onBooked }) {
-  const [dogId, setDogId] = useState(dogs.length === 1 ? dogs[0].id : "");
+export default function VideoBookModal({ info, dogs = [], defaultDogId = "", onClose, onBooked }) {
+  const [dogId, setDogId] = useState(
+    dogs.some((d) => d.id === defaultDogId) ? defaultDogId : (dogs.length === 1 ? dogs[0].id : ""));
   const [when, setWhen] = useState({ date: "", time: "" });
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);

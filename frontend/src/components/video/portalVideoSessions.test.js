@@ -10,7 +10,8 @@ import { createRoot } from "react-dom/client";
 import PortalVideoSessions from "./PortalVideoSessions";
 
 jest.mock("../../lib/api", () => ({
-  api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
+  API_BASE: "/api",
+  api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatErr: (e) => (typeof e === "string" ? e : ""),
 }));
 jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn() }) }));
@@ -24,7 +25,7 @@ const { leaveTo } = require("../../lib/leavePage");
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
-const INFO = { available: true, price: 50, duration_minutes: 60, max_advance_days: 60 };
+const INFO = { available: true, price: 50, duration_minutes: 60, max_advance_days: 60, clip_max_bytes: 1024 * 1024 * 1024 };
 const LINK = "https://meet.example.com/room";
 const session = (id, extra = {}) => ({
   id, state: "confirmed", paid: true, free: false, price: 50, dog_name: "Biscuit", date: "2031-05-05",
@@ -33,7 +34,7 @@ const session = (id, extra = {}) => ({
 const GRID = { date: "2031-05-05", closed: false, duration_minutes: 60, slots: [{ time: "10:00", available: true }, { time: "10:30", available: false }] };
 const DOGS = [{ id: "d-1", name: "Biscuit" }];
 
-let info, mine, root, host, bookReply, checkoutReply;
+let info, mine, past, root, host, bookReply, checkoutReply;
 const q = (testid) => document.body.querySelector(`[data-testid="${testid}"]`);
 const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
 const posts = (url) => api.post.mock.calls.filter((c) => c[0] === url);
@@ -49,22 +50,26 @@ async function mount(dogs = DOGS) {
 beforeEach(() => {
   info = INFO;
   mine = [];
+  past = [];
   bookReply = () => Promise.resolve({ data: { ...session("b-1", { state: "awaiting_payment", paid: false }), pay: { kind: "video_session", ref_id: "vs:b-1", amount: 50 } } });
   checkoutReply = () => Promise.resolve({ data: { url: "https://checkout.stripe.com/pay/abc", order_id: "o-1" } });
   mockConfirm.mockReset();
   leaveTo.mockReset();
   api.get.mockReset();
   api.post.mockReset();
+  api.put.mockReset();
+  api.put.mockResolvedValue({ data: { ok: true } });
   api.delete.mockReset();
   api.get.mockImplementation((url) => {
     if (url === "/video-sessions/info") return Promise.resolve({ data: info });
-    if (url === "/portal/video-sessions") return Promise.resolve({ data: { sessions: mine } });
+    if (url === "/portal/video-sessions") return Promise.resolve({ data: { sessions: mine, past } });
     if (url === "/video-sessions/slots") return Promise.resolve({ data: GRID });
     return Promise.resolve({ data: {} });
   });
   api.post.mockImplementation((url) => {
     if (url === "/portal/video-sessions") return bookReply();
     if (url === "/shop/checkout") return checkoutReply();
+    if (url === "/portal/video-sessions/s-1/clip/uploads") return Promise.resolve({ data: { upload_id: "up1", chunk_bytes: 8 * 1024 * 1024 } });
     return Promise.resolve({ data: {} });
   });
   api.delete.mockResolvedValue({ data: { ok: true } });
@@ -204,4 +209,96 @@ test("Move is offered only while the server says there is enough notice", async 
   await mount();
   expect(q("portal-video-move-far")).not.toBeNull();
   expect(q("portal-video-move-near")).toBeNull();
+});
+
+const pickFile = async (testid, file) => {
+  const input = q(testid);
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  for (let i = 0; i < 4; i++) await flush();
+};
+const MB = 1024 * 1024;
+const video = (sizeMb, type = "video/mp4", name = "barking.mp4") => {
+  const f = new File(["x"], name, { type });
+  Object.defineProperty(f, "size", { value: sizeMb * MB });
+  f.slice = (from, to) => ({ size: to - from });
+  return f;
+};
+
+test("a client adds ONE video of a few minutes, and it goes up in pieces behind one progress bar", async () => {
+  mine = [session("s-1")];
+  await mount();
+  expect(q("portal-video-clip-s-1").textContent).toMatch(/a few minutes at most \(up to 1\.0 GB\)/);
+
+  let release;
+  api.put.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({ data: { ok: true } }); }));
+  await pickFile("portal-video-clip-input-s-1", video(20));     // 20 MB: three 8 MB pieces
+  expect(q("portal-video-clip-progress-s-1").textContent).toMatch(/Uploading… 0%/);
+  expect(q("portal-video-clip-input-s-1")).toBeNull();           // no second file while one is going up
+  await act(async () => { release(); });
+  for (let i = 0; i < 6; i++) await flush();
+
+  expect(posts("/portal/video-sessions/s-1/clip/uploads")[0][1]).toEqual({ filename: "barking.mp4", size_bytes: 20 * MB, mime: "video/mp4" });
+  expect(api.put.mock.calls.map((c) => c[0])).toEqual([
+    "/portal/video-sessions/s-1/clip/uploads/up1/chunks/0",
+    `/portal/video-sessions/s-1/clip/uploads/up1/chunks/${8 * MB}`,
+    `/portal/video-sessions/s-1/clip/uploads/up1/chunks/${16 * MB}`,
+  ]);
+  expect(posts("/portal/video-sessions/s-1/clip/uploads/up1/finish")).toHaveLength(1);
+  expect(q("portal-video-clip-progress-s-1")).toBeNull();        // done: the picker is back
+});
+
+test("a file that isn't a video, or is over the limit, is refused before anything is sent", async () => {
+  mine = [session("s-1")];
+  await mount();
+  await pickFile("portal-video-clip-input-s-1", video(1500));                                   // 1.5 GB
+  await pickFile("portal-video-clip-input-s-1", new File(["x"], "notes.pdf", { type: "application/pdf" }));
+  expect(posts("/portal/video-sessions/s-1/clip/uploads")).toHaveLength(0);
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+test("an upload can be stopped, and nothing is added", async () => {
+  mine = [session("s-1")];
+  await mount();
+  let release;
+  api.put.mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({ data: { ok: true } }); }));
+  await pickFile("portal-video-clip-input-s-1", video(30));
+  await act(async () => { q("portal-video-clip-stop-s-1").click(); });
+  await act(async () => { release(); });
+  for (let i = 0; i < 6; i++) await flush();
+  expect(api.put).toHaveBeenCalledTimes(1);
+  expect(posts("/portal/video-sessions/s-1/clip/uploads/up1/finish")).toHaveLength(0);
+  expect(api.delete.mock.calls).toEqual([["/portal/video-sessions/s-1/clip/uploads/up1"]]);
+});
+
+test("an attached video is named with its size and can be removed; a session still to pay for has no video box", async () => {
+  mine = [session("s-1", { has_clip: true, clip_filename: "barking.mp4", clip_size_bytes: 314572800 }),
+          session("s-2", { state: "awaiting_payment", paid: false, pay: { kind: "video_session", ref_id: "vs:s-2", amount: 50 } })];
+  await mount();
+  expect(q("portal-video-clip-s-1").textContent).toMatch(/Video attached: barking.mp4 \(300 MB\)/);
+  expect(q("portal-video-clip-s-2")).toBeNull();
+  await act(async () => { q("portal-video-clip-remove-s-1").click(); });
+  await flush();
+  expect(api.delete.mock.calls).toEqual([["/portal/video-sessions/s-1/clip"]]);
+});
+
+test("finished sessions show what the trainer wrote and the practice, and Book another starts on that dog", async () => {
+  past = [session("p-1", { state: "done", dog_id: "d-2", dog_name: "Waffles", summary: "Door routine twice a day",
+                           practice: [{ id: "hw-1", title: "Door routine" }] }),
+          session("p-2", { state: "done", dog_id: "d-1", summary: "" })];
+  await mount([{ id: "d-1", name: "Biscuit" }, { id: "d-2", name: "Waffles" }]);
+  expect(q("portal-video-past-p-1").textContent).toMatch(/From your trainer: Door routine twice a day/);
+  expect(q("portal-video-past-p-1").textContent).toMatch(/Practice to do: Door routine/);
+  expect(q("portal-video-past-p-2").textContent).toMatch(/hasn't written this one up yet/);
+  await act(async () => { q("portal-video-again-p-1").click(); });
+  await flush();
+  expect(q("video-book-dog").value).toBe("d-2");
+});
+
+test("with booking turned off, past sessions still show but offer no Book another", async () => {
+  info = { ...INFO, available: false };
+  past = [session("p-1", { state: "done", summary: "Notes" })];
+  await mount();
+  expect(q("portal-video-past-p-1")).not.toBeNull();
+  expect(q("portal-video-again-p-1")).toBeNull();
 });

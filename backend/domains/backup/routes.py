@@ -1068,6 +1068,12 @@ def make_backup_domain(*, BACKUP_COLLECTIONS, backup_root_ref, BACKUP_VERSION, C
                 old_moved = True
             os.replace(staged_root, media_root)
             if old_moved and os.path.isdir(old_root):
+                # Folders the archive never holds (video-session clips) are not in the restored copy:
+                # carry the live ones across before the old directory is removed.
+                for kept in backup_rules.MEDIA_DIRS_NOT_ARCHIVED:
+                    src, dst = os.path.join(old_root, kept), os.path.join(media_root, kept)
+                    if os.path.isdir(src) and not os.path.exists(dst):
+                        os.replace(src, dst)
                 shutil.rmtree(old_root, ignore_errors=True)
                 old_moved = False
 
