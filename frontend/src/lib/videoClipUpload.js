@@ -35,14 +35,21 @@ export function clipProblem(file, maxBytes) {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Where the pieces of a clip are sent: a clip belongs to a video session, or
+// to a question a client asked ("I need help").
+export function clipUploadBase(kind, id) {
+  return kind === "question" ? `/portal/video-questions/${id}/clip/uploads` : `/portal/video-sessions/${id}/clip/uploads`;
+}
+
 /**
- * Upload `file` as the clip for `sessionId`. `onProgress(fraction)` is called
+ * Upload `file` as the clip for a session (pass its id) or for anything
+ * else (pass a path from clipUploadBase). `onProgress(fraction)` is called
  * as pieces land (0..1). `shouldStop()` is polled between pieces; returning
  * true abandons the upload. Resolves with the session as the server now has
  * it; rejects with the request error (or an Error named "ClipUploadStopped").
  */
-export async function uploadClip(sessionId, file, { onProgress = () => {}, shouldStop = () => false, retryDelayMs = 1500 } = {}) {
-  const base = `/portal/video-sessions/${sessionId}/clip/uploads`;
+export async function uploadClip(target, file, { onProgress = () => {}, shouldStop = () => false, retryDelayMs = 1500 } = {}) {
+  const base = String(target).startsWith("/") ? target : clipUploadBase("session", target);
   const { data: started } = await api.post(base, {
     filename: file.name || "clip", size_bytes: file.size, mime: String(file.type || "").toLowerCase(),
   });

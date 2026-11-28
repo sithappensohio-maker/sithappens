@@ -10,6 +10,7 @@ import VideoSettingsModal from "../components/video/VideoSettingsModal";
 import VideoMoveModal from "../components/video/VideoMoveModal";
 import VideoClipModal from "../components/video/VideoClipModal";
 import VideoNotesModal from "../components/video/VideoNotesModal";
+import VideoReplyModal from "../components/video/VideoReplyModal";
 import TemplatePicker from "../components/HomeworkTemplatePicker";
 import { STAFF_SECTIONS, formatTime12, groupSessions, missedOutcome, settledBadge, stateBadge } from "../lib/videoSessions";
 
@@ -40,6 +41,8 @@ export default function VideoSessions({ can = () => false }) {
   const [watching, setWatching] = useState(null);     // the session whose clip is open
   const [writing, setWriting] = useState(null);       // the session whose notes are open
   const [assigning, setAssigning] = useState(null);   // { session, dogs }: practice being assigned from a session
+  const [answering, setAnswering] = useState(null);   // the question being answered
+  const [watchingQuestion, setWatchingQuestion] = useState(null);
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState("");
   const [info, setInfo] = useState(null);
@@ -151,8 +154,35 @@ The time opens up again. Nothing is charged.`,
 
   const groups = groupSessions(data?.sessions);
   const hasLink = !!data?.join_url;
+  // "I need help" from clients: answer it, book them a session, or close it.
+  const closeQuestion = async (q) => {
+    const ok = await confirm({
+      title: "Close this question without a written answer?",
+      body: `${q.dog_name} · ${q.client_name}.\nUse this when you've already dealt with it another way (a call, in person). They are not emailed.`,
+      confirmText: "Close question",
+      cancelText: "Go back",
+      tone: "warning",
+    });
+    if (ok) act(q, () => api.post(`/admin/video-questions/${q.id}/close`), "Question closed");
+  };
+  const sessionBooked = async (booked) => {
+    const question = scheduling?.question;
+    setScheduling(false);
+    if (question && booked?.id) {
+      try {
+        await api.post(`/admin/video-questions/${question.id}/session`, { booking_id: booked.id });
+      } catch (e) {
+        toast.error(formatErr(e.response?.data?.detail) || "The session is booked, but the question couldn't be marked answered. Close it by hand.");
+      }
+    }
+    load();
+  };
+
   const canSettings = can("settings");
-  const nothing = data && (data.sessions || []).length === 0;
+  const questions = data?.questions || [];
+  const waitingQuestions = questions.filter((q) => q.open);
+  const answeredQuestions = questions.filter((q) => !q.open);
+  const nothing = data && (data.sessions || []).length === 0 && questions.length === 0;
 
   return (
     <div className="space-y-4" data-testid="video-sessions">
@@ -197,6 +227,64 @@ The time opens up again. Nothing is charged.`,
           description="Schedule one for a client, or wait for a client to book one from their portal."
           testId="video-empty"
         />
+      )}
+
+      {questions.length > 0 && (
+        <section data-testid="video-questions">
+          <h3 className="text-[13px] font-black uppercase tracking-widest text-shTextMuted">
+            Questions from clients · {waitingQuestions.length} waiting
+          </h3>
+          <p className="text-[13px] text-shTextMuted mt-0.5">Sent with "I need help". Answer in writing, book them a session, or close it.</p>
+          <div className="mt-2 space-y-2">
+            {[...waitingQuestions, ...answeredQuestions].map((q) => {
+              const busy = busyId === q.id;
+              return (
+                <div key={q.id} data-testid={`video-question-${q.id}`} className="rounded-xl border border-shBorder p-4"
+                     style={{ background: "var(--sh-card-base)" }}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[16px] font-bold text-shText">{q.dog_name} · {q.client_name}</p>
+                    {q.open
+                      ? <Badge tone="orange" testid={`video-question-state-${q.id}`}>Waiting for an answer</Badge>
+                      : <Badge tone={q.answered ? "lime" : "neutral"} testid={`video-question-state-${q.id}`}>
+                          {q.session_id ? "Session booked" : q.answered ? "Answered" : "Closed"}
+                        </Badge>}
+                  </div>
+                  <p className="text-[13px] text-shTextMuted">Asked {String(q.created_at || "").slice(0, 10)}</p>
+                  <p className="text-[15px] text-shText mt-2 whitespace-pre-wrap">{q.message}</p>
+                  {q.reply && (
+                    <p className="text-[14px] text-shText mt-2 whitespace-pre-wrap" data-testid={`video-question-reply-${q.id}`}>
+                      <span className="text-shTextMuted">Your answer{q.replied_by_name ? ` (${q.replied_by_name})` : ""}: </span>{q.reply}
+                      {q.suggest_session && <span className="text-shTextMuted"> · suggested a session</span>}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 mt-3">
+                    {q.has_clip && (
+                      <PremiumButton variant="secondary" type="button" onClick={() => setWatchingQuestion(q)} data-testid={`video-question-clip-${q.id}`}>
+                        <i className="fas fa-circle-play" />Watch their video
+                      </PremiumButton>
+                    )}
+                    <PremiumButton variant={q.open ? "primary" : "secondary"} type="button" disabled={busy}
+                                   onClick={() => setAnswering(q)} data-testid={`video-question-answer-${q.id}`}>
+                      <i className="fas fa-reply" />{q.reply ? "Edit answer" : "Answer"}
+                    </PremiumButton>
+                    {q.open && (
+                      <>
+                        <PremiumButton variant="secondary" type="button" disabled={busy}
+                                       onClick={() => setScheduling({ question: q })} data-testid={`video-question-book-${q.id}`}>
+                          <i className="fas fa-video" />Book them a free session
+                        </PremiumButton>
+                        <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => closeQuestion(q)}
+                                       data-testid={`video-question-close-${q.id}`}>
+                          Close
+                        </PremiumButton>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {STAFF_SECTIONS.map((section) => {
@@ -354,8 +442,10 @@ The time opens up again. Nothing is charged.`,
         <VideoScheduleModal
           canMakeFree={!!data?.can_make_free}
           price={info?.price}
+          presetClientId={scheduling?.question?.client_id || ""}
+          presetDogId={scheduling?.question?.dog_id || ""}
           onClose={() => setScheduling(false)}
-          onCreated={() => { setScheduling(false); load(); }}
+          onCreated={sessionBooked}
         />
       )}
       {moving && (
@@ -367,6 +457,14 @@ The time opens up again. Nothing is charged.`,
         />
       )}
       {watching && <VideoClipModal session={watching} onClose={() => setWatching(null)} />}
+      {watchingQuestion && <VideoClipModal question={watchingQuestion} onClose={() => setWatchingQuestion(null)} />}
+      {answering && (
+        <VideoReplyModal
+          question={answering}
+          onClose={() => setAnswering(null)}
+          onSaved={() => { setAnswering(null); load(); }}
+        />
+      )}
       {writing && (
         <VideoNotesModal
           session={writing}

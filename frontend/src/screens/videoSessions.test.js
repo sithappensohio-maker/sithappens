@@ -23,6 +23,14 @@ jest.mock("../components/HomeworkTemplatePicker", () => ({
             onClick={() => { onAssigned({ id: "hw-1", title: "Door routine" }); onClose(); }}>assign</button>
   ),
 }));
+// The real schedule form loads every client and dog; here it only has to show what it was opened with.
+jest.mock("../components/video/VideoScheduleModal", () => ({
+  __esModule: true,
+  default: ({ presetClientId, presetDogId, onCreated }) => (
+    <button data-testid="mock-schedule" data-client={presetClientId} data-dog={presetDogId}
+            onClick={() => onCreated({ id: "booked-1" })}>book</button>
+  ),
+}));
 const mockConfirm = jest.fn();
 const mockAsk = jest.fn();
 jest.mock("../lib/useConfirm", () => ({ useConfirm: () => mockConfirm, usePromptDialog: () => mockAsk }));
@@ -266,4 +274,81 @@ test("practice is assigned with the existing picker, for that dog, and linked to
   await act(async () => { picker.click(); });
   await flush();
   expect(api.post.mock.calls).toEqual([["/admin/video-sessions/d/homework", { homework_id: "hw-1" }]]);
+});
+
+const question = (id, extra = {}) => ({
+  id, dog_id: "dog-9", dog_name: "Biscuit", client_id: "c-1", client_name: "Robin Vale", message: "Barks at the door",
+  status: "new", open: true, answered: false, reply: "", suggest_session: false, session_id: "", has_clip: false,
+  created_at: "2031-05-01T10:00:00+00:00", ...extra,
+});
+
+test("questions from clients are listed with the ones still waiting first", async () => {
+  listing = { ...listing, questions: [
+    question("done", { open: false, answered: true, status: "resolved", reply: "Try a mat routine", replied_by_name: "Pat Owner" }),
+    question("wait"),
+  ] };
+  await mount();
+  expect(q("video-empty")).toBeNull();
+  const ids = [...host.querySelectorAll('[data-testid^="video-question-state-"]')].map((n) => n.getAttribute("data-testid"));
+  expect(ids).toEqual(["video-question-state-wait", "video-question-state-done"]);
+  expect(q("video-questions").textContent).toMatch(/1 waiting/);
+  expect(q("video-question-state-wait").textContent).toBe("Waiting for an answer");
+  expect(q("video-question-reply-done").textContent).toMatch(/Your answer \(Pat Owner\): Try a mat routine/);
+  expect(q("video-question-book-done")).toBeNull();      // answered: nothing more to offer but editing the answer
+  expect(q("video-question-close-done")).toBeNull();
+  expect(q("video-question-answer-done").textContent).toMatch(/Edit answer/);
+});
+
+test("an answer is sent with whether it suggests a session", async () => {
+  listing = { ...listing, questions: [question("wait")] };
+  await mount();
+  await act(async () => { q("video-question-answer-wait").click(); });
+  await flush();
+  const el = (id) => document.body.querySelector(`[data-testid="${id}"]`);
+  expect(el("video-reply-question").textContent).toBe("Barks at the door");
+  expect(el("video-reply-save").disabled).toBe(true);     // no words yet
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el("video-reply-text"), "  Teach a mat routine.  ");
+    el("video-reply-text").dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { el("video-reply-suggest").click(); });
+  await act(async () => { el("video-reply-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-questions/wait/reply", { text: "Teach a mat routine.", suggest_session: true }]]);
+});
+
+test("booking a free session from a question starts on that client and dog, then marks the question answered", async () => {
+  listing = { ...listing, questions: [question("wait")] };
+  await mount();
+  await act(async () => { q("video-question-book-wait").click(); });
+  await flush();
+  const form = document.body.querySelector('[data-testid="mock-schedule"]');
+  expect(form.getAttribute("data-client")).toBe("c-1");
+  expect(form.getAttribute("data-dog")).toBe("dog-9");
+  await act(async () => { form.click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-questions/wait/session", { booking_id: "booked-1" }]]);
+});
+
+test("closing a question asks first, and its video opens from the question", async () => {
+  listing = { ...listing, questions: [question("wait", { has_clip: true })] };
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/video-sessions") return Promise.resolve({ data: listing });
+    if (url === "/video-questions/wait/clip") return Promise.resolve({ data: { id: "m", size_bytes: 1048576, stream_path: "/video-sessions/clip-stream/q.tok" } });
+    return Promise.resolve({ data: {} });
+  });
+  await mount();
+  mockConfirm.mockResolvedValueOnce(false);
+  await act(async () => { q("video-question-close-wait").click(); });
+  await flush();
+  expect(api.post).not.toHaveBeenCalled();
+  mockConfirm.mockResolvedValueOnce(true);
+  await act(async () => { q("video-question-close-wait").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-questions/wait/close"]]);
+
+  await act(async () => { q("video-question-clip-wait").click(); });
+  await flush();
+  expect(document.body.querySelector('[data-testid="video-clip-player"]').getAttribute("src")).toBe("/api/video-sessions/clip-stream/q.tok");
+  expect(document.body.querySelector('[data-testid="video-clip-modal"]').textContent).toMatch(/sent with their question/);
 });

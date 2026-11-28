@@ -1,6 +1,6 @@
 /* One video, sent in pieces (owner, 2026-11-28: clips need to be a few
  * minutes long, which is far more than one request may carry). */
-import { clipProblem, formatBytes, uploadClip } from "./videoClipUpload";
+import { clipProblem, clipUploadBase, formatBytes, uploadClip } from "./videoClipUpload";
 
 jest.mock("./api", () => ({ api: { post: jest.fn(), put: jest.fn(), delete: jest.fn() } }));
 const { api } = require("./api");
@@ -87,4 +87,17 @@ test("a file that can't be sent is explained before anything is uploaded", () =>
   expect(clipProblem(fakeFile(0), GB)).toMatch(/empty/);
   expect(clipProblem(fakeFile(1.5 * GB), GB)).toMatch(/1\.5 GB.*most we can take is 1\.0 GB/);
   expect(formatBytes(250 * MB)).toBe("250 MB");
+});
+
+test("a clip can be sent for a question as well as for a session", async () => {
+  expect(clipUploadBase("session", "s-1")).toBe(BASE);
+  const qBase = clipUploadBase("question", "q-9");
+  expect(qBase).toBe("/portal/video-questions/q-9/clip/uploads");
+  api.post.mockImplementation((url) => {
+    if (url === qBase) return Promise.resolve({ data: { upload_id: "up2", chunk_bytes: 8 * MB } });
+    if (url === `${qBase}/up2/finish`) return Promise.resolve({ data: { id: "q-9", has_clip: true } });
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  await uploadClip(qBase, fakeFile(9 * MB));
+  expect(api.put.mock.calls.map((c) => c[0])).toEqual([`${qBase}/up2/chunks/0`, `${qBase}/up2/chunks/${8 * MB}`]);
 });

@@ -12,11 +12,13 @@ import { TODAY_LISTS_REFRESH } from "../lib/todayBrain";
 const TYPE_LABELS = {
   feedback: "Feedback", problem: "Problem", feature: "Suggestion",
   booking:  "Booking",  other:   "Other",
+  training: "Dog training question",   // "I need help": answered in Training → Video Sessions
 };
 const TYPE_COLORS = {
   feedback: "text-shSecondary",   problem: "text-red-400",
   feature:  "text-shPrimary",  booking: "text-shAccent",
   other:    "text-shTextMuted",
+  training: "text-shPrimary",
 };
 
 export default function HelpRequestsTile() {
@@ -78,6 +80,11 @@ export default function HelpRequestsTile() {
                   {req.subject}
                 </p>
                 <p className="text-[12px] text-shTextMuted mt-1 line-clamp-3 whitespace-pre-wrap">{req.message}</p>
+                {req.type === "training" && (
+                  <p className="text-[12px] text-shText mt-1" data-testid={`help-req-${req.id}-where`}>
+                    Answer it in Training → Video Sessions (you can reply there, or book them a session).
+                  </p>
+                )}
                 <p className="text-[10px] text-gray-600 mt-1.5">{(req.created_at || "").slice(0, 19).replace("T", " ")}</p>
               </div>
               <div className="flex flex-col gap-1.5 shrink-0">
