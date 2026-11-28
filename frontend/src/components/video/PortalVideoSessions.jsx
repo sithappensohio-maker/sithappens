@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { useConfirm } from "../../lib/useConfirm";
-import { formatTime12 } from "../../lib/videoSessions";
+import { formatTime12, refundToast } from "../../lib/videoSessions";
 import SectionCard from "../premium/SectionCard";
 import PremiumButton from "../premium/PremiumButton";
 import { accentRgb } from "../premium/tokens";
@@ -90,8 +90,8 @@ export default function PortalVideoSessions({ dogs = [], onChanged, onSessions }
     acting.current = true;
     setBusyId(s.id);
     try {
-      await api.delete(`/bookings/${s.id}`);
-      toast.success("Video session cancelled");
+      const { data } = await api.delete(`/bookings/${s.id}`);
+      toast.success(refundToast(data?.refund, { client: true }));   // says where their money is
       onChanged?.();
     } catch (e) {
       toast.error(formatErr(e?.response?.data?.detail) || "We couldn't cancel that. Please message us.");

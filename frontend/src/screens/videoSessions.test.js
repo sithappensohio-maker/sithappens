@@ -352,3 +352,139 @@ test("closing a question asks first, and its video opens from the question", asy
   expect(document.body.querySelector('[data-testid="video-clip-player"]').getAttribute("src")).toBe("/api/video-sessions/clip-stream/q.tok");
   expect(document.body.querySelector('[data-testid="video-clip-modal"]').textContent).toMatch(/sent with their question/);
 });
+
+// ───────────── gaps closed 2026-11-28: money in person, refunds, Meet links, staff logins
+
+const { toast } = require("sonner");
+const body = (testid) => document.body.querySelector(`[data-testid="${testid}"]`);
+const setValue = async (el, value) => {
+  const proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+  });
+};
+
+test("with Google connected each session opens its OWN link, and no saved link is needed", async () => {
+  listing = { ...listing, join_url: "", own_links: true,
+              sessions: [row("a", "today", { join_url: "https://meet.google.com/aaa-bbbb-ccc", own_link: true }),
+                         row("b", "today", { join_url: "https://meet.google.com/ddd-eeee-fff", own_link: true })] };
+  await mount();
+  expect(q("video-no-link")).toBeNull();
+  expect(q("video-start-a").getAttribute("href")).toBe("https://meet.google.com/aaa-bbbb-ccc");
+  expect(q("video-start-b").getAttribute("href")).toBe("https://meet.google.com/ddd-eeee-fff");
+  expect(q("video-own-link-a").textContent).toMatch(/Its own Meet link/);
+});
+
+test("when Google stops working the screen says so and what is being used meanwhile", async () => {
+  listing = { ...listing, meet: { connected: false, needs_reconnect: true, last_error: "x" }, sessions: [row("a", "today")] };
+  await mount();
+  expect(q("video-meet-reconnect").textContent).toMatch(/Google needs connecting again.*backup call link/);
+});
+
+test("coming back from Google says how it went, once, and opens Setup", async () => {
+  window.history.replaceState({}, "", "/admin/training/video?meet=failed&why=You%20didn%27t%20allow%20it");
+  await mount();
+  expect(toast.error).toHaveBeenCalledWith("You didn't allow it");
+  expect(window.location.search).toBe("");
+  expect(body("video-settings-modal")).not.toBeNull();
+});
+
+test("Cancel says what happens to the money before it is pressed, and how it went after", async () => {
+  listing.sessions = [row("card", "upcoming", { free: false, paid: true, paid_how: "online" }),
+                      row("cash", "upcoming", { free: false, paid: true, paid_how: "cash" }), row("free", "upcoming")];
+  await mount();
+  const said = async (id) => {
+    mockConfirm.mockResolvedValueOnce(false);
+    await act(async () => { q(`video-cancel-${id}`).click(); });
+    return mockConfirm.mock.calls.at(-1)[0].body;
+  };
+  expect(await said("card")).toMatch(/Their \$50\.00 goes back to their card/);
+  expect(await said("cash")).toMatch(/paid \$50\.00 in person, so you'll need to give it back/);
+  expect(await said("free")).toMatch(/Nothing is charged/);
+  expect(q("video-paid-how-card").textContent).toBe("Paid online");
+  expect(q("video-paid-how-cash").textContent).toBe("Paid by cash");
+
+  mockConfirm.mockResolvedValueOnce(true);
+  api.delete.mockResolvedValueOnce({ data: { ok: true, refund: { state: "sent", amount: 50 } } });
+  await act(async () => { q("video-cancel-card").click(); });
+  await flush();
+  expect(toast.success).toHaveBeenLastCalledWith("Video session cancelled. $50.00 refunded to their card.");
+});
+
+test("a refund that needs a person, or is on its way, is said on the session", async () => {
+  const gone = { status: "cancelled", state: "cancelled", free: false, paid: true };
+  listing.sessions = [row("sent", "finished", { ...gone, refund_state: "sent", refund_amount: 50 }),
+                      row("pending", "finished", { ...gone, refund_state: "pending", refund_amount: 50 }),
+                      row("manual", "finished", { ...gone, refund_state: "manual", refund_amount: 50 })];
+  await mount();
+  expect(q("video-money-back-sent").textContent).toBe("Refunded $50.00");
+  expect(q("video-money-back-pending").textContent).toMatch(/on its way to their card/);
+  expect(q("video-money-back-manual").textContent).toMatch(/still to do in Shop → Online Orders/);
+});
+
+test("the owner's Refund sends the money back and says so", async () => {
+  listing.sessions = [row("m", "finished", { status: "cancelled", state: "forfeited", free: false, paid: true })];
+  await mount();
+  mockAsk.mockResolvedValueOnce("Their wifi was down");
+  api.post.mockResolvedValueOnce({ data: { refund_state: "sent", refund_amount: 50, owed_back: 0 } });
+  await act(async () => { q("video-refund-m").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/m/override", { action: "refund", reason: "Their wifi was down" }]]);
+  expect(toast.success).toHaveBeenLastCalledWith("Session closed. $50.00 refunded to their card.");
+});
+
+test("one not paid for yet can be paid at the desk by a login that takes payments", async () => {
+  const owes = row("owes", "upcoming", { free: false, state: "awaiting_payment", join_url: "" });
+  listing.sessions = [owes];
+  await mount();
+  expect(q("video-take-payment-owes")).toBeNull();           // this login doesn't take payments
+  expect(q("video-start-owes")).toBeNull();                  // and there is no call to start until it is paid
+  act(() => root.unmount()); host.remove();
+
+  listing = { ...listing, can_take_payments: true, sessions: [owes] };
+  await mount();
+  await act(async () => { q("video-take-payment-owes").click(); });
+  expect(body("video-take-payment-save").disabled).toBe(true);        // nothing chosen yet
+  await setValue(body("video-take-payment-method"), "cash");
+  await setValue(body("video-take-payment-tendered"), "40");
+  expect(body("video-take-payment-change").textContent).toMatch(/\$10\.00 short/);
+  expect(body("video-take-payment-save").disabled).toBe(true);
+  await setValue(body("video-take-payment-tendered"), "60");
+  expect(body("video-take-payment-change").textContent).toBe("Change to give: $10.00");
+  api.post.mockResolvedValueOnce({ data: { taken: { amount: 50, change: 10, pos_open_drawer_token: null } } });
+  await act(async () => { body("video-take-payment-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/owes/pay", { method: "cash", tendered_amount: 60 }]]);
+  expect(toast.success).toHaveBeenLastCalledWith("Paid. The session is confirmed. Change to give: $10.00.");
+  expect(body("video-take-payment-modal")).toBeNull();
+});
+
+test("a cancelled session paid in person is flagged until the money is given back", async () => {
+  listing = { ...listing, can_take_payments: true, sessions: [row("c", "finished", {
+    status: "cancelled", state: "cancelled", free: false, paid: true, paid_how: "check", owed_back: 50, refund_state: "manual" })] };
+  await mount();
+  expect(q("video-owed-back").textContent).toMatch(/1 cancelled session has money to give back.*Robin Vale · \$50\.00/);
+  expect(q("video-money-back-c").textContent).toBe("Give back $50.00: they paid in person");
+  await act(async () => { q("video-give-back-c").click(); });
+  expect(body("video-take-payment-method").value).toBe("check");      // starts on the way they paid
+  expect(body("video-take-payment-tendered")).toBeNull();             // nothing to count when giving back
+  api.post.mockResolvedValueOnce({ data: { taken: { amount: 50 } } });
+  await act(async () => { body("video-take-payment-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/c/money-given-back", { method: "check", tendered_amount: null }]]);
+});
+
+test("in the Employee Portal the screen offers only what that login can do on the server", async () => {
+  listing.sessions = [row("d", "finished", { status: "completed", state: "done" })];
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const can = (key) => key === "booking_edit";               // no clients_view, no settings
+  await act(async () => { root.render(<VideoSessions can={can} canAssignPractice={false} />); });
+  await flush();
+  expect(q("video-notes-d")).not.toBeNull();
+  expect(q("video-assign-d")).toBeNull();                    // assigning from a template is an owner-login action
+  expect(q("video-open-schedule")).toBeNull();               // the schedule form needs the client list
+  expect(q("video-open-settings")).toBeNull();
+});
