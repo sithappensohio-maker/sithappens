@@ -252,6 +252,8 @@ def test_an_unpaid_booking_holds_its_time_only_until_the_hold_runs_out():
         grid = {s["time"]: s["available"] for s in run(server.video_session_slots(date_str=day, user=other))["slots"]}
         assert grid["11:00"] is True
         assert _row(booked) is None, "a booking never paid for is taken off the lists"
+        # ...through the deletion log, so a merge restore of an older backup can't bring the hold back.
+        assert run(server.db.deleted_records.find_one({"collection": "bookings", "record_id": booked["id"]}))
         theirs = _book(other, day, "11:00")
         assert theirs["state"] == "awaiting_payment"
         e = _refused(lambda: _checkout(user, [_line(booked)]), 404)   # the first booking is gone

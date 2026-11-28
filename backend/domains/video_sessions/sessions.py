@@ -69,6 +69,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from domains.backup import deletion_log
 from domains.bookings import guards as booking_guards
 from domains.bookings import time_pool
 from domains.bookings.blocks import BookingBlocked, pretty_date, pretty_time
@@ -387,10 +388,12 @@ async def release_lapsed(g: dict) -> int:
     out. They already stopped holding their time (time_pool); this takes
     them off the lists. A payment that somehow lands afterwards finds no
     booking and sends its order to "needs attention" for a refund."""
-    res = await g["db"].bookings.delete_many(
+    # Through the deletion log, like every hard delete of a backed-up row: a merge
+    # restore from a backup taken while the hold existed must not bring it back.
+    return await deletion_log.delete_many(
+        g["db"], "bookings",
         {FLAG: True, "status": "approved", **UNPAID,
          "video.hold_until": {"$type": "string", "$lte": datetime.now(timezone.utc).isoformat()}})
-    return int(res.deleted_count or 0)
 
 
 # ───────────────────────────────────────────── booking one
@@ -471,7 +474,7 @@ async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: st
         raise BookingBlocked(400, "Online booking isn't available for your account. Please contact Sit Happens if you have questions.",
                              code="account_not_eligible", action="contact_us")
     # One unpaid booking at a time: picking a new time lets the old one go.
-    await g["db"].bookings.delete_many({FLAG: True, "client_id": client_id, "status": "approved", **UNPAID})
+    await deletion_log.delete_many(g["db"], "bookings", {FLAG: True, "client_id": client_id, "status": "approved", **UNPAID})
     if price_of(svc) <= 0:
         video = {"booked_by": "client", "free": True, "free_reason": "No charge", "free_at": g["now_iso"]()}
     else:
@@ -549,7 +552,7 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
         raise HTTPException(status_code=409, detail="This video session is already done, so it can't be cancelled.")
     if not confirmed(booking):
         # Never paid for: it was only a hold on a time. Let it go, no notice needed.
-        await g["db"].bookings.delete_one({"id": booking_id, FLAG: True, "status": "approved", **UNPAID})
+        await deletion_log.delete_one(g["db"], "bookings", {"id": booking_id, FLAG: True, "status": "approved", **UNPAID})
         return done
     if is_client:
         if (booking.get("video") or {}).get("needs_new_time"):
