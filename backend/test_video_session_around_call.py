@@ -1,14 +1,13 @@
 """Before and after a Video Help Session (domains/video_sessions/around_call.py).
 
-Stage 2 of the owner's plan (2026-11-28): the client can attach one short
-clip before the call; afterwards the trainer writes it up (a part for the
+Stage 2 of the owner's plan (2026-11-28). The clip a client sends before the
+call is pinned in test_video_session_clips.py; this file is the rest: afterwards the trainer writes it up (a part for the
 client, a part for staff only), it lands on the client's record, and
 practice assigned from the session is remembered.
 
 Uses the paying helpers of test_video_session_payment.py. Disposable tag
 TEST_VIDEO_PAY.
 """
-import base64
 import uuid
 
 import _test_env  # noqa: F401 — must run before `import server`
@@ -23,10 +22,6 @@ DESK = {"id": "video-notes-desk", "role": "employee", "staff_role": "front_desk"
 NO_BOOKINGS = {**DESK, "id": "video-notes-reader", "permission_overrides": {"booking_edit": False}}
 
 
-def _clip(size=2000, mime="video/mp4"):
-    return f"data:{mime};base64," + base64.b64encode(b"\x00\x01video" * (size // 7 + 1)).decode()
-
-
 def _paid(user, when="10:00"):
     booked = _book(user, _wednesday(), when)
     _pay(user, booked)
@@ -38,76 +33,12 @@ def _done(booked):
     return run(server.admin_video_session_done(booked["id"], OWNER))
 
 
-def _attach(user, booked, **over):
-    body = server.VideoClipIn(**{"data": _clip(), "filename": "barking.mp4", **over})
-    return run(server.portal_video_session_clip(booked["id"], body, user))
-
-
 def _notes(booked, summary="", staff_note="", user=OWNER):
     return run(server.admin_video_session_notes(booked["id"], server.VideoNotesIn(summary=summary, staff_note=staff_note), user))
 
 
 def _portal(user):
     return run(server.portal_video_sessions(user))
-
-
-def _media(booked):
-    return run(server.db.homework_media.find({"video_session_id": booked["id"]}, {"_id": 0}).to_list(10))
-
-
-# ───────────────────────────── the client's clip
-
-def test_a_client_attaches_one_clip_and_the_trainer_can_watch_it():
-    with _buyer() as user, _buyer() as stranger:
-        booked = _paid(user)
-        out = _attach(user, booked)
-        assert out["has_clip"] is True and out["clip_filename"] == "barking.mp4"
-        rows = _media(booked)
-        assert len(rows) == 1 and rows[0]["kind"] == "video" and rows[0]["homework_id"] is None
-        assert (rows[0]["client_id"], rows[0]["dog_id"]) == (user["client_id"], user["dog_id"])
-
-        for who in (user, OWNER, DESK):
-            got = run(server.video_session_clip(booked["id"], who))
-            assert got["filename"] == "barking.mp4" and got["data"].startswith("data:video/mp4;base64,")
-        _refused(lambda: run(server.video_session_clip(booked["id"], stranger)), 403)
-        _refused(lambda: run(server.video_session_clip(booked["id"], NO_BOOKINGS)), 403)
-        _refused(lambda: _attach(stranger, booked), 403)
-        _refused(lambda: _attach(OWNER, booked), 403)   # the clip is the client's to send
-
-        staff = next(s for s in run(server.admin_video_sessions(OWNER))["sessions"] if s["id"] == booked["id"])
-        assert staff["has_clip"] is True
-
-
-def test_a_new_clip_replaces_the_old_one_and_it_can_be_taken_off():
-    with _buyer() as user:
-        booked = _paid(user)
-        _attach(user, booked)
-        first = _media(booked)[0]["id"]
-        _attach(user, booked, filename="second.mov", data=_clip(mime="video/quicktime"))
-        rows = _media(booked)
-        assert [r["filename"] for r in rows] == ["second.mov"], "one clip per session"
-        assert run(server.db.deleted_records.find_one({"collection": "homework_media", "record_id": first})), \
-            "removed through the deletion log, so a merge restore can't bring it back"
-        out = run(server.portal_remove_video_session_clip(booked["id"], user))
-        assert out["has_clip"] is False and _media(booked) == []
-        assert "clip_media_id" not in _row(booked)["video"]
-        _refused(lambda: run(server.video_session_clip(booked["id"], user)), 404)
-        assert run(server.portal_remove_video_session_clip(booked["id"], user))["has_clip"] is False   # again: nothing changes
-
-
-def test_only_a_real_small_video_on_a_live_settled_session_is_kept():
-    with _buyer() as user:
-        booked = _paid(user)
-        e = _refused(lambda: _attach(user, booked, data="data:text/html;base64," + base64.b64encode(b"<script>").decode()), 400)
-        assert "video file" in e.detail
-        big = "data:video/mp4;base64," + "A" * (14 * 1024 * 1024)   # about 10.5 MB of video
-        assert "too large" in _refused(lambda: _attach(user, booked, data=big), 400).detail
-        assert _media(booked) == [] and not _row(booked)["video"].get("clip_media_id")
-
-        unpaid = _book(user, _wednesday())
-        assert "paid for" in _refused(lambda: _attach(user, unpaid), 409).detail
-        _done(booked)
-        _refused(lambda: _attach(user, booked), 409)   # finished: too late for a clip
 
 
 # ───────────────────────────── the trainer's write-up

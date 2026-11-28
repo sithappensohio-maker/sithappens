@@ -4,11 +4,9 @@ Before the call, the client can attach ONE short clip of the problem, so the
 trainer has seen it before they talk. After it, the trainer writes up the
 session and can assign practice. Nothing here is new storage:
 
-  * the clip is a `homework_media` row (the collection every practice video
-    already lives in, so it is backed up and follows a dog merge), marked
-    with `video_session_id` instead of a homework. Same type check and the
-    same 10 MB ceiling as an ordinary practice video: the bytes sit in one
-    Mongo document, which has a 16 MB limit;
+  * the clip is a file on disk with a `homework_media` row describing it
+    (see clips.py: it can be several minutes long, so it is uploaded in
+    pieces and is not kept in the database);
   * the write-up is kept on the booking (`video.summary` for the client,
     `video.staff_note` for staff only) and mirrored as ONE entry in the
     client's Communication Log (`client_communications`), which is where
@@ -22,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import List, Optional
+from typing import List
 
 from fastapi import HTTPException
 
@@ -34,90 +32,10 @@ _log = logging.getLogger(__name__)
 
 NOTE_MAX = 4000
 PAST_LIMIT = 10
-OPEN_FOR_A_CLIP = ("confirmed", "needs_new_time")
-
-
-def _own(booking: dict, user: dict) -> None:
-    if user.get("role") != "client" or booking.get("client_id") != user.get("client_id"):
-        raise HTTPException(status_code=403, detail="Not allowed")
-
-
-def _staff(g: dict, user: dict) -> bool:
-    return user.get("role") in ("admin", "employee") and bool(g["_perms_for"](user).get("booking_edit"))
 
 
 def _when(booking: dict) -> str:
     return f"{pretty_date(booking.get('date'))} at {pretty_time(booking.get('time') or '')}"
-
-
-# ───────────────────────────────────────────── the client's clip
-
-async def _drop_media(g: dict, media_id: Optional[str]) -> None:
-    if media_id:
-        await deletion_log.delete_one(g["db"], "homework_media", {"id": media_id})
-
-
-async def save_clip(g: dict, booking_id: str, user: dict, *, data: str, filename: str) -> dict:
-    """Attach (or replace) the client's clip. Only for their own session,
-    and only while it is booked and settled."""
-    booking = await sessions.get(g, booking_id)
-    _own(booking, user)
-    if sessions.state_of(booking) not in OPEN_FOR_A_CLIP:
-        raise HTTPException(status_code=409, detail="A clip can be added once the session is booked and paid for, and before it is finished.")
-    g["_checked_video_data_url"](data)   # a real video type, never a web page sent as one
-    limit = int(g["GENERIC_DAY_VIDEO_MAX_BYTES"])
-    approx = (len(data.split(",", 1)[1]) * 3) // 4 if "," in data else 0
-    if approx <= 0:
-        raise HTTPException(status_code=400, detail="That video file is empty. Please pick it again.")
-    if approx > limit:
-        raise HTTPException(status_code=400, detail=f"That clip is too large ({approx // (1024 * 1024)} MB). Keep it under "
-                                                    f"{limit // (1024 * 1024)} MB: about 10 to 15 seconds.")
-    db = g["db"]
-    media_id = str(uuid.uuid4())
-    name = (str(filename or "").strip() or "clip")[:140]
-    await db.homework_media.insert_one({
-        "id": media_id, "homework_id": None, "video_session_id": booking_id, "kind": "video", "filename": name,
-        "data": data, "uploaded_at": g["now_iso"](), "uploaded_by": user.get("id"),
-        "client_id": booking.get("client_id"), "dog_id": booking.get("dog_id"),
-    })
-    old = (booking.get("video") or {}).get("clip_media_id")
-    res = await db.bookings.update_one(
-        {"id": booking_id, sessions.FLAG: True, "status": "approved"},
-        {"$set": {"video.clip_media_id": media_id, "video.clip_filename": name, "video.clip_uploaded_at": g["now_iso"]()}})
-    if res.matched_count != 1:   # it closed while the file was uploading: keep nothing
-        await _drop_media(g, media_id)
-        raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
-    if old and old != media_id:
-        await _drop_media(g, old)   # one clip per session: the new one replaces it
-    return await sessions.get(g, booking_id)
-
-
-async def remove_clip(g: dict, booking_id: str, user: dict) -> dict:
-    booking = await sessions.get(g, booking_id)
-    _own(booking, user)
-    old = (booking.get("video") or {}).get("clip_media_id")
-    if not old:
-        return booking
-    await g["db"].bookings.update_one(
-        {"id": booking_id, "video.clip_media_id": old},
-        {"$unset": {"video.clip_media_id": "", "video.clip_filename": "", "video.clip_uploaded_at": ""}})
-    await _drop_media(g, old)
-    return await sessions.get(g, booking_id)
-
-
-async def get_clip(g: dict, booking_id: str, user: dict) -> dict:
-    """The clip itself, for the client who sent it or staff who run bookings."""
-    booking = await sessions.get(g, booking_id)
-    is_owner = user.get("role") == "client" and booking.get("client_id") == user.get("client_id")
-    if not is_owner and not _staff(g, user):
-        raise HTTPException(status_code=403, detail="Not allowed")
-    media_id = (booking.get("video") or {}).get("clip_media_id")
-    row = await g["db"].homework_media.find_one(
-        {"id": media_id, "video_session_id": booking_id}, {"_id": 0}) if media_id else None
-    if not row or not row.get("data"):
-        raise HTTPException(status_code=404, detail="There is no clip on this video session.")
-    return {"id": row["id"], "kind": "video", "filename": row.get("filename") or "clip", "data": row["data"],
-            "uploaded_at": row.get("uploaded_at") or ""}
 
 
 # ───────────────────────────────────────────── the trainer's write-up

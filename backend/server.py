@@ -30883,7 +30883,14 @@ def _write_school_media_archive(target_dir: str, stamp: str) -> Dict[str, Any]:
     root = os.path.realpath(SCHOOL_MEDIA_ROOT)
     if not os.path.isdir(root):
         return {"path": None, "filename": None, "files": 0, "size_bytes": 0, "verified": True}
-    files = sum(len(names) for _, _, names in os.walk(root))
+    # Folders kept out of this archive (rules.MEDIA_DIRS_NOT_ARCHIVED): it is rewritten in full every
+    # night, and gigabytes of client video-session clips would be copied each time.
+    skipped = tuple(f"school_media/{d}" for d in _backup_rules.MEDIA_DIRS_NOT_ARCHIVED)
+    files = 0
+    for folder, dirs, names in os.walk(root):
+        if os.path.realpath(folder) == root:
+            dirs[:] = [d for d in dirs if d not in _backup_rules.MEDIA_DIRS_NOT_ARCHIVED]
+        files += len(names)
     if files == 0:
         return {"path": None, "filename": None, "files": 0, "size_bytes": 0, "verified": True}
     filename = f"sit-happens-school-media-{stamp}.tar.gz"
@@ -30891,7 +30898,8 @@ def _write_school_media_archive(target_dir: str, stamp: str) -> Dict[str, Any]:
     temp_path = final_path + f".{os.getpid()}.tmp"
     try:
         with tarfile.open(temp_path, "w:gz") as tf:
-            tf.add(root, arcname="school_media", recursive=True)
+            tf.add(root, arcname="school_media", recursive=True,
+                   filter=lambda m: None if any(m.name == s or m.name.startswith(s + "/") for s in skipped) else m)
         with tarfile.open(temp_path, "r:gz") as tf:
             archived_files = sum(1 for m in tf.getmembers() if m.isfile())
         if archived_files != files:
@@ -61361,7 +61369,7 @@ from domains.bookings.undo_check_in import register_undo_check_in_routes  # noqa
 globals().update(register_undo_check_in_routes(api=api, server_globals=globals()))
 # Video Help Sessions — a call with a trainer, booked like an appointment (domains/video_sessions).
 from domains.video_sessions.routes import (  # noqa: E402,F401
-    VideoBookIn, VideoClipIn, VideoHomeworkIn, VideoMoveIn, VideoNotesIn, VideoOverrideIn, VideoScheduleIn, VideoSettingsIn,
+    VideoBookIn, VideoClipStartIn, VideoHomeworkIn, VideoMoveIn, VideoNotesIn, VideoOverrideIn, VideoScheduleIn, VideoSettingsIn,
     register_video_session_routes,
 )
 globals().update(register_video_session_routes(api=api, server_globals=globals()))

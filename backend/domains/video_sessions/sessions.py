@@ -303,6 +303,7 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
         "missed_count": int(v.get("missed_count") or 0),
         # Before and after the call (domains/video_sessions/around_call.py).
         "has_clip": bool(v.get("clip_media_id")), "clip_filename": v.get("clip_filename") or "",
+        "clip_size_bytes": int(v.get("clip_size_bytes") or 0),
         "summary": v.get("summary") or "",   # what the trainer wrote FOR the client
     }
     if staff:
@@ -753,7 +754,11 @@ async def staff_list(g: dict) -> dict:
         {FLAG: True, "$or": [{"status": "approved"}, {"date": {"$gte": since}}]}, {"_id": 0},
     ).sort([("date", 1), ("time", 1)]).to_list(None)
     now = datetime.now(g["BUSINESS_TZ"])
-    from domains.video_sessions import around_call   # late: around_call imports this module
+    from domains.video_sessions import around_call, clips   # late: both import this module
+    try:
+        await clips.prune(g)   # unfinished uploads, and clips of sessions long over
+    except Exception as exc:
+        _log.warning("video clip clean-up failed: %s", exc)
     titles = await around_call.homework_titles(g, rows)
     sessions = []
     for b in rows:
