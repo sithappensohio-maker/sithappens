@@ -520,3 +520,27 @@ test("a session paid on the reader says its money goes back to that card", async
   await act(async () => { q("video-cancel-r").click(); });
   expect(mockConfirm.mock.calls.at(-1)[0].body).toMatch(/Their \$50\.00 goes back to the card they paid with/);
 });
+
+test("a session paid at the desk shows each part of a split, has a Receipt, and says when its card payment is disputed", async () => {
+  listing.sessions = [
+    row("split", "upcoming", { free: false, paid: true, paid_how: "split", receipt_id: "rcpt-1",
+                               paid_parts: [{ method: "cash", amount: 20 }, { method: "stripe_terminal", amount: 30 }], dispute_status: "needs_response" }),
+    row("lost", "finished", { status: "completed", state: "done", free: false, paid: true, paid_how: "stripe_terminal", receipt_id: "rcpt-2",
+                              dispute_status: "lost" }),
+    row("online", "upcoming", { free: false, paid: true, paid_how: "online" }),
+  ];
+  await mount();
+  expect(q("video-paid-how-split").textContent).toBe("Paid by cash $20.00 + card reader $30.00");
+  expect(q("video-dispute-split").textContent).toBe("Card payment disputed");
+  expect(q("video-dispute-lost").textContent).toBe("Card dispute lost");
+  expect(q("video-dispute-online")).toBeNull();
+  expect(q("video-receipt-online")).toBeNull();               // an online payment's receipt is the Shop order's
+  expect(q("video-receipt-lost")).not.toBeNull();             // still there once the session is finished
+
+  api.get.mockImplementation((url) => (url === "/receipts/tab_payment/rcpt-1"
+    ? Promise.resolve({ data: { receipt_number: "RCPT0001", payment_amount: 50, payment_method: "Cash $20.00 + Card reader $30.00", line_items: [] } })
+    : Promise.resolve({ data: listing })));
+  await act(async () => { q("video-receipt-split").click(); });
+  await flush();
+  expect(body("video-receipt-how").textContent).toBe("Payment: Cash $20.00 + Card reader $30.00");
+});

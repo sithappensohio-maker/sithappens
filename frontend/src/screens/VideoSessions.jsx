@@ -12,6 +12,7 @@ import VideoClipModal from "../components/video/VideoClipModal";
 import VideoNotesModal from "../components/video/VideoNotesModal";
 import VideoReplyModal from "../components/video/VideoReplyModal";
 import VideoTakePaymentModal from "../components/video/VideoTakePaymentModal";
+import VideoReceiptModal from "../components/video/VideoReceiptModal";
 import { payWord } from "../components/video/VideoPayFields";
 import TemplatePicker from "../components/HomeworkTemplatePicker";
 import {
@@ -57,6 +58,7 @@ export default function VideoSessions({ can = () => false, canAssignPractice = t
   const [scheduling, setScheduling] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [money, setMoney] = useState(null);           // { session, mode }: taking payment, or recording money given back
+  const [receipt, setReceipt] = useState(null);       // the session whose desk-payment receipt is open
   const [busyId, setBusyId] = useState("");
   const acting = useRef(false);
 
@@ -199,7 +201,9 @@ Use this once the call has happened.`,
   const sessionBooked = async (booked, next) => {
     const question = scheduling?.question;
     setScheduling(false);
-    if (next?.chargeReader && booked?.id) setMoney({ session: booked, mode: "take", presetMethod: "stripe_terminal", autoCharge: true });
+    if (next?.chargeReader && booked?.id) {
+      setMoney({ session: booked, mode: "take", presetPay: next.pay || { method: "stripe_terminal" }, autoCharge: true });
+    }
     if (question && booked?.id) {
       try {
         await api.post(`/admin/video-questions/${question.id}/session`, { booking_id: booked.id });
@@ -388,8 +392,17 @@ Use this once the call has happened.`,
                           {s.free && s.free_reason && <span className="text-[13px] text-shTextMuted">{s.free_reason}</span>}
                           {s.paid && s.paid_how && (
                             <span className="text-[13px] text-shTextMuted" data-testid={`video-paid-how-${s.id}`}>
-                              {s.paid_how === "online" ? "Paid online" : `Paid by ${payWord(s.paid_how)}`}
+                              {s.paid_how === "online" ? "Paid online"
+                                : (s.paid_parts || []).length > 1
+                                  ? `Paid by ${s.paid_parts.map((p) => `${payWord(p.method)} $${Number(p.amount).toFixed(2)}`).join(" + ")}`
+                                  : `Paid by ${payWord(s.paid_how)}`}
                             </span>
+                          )}
+                          {s.dispute_status && (
+                            <Badge tone={s.dispute_status === "won" ? "lime" : "danger"} testid={`video-dispute-${s.id}`}>
+                              {s.dispute_status === "lost" ? "Card dispute lost" : s.dispute_status === "won" ? "Card dispute won"
+                                : "Card payment disputed"}
+                            </Badge>
                           )}
                           {live && s.own_link && (
                             <span className="text-[13px] text-shTextMuted" data-testid={`video-own-link-${s.id}`}>
@@ -415,11 +428,16 @@ Use this once the call has happened.`,
                             Practice assigned: <span className="text-shText">{s.practice.map((p) => p.title).join(", ")}</span>
                           </p>
                         )}
-                        {(s.has_clip || s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
+                        {(s.has_clip || s.receipt_id || s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
                           <div className="flex flex-wrap items-center gap-2 mt-3">
                             {s.has_clip && (
                               <PremiumButton variant="secondary" type="button" onClick={() => setWatching(s)} data-testid={`video-clip-${s.id}`}>
                                 <i className="fas fa-circle-play" />Watch their clip
+                              </PremiumButton>
+                            )}
+                            {s.receipt_id && (
+                              <PremiumButton variant="secondary" type="button" onClick={() => setReceipt(s)} data-testid={`video-receipt-${s.id}`}>
+                                <i className="fas fa-receipt" />Receipt
                               </PremiumButton>
                             )}
                             {(s.state === "confirmed" || s.state === "needs_new_time" || s.state === "done") && (
@@ -577,12 +595,13 @@ Use this once the call has happened.`,
         <VideoTakePaymentModal
           session={money.session}
           mode={money.mode}
-          presetMethod={money.presetMethod || ""}
+          presetPay={money.presetPay || null}
           autoCharge={!!money.autoCharge}
           onClose={() => { setMoney(null); load(); }}
           onDone={() => { setMoney(null); load(); }}
         />
       )}
+      {receipt && <VideoReceiptModal session={receipt} onClose={() => setReceipt(null)} />}
       {settingUp && (
         <VideoSettingsModal
           onClose={() => setSettingUp(false)}

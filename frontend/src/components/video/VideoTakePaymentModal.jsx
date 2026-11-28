@@ -6,7 +6,7 @@ import { useStripeTerminalCharge } from "../../lib/useStripeTerminalCharge";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import { accentRgb } from "../premium/tokens";
-import VideoPayFields, { READER, afterDeskMoney, payBody, payReady, payWord } from "./VideoPayFields";
+import VideoPayFields, { READER, afterDeskMoney, emptyPay, payBody, payReady, payWord, readerAmount } from "./VideoPayFields";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
@@ -28,22 +28,27 @@ const money = (n) => `$${Number(n || 0).toFixed(2)}`;
  * session was paid another way meanwhile, say) it refunds the card itself
  * and says so; that message is shown as it is. `autoCharge` starts the
  * reader as soon as this opens (the schedule form uses it: book, then
- * straight to the reader).
+ * straight to the reader). In a split, the reader is charged for its part
+ * only, and the other part is recorded with it when the card goes through.
+ * `presetPay` is the "how they paid" the schedule form already collected.
  */
-export default function VideoTakePaymentModal({ session, mode = "take", presetMethod = "", autoCharge = false, onClose, onDone }) {
+export default function VideoTakePaymentModal({
+  session, mode = "take", presetMethod = "", presetPay = null, autoCharge = false, onClose, onDone,
+}) {
   const givingBack = mode === "give_back";
   const amount = givingBack ? session.owed_back : session.price;
   // Giving back: start on the way they paid, which is nearly always how it goes
   // back (except the reader, which the app refunds itself and is not offered).
   const paidHow = session.paid_how && !["online", READER].includes(session.paid_how) ? session.paid_how : "";
-  const [pay, setPay] = useState({ method: givingBack ? paidHow : presetMethod, tendered: "" });
+  const [pay, setPay] = useState(() => (givingBack ? emptyPay({ method: paidHow }) : emptyPay({ method: presetMethod, ...(presetPay || {}) })));
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState("");       // the server's word after a card went through but couldn't be used
   const sending = useRef(false);   // a double tap must not take (or give back) twice
   const sentCharge = useRef("");   // the reader charge already sent to the server
   const reader = useStripeTerminalCharge();
   const phase = reader.charge?.phase || "";
-  const onReader = pay.method === READER && !givingBack;
+  const toReader = readerAmount(pay, amount, { givingBack });   // the part of it that goes on the card reader
+  const onReader = toReader > 0 || (pay.method === READER && !givingBack);
   const ready = payReady(pay, amount, { givingBack }) && !saving;
 
   const submit = async (providerRef = null) => {
@@ -52,7 +57,7 @@ export default function VideoTakePaymentModal({ session, mode = "take", presetMe
     setSaving(true);
     try {
       const path = givingBack ? "money-given-back" : "pay";
-      const { data } = await api.post(`/admin/video-sessions/${session.id}/${path}`, payBody(pay, { givingBack, providerRef }));
+      const { data } = await api.post(`/admin/video-sessions/${session.id}/${path}`, payBody(pay, { givingBack, providerRef, total: amount }));
       afterDeskMoney(data.taken);
       if (givingBack) toast.success(`Recorded: ${money(data.taken?.amount)} given back.`);
       else {
@@ -79,7 +84,11 @@ export default function VideoTakePaymentModal({ session, mode = "take", presetMe
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per charge that succeeds
   }, [phase, chargeId]);
 
-  const startReader = () => { setRefused(""); reader.start(Number(amount)); };
+  const startReader = () => {
+    if (!payReady(pay, amount) || !(toReader > 0)) return;   // a split still missing its other half
+    setRefused("");
+    reader.start(toReader);
+  };
   const started = useRef(false);
   useEffect(() => {
     if (!autoCharge || started.current || !onReader) return;
@@ -111,10 +120,10 @@ export default function VideoTakePaymentModal({ session, mode = "take", presetMe
             {phase === "waiting" ? "Cancel the charge" : refused ? "Close" : "Cancel"}
           </PremiumButton>
           {onReader ? (
-            <PremiumButton type="button" disabled={busyOnReader} onClick={startReader} data-testid="video-take-payment-charge">
+            <PremiumButton type="button" disabled={busyOnReader || !ready} onClick={startReader} data-testid="video-take-payment-charge">
               <i className="fas fa-credit-card" />
               {phase === "waiting" ? "Waiting for the card…" : phase === "succeeded" || saving ? "Saving…"
-                : phase === "error" || refused ? `Try the reader again (${money(amount)})` : `Charge ${money(amount)} on the reader`}
+                : phase === "error" || refused ? `Try the reader again (${money(toReader)})` : `Charge ${money(toReader)} on the reader`}
             </PremiumButton>
           ) : (
             <PremiumButton type="button" disabled={!ready} onClick={() => submit()} data-testid="video-take-payment-save">
@@ -137,7 +146,7 @@ export default function VideoTakePaymentModal({ session, mode = "take", presetMe
                       testid="video-take-payment" />
       {onReader && phase === "waiting" && (
         <p className="text-[15px] font-bold mt-4" style={{ color: `rgb(${orange})` }} data-testid="video-take-payment-reader-status">
-          <i className="fas fa-circle-notch fa-spin mr-2" />Waiting for the card on the reader… {money(amount)}
+          <i className="fas fa-circle-notch fa-spin mr-2" />Waiting for the card on the reader… {money(toReader)}
         </p>
       )}
       {onReader && (phase === "succeeded" || (saving && !refused)) && (

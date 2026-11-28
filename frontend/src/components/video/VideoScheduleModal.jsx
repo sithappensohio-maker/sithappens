@@ -6,7 +6,7 @@ import PremiumButton from "../premium/PremiumButton";
 import { accentRgb } from "../premium/tokens";
 import EntitySearchPicker from "../EntitySearchPicker";
 import VideoSlotPicker from "./VideoSlotPicker";
-import VideoPayFields, { READER, afterDeskMoney, payBody, payReady } from "./VideoPayFields";
+import VideoPayFields, { afterDeskMoney, emptyPay, payBody, payReady, readerAmount } from "./VideoPayFields";
 import { formatTime12 } from "../../lib/videoSessions";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
@@ -39,7 +39,7 @@ export default function VideoScheduleModal({
   const [notes, setNotes] = useState("");
   // "free" or "pay". Starts on whichever this login may do (free first, as before).
   const [settle, setSettle] = useState(defaultSettle || (canMakeFree ? "free" : canTakePayments ? "pay" : ""));
-  const [pay, setPay] = useState({ method: "", tendered: "" });
+  const [pay, setPay] = useState(emptyPay);
   const [saving, setSaving] = useState(false);
   const sending = useRef(false); // a double tap must not book two sessions
 
@@ -64,7 +64,7 @@ export default function VideoScheduleModal({
   }, [clientId, clientDogs, presetDogId]);
 
   const paying = settle === "pay";
-  const onReader = paying && pay.method === READER;
+  const onReader = paying && readerAmount(pay, price) > 0;   // all of it, or one part of a split
   const settled = paying ? canTakePayments && payReady(pay, price) : settle === "free" && canMakeFree;
   const ready = settled && clientId && dogId && when.date && when.time && !saving;
 
@@ -76,11 +76,11 @@ export default function VideoScheduleModal({
       const { data } = await api.post("/admin/video-sessions", {
         client_id: clientId, dog_id: dogId, date: when.date, time: when.time, notes: notes.trim(),
         ...(onReader ? { free: false, hold_for_payment: true }
-          : paying ? { free: false, payment: payBody(pay) } : { free: true, free_reason: reason.trim() }),
+          : paying ? { free: false, payment: payBody(pay, { total: price }) } : { free: true, free_reason: reason.trim() }),
       });
       if (onReader) {   // booked and holding its time: the reader is next
         toast.success(`Time held for ${data.date_label} at ${formatTime12(data.time)}. Now the card reader.`);
-        onCreated?.(data, { chargeReader: true });
+        onCreated?.(data, { chargeReader: true, pay });   // the reader step keeps what was chosen here (a split too)
         return;
       }
       const change = Number(data.taken?.change || 0);

@@ -274,7 +274,8 @@ test("for the card reader the session is booked first, then handed to the reader
   await flush();
   expect(api.post.mock.calls).toEqual([["/admin/video-sessions", {
     client_id: "c-1", dog_id: "d-1", date: "2031-05-05", time: "10:00", notes: "", free: false, hold_for_payment: true }]]);
-  expect(onCreated).toHaveBeenCalledWith(held, { chargeReader: true });
+  expect(onCreated).toHaveBeenCalledWith(held, expect.objectContaining({
+    chargeReader: true, pay: expect.objectContaining({ method: "stripe_terminal", split: false }) }));
   expect(mockReader.start).not.toHaveBeenCalled();           // no card is touched by the schedule form itself
 });
 
@@ -356,4 +357,137 @@ test("money is never 'given back' on the reader: the app refunds a reader paymen
   expect(offered).toContain("cash");
   expect(q("video-take-payment-method").value).toBe("");     // it doesn't start on a way that isn't offered
   expect(q("video-take-payment-charge")).toBeNull();
+});
+
+// ───────────── a split payment, and the receipt
+
+const VideoReceiptModal = require("./VideoReceiptModal").default;
+const { printReceipt } = require("../../lib/posAgent");
+
+test("a payment can be split between two ways, and the second gets whatever is left", async () => {
+  resetReader();
+  const onCreated = jest.fn();
+  await openSchedule({ canMakeFree: false, canTakePayments: true, onCreated });
+  await setValue(q("video-schedule-pay-method"), "cash");
+  await act(async () => { q("video-schedule-pay-split-toggle").click(); });
+  expect(q("video-schedule-pay-tendered")).toBeNull();        // in a split the cash part is just its amount
+  expect(q("video-schedule-save").disabled).toBe(true);       // not until both halves are said
+
+  await setValue(q("video-schedule-pay-amount"), "50");       // nothing left for a second way
+  expect(q("video-schedule-pay-amount-error").textContent).toMatch(/between \$0\.01 and \$49\.99/);
+  await setValue(q("video-schedule-pay-amount"), "20");
+  expect(document.body.querySelector('label[for="video-schedule-pay-method2"]').textContent).toBe("The rest ($30.00) by");
+  expect([...q("video-schedule-pay-method2").options].map((o) => o.value)).not.toContain("cash");   // two different ways
+  expect(q("video-schedule-save").disabled).toBe(true);
+  await setValue(q("video-schedule-pay-method2"), "check");
+  expect(q("video-schedule-pay-split-cash-note").textContent).toMatch(/cash you keep/);
+
+  api.post.mockResolvedValueOnce({ data: { id: "b-2", date_label: "Mon, May 5, 2031", time: "10:00", taken: { amount: 50, change: 0 } } });
+  await act(async () => { q("video-schedule-save").click(); });
+  await flush();
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions", {
+    client_id: "c-1", dog_id: "d-1", date: "2031-05-05", time: "10:00", notes: "", free: false,
+    payment: { tenders: [{ method: "cash", amount: 20 }, { method: "check", amount: 30 }] } }]]);
+  expect(onCreated).toHaveBeenCalledTimes(1);
+});
+
+test("turning the split off goes back to one way for the whole price", async () => {
+  resetReader();
+  await openSchedule({ canMakeFree: false, canTakePayments: true });
+  await setValue(q("video-schedule-pay-method"), "check");
+  await act(async () => { q("video-schedule-pay-split-toggle").click(); });
+  await setValue(q("video-schedule-pay-amount"), "20");
+  await setValue(q("video-schedule-pay-method2"), "venmo");
+  await act(async () => { q("video-schedule-pay-split-toggle").click(); });
+  expect(q("video-schedule-pay-amount")).toBeNull();
+  api.post.mockResolvedValueOnce({ data: { id: "b-3", date_label: "Mon, May 5, 2031", time: "10:00", taken: { amount: 50 } } });
+  await act(async () => { q("video-schedule-save").click(); });
+  await flush();
+  expect(api.post.mock.calls[0][1].payment).toEqual({ method: "check", tendered_amount: null });
+});
+
+test("a split with the card reader books first and carries the split to the reader step", async () => {
+  resetReader();
+  const onCreated = jest.fn();
+  await openSchedule({ canMakeFree: false, canTakePayments: true, onCreated });
+  await setValue(q("video-schedule-pay-method"), "cash");
+  await act(async () => { q("video-schedule-pay-split-toggle").click(); });
+  await setValue(q("video-schedule-pay-amount"), "20");
+  await setValue(q("video-schedule-pay-method2"), "stripe_terminal");
+  expect(q("video-schedule-save").textContent).toMatch(/Book, then charge the card reader/);
+  api.post.mockResolvedValueOnce({ data: { ...OWES, id: "b-4" } });
+  await act(async () => { q("video-schedule-save").click(); });
+  await flush();
+  expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ hold_for_payment: true }));
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("payment");
+  const [, next] = onCreated.mock.calls[0];
+  expect(next.pay).toEqual(expect.objectContaining({ split: true, method: "cash", amount: "20", method2: "stripe_terminal" }));
+});
+
+test("in a split the reader is charged for its part only, and both parts are sent together", async () => {
+  resetReader();
+  const split = { split: true, method: "cash", amount: "20", method2: "stripe_terminal" };
+  await mount(<VideoTakePaymentModal session={OWES} presetPay={split} autoCharge onClose={() => {}} onDone={() => {}} />);
+  expect(mockReader.start.mock.calls).toEqual([[30]]);        // $30 of the $50, not all of it
+  expect(q("video-take-payment-reader-status").textContent).toMatch(/\$30\.00/);
+  api.post.mockResolvedValueOnce({ data: { taken: { amount: 50 } } });
+  await readerSays({ paymentIntentId: "pi_9", phase: "succeeded", amount: 30 });
+  expect(api.post.mock.calls).toEqual([["/admin/video-sessions/s-9/pay", { tenders: [
+    { method: "cash", amount: 20 }, { method: "stripe_terminal", amount: 30, provider_ref: "pi_9" }] }]]);
+});
+
+test("a split that isn't finished can't be sent to the reader", async () => {
+  resetReader();
+  await mount(<VideoTakePaymentModal session={OWES} onClose={() => {}} />);
+  await setValue(q("video-take-payment-method"), "stripe_terminal");
+  await act(async () => { q("video-take-payment-split-toggle").click(); });
+  expect(q("video-take-payment-charge").disabled).toBe(true);
+  await act(async () => { q("video-take-payment-charge").click(); });
+  expect(mockReader.start).not.toHaveBeenCalled();
+});
+
+test("the receipt can be seen, printed on the front-desk printer and emailed", async () => {
+  const session = { id: "s-5", receipt_id: "abcd1234-receipt" };
+  api.get.mockResolvedValueOnce({ data: {
+    kind: "tab_payment", receipt_number: "ABCD1234", date_time: "2031-05-05T14:00:00+00:00", client_name: "Robin Vale", staff_name: "Dee Desk",
+    business_name: "Sit Happens", payment_amount: 50, payment_method: "Cash $20.00 + Check $30.00", tendered_amount: 20, change_given: 0,
+    line_items: [{ description: "Video Help Session - Biscuit - Mon, May 5, 2031 at 10:00 AM", amount: 50 }, { description: "Refunded", amount: -50 }] } });
+  await mount(<VideoReceiptModal session={session} onClose={() => {}} />);
+  expect(api.get).toHaveBeenCalledWith("/receipts/tab_payment/abcd1234-receipt");
+  expect(q("video-receipt-body").textContent).toMatch(/Receipt #ABCD1234/);
+  expect(q("video-receipt-line-0").textContent).toMatch(/Video Help Session - Biscuit.*\$50\.00/);
+  expect(q("video-receipt-line-1").textContent).toBe("Refunded-$50.00");
+  expect(q("video-receipt-how").textContent).toBe("Payment: Cash $20.00 + Check $30.00");
+
+  api.post.mockResolvedValueOnce({ data: { print_receipt_token: "tok-print" } });
+  printReceipt.mockResolvedValueOnce({ ok: true });
+  await act(async () => { q("video-receipt-print").click(); });
+  await flush();
+  expect(api.post.mock.calls[0]).toEqual(["/admin/video-sessions/s-5/receipt/print-token"]);
+  expect(printReceipt).toHaveBeenCalledWith("tok-print");     // the printer fetches the receipt itself with this
+  expect(toast.success).toHaveBeenLastCalledWith("Sent to the front-desk printer.");
+
+  api.post.mockResolvedValueOnce({ data: { print_receipt_token: "tok-2" } });
+  printReceipt.mockResolvedValueOnce({ ok: false, error: "Could not reach the local POS agent" });
+  await act(async () => { q("video-receipt-print").click(); });
+  await flush();
+  expect(toast.error).toHaveBeenLastCalledWith("Could not reach the local POS agent");
+
+  api.post.mockResolvedValueOnce({ data: { ok: true } });
+  await act(async () => { q("video-receipt-email").click(); });
+  await flush();
+  expect(api.post.mock.calls.at(-1)).toEqual(["/receipts/tab_payment/abcd1234-receipt/email", {}]);
+  expect(toast.success).toHaveBeenLastCalledWith("Receipt emailed to the client.");
+});
+
+test("a receipt set to print by itself is sent to the printer when the payment is taken", async () => {
+  resetReader();
+  printReceipt.mockClear();
+  printReceipt.mockResolvedValue({ ok: true });
+  await mount(<VideoTakePaymentModal session={OWES} onClose={() => {}} onDone={() => {}} />);
+  await setValue(q("video-take-payment-method"), "check");
+  api.post.mockResolvedValueOnce({ data: { taken: { amount: 50, pos_print_receipt_token: "tok-auto" } } });
+  await act(async () => { q("video-take-payment-save").click(); });
+  await flush();
+  expect(printReceipt).toHaveBeenCalledWith("tok-auto");
 });
