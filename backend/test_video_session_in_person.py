@@ -201,3 +201,185 @@ def test_money_is_only_given_back_for_a_cancelled_session_that_is_owed_it(regist
         _pay(user, online)
         refuse = _refused(lambda: run(server.admin_video_session_money_given_back(online["id"], server.VideoPayIn(method="cash"), DESK)), 409)
         assert "wasn't paid for in person" in refuse.detail
+
+
+# ───────────────────────────── the card reader
+#
+# The screen charges the reader first (the Register's own /pos/terminal routes), so by
+# the time `pay` runs the card HAS been charged. What these pin: the charge is proved
+# with Stripe, used once, and a session is never left unpaid with a card charged.
+
+class _Obj(dict):
+    __getattr__ = dict.__getitem__
+
+
+class _StripeError(Exception):
+    def __init__(self, user_message):
+        super().__init__(user_message)
+        self.user_message = user_message
+
+
+class _Reader:
+    """Stripe, as far as a card-reader payment needs it. `intents` maps a
+    payment id to what Stripe says about it; refunds made are in `refunds`."""
+
+    def __init__(self, intents, refuse_refunds=False):
+        outer = self
+        self.refunds = []
+
+        class PaymentIntent:
+            @staticmethod
+            def retrieve(pi_id):
+                if pi_id not in intents:
+                    raise _StripeError("No such payment.")
+                return _Obj(intents[pi_id])
+
+        class Refund:
+            @staticmethod
+            def create(**kw):
+                if refuse_refunds:
+                    raise _StripeError("Could not refund the charge.")
+                outer.refunds.append(kw)
+                return _Obj(id=f"re_{uuid.uuid4().hex[:8]}", **kw)
+
+        class _Errors:
+            StripeError = _StripeError
+
+        self.PaymentIntent, self.Refund, self.error = PaymentIntent, Refund, _Errors
+
+
+@pytest.fixture
+def reader(monkeypatch):
+    """A working card reader. Yields (make a paid charge → its id, the fake Stripe)."""
+    intents, made = {}, []
+    fake = _Reader(intents)
+    monkeypatch.setattr(server, "stripe", fake)
+    monkeypatch.setattr(server, "STRIPE_TERMINAL_ENABLED", True)
+    monkeypatch.setattr(server, "STRIPE_TERMINAL_READER_ID", "tmr_test123")
+    monkeypatch.setattr(server, "STRIPE_SECRET_KEY", "sk_test_fake")
+
+    def charge(amount=50.0, status="succeeded"):
+        pi = "pi_" + uuid.uuid4().hex[:12]
+        intents[pi] = {"status": status, "amount_received": int(round(amount * 100)) if status == "succeeded" else 0}
+        made.append(pi)
+        return pi
+    yield charge, fake
+    run(server.db.booking_checkout_stripe_terminal_claims.delete_many({"payment_intent_id": {"$in": made}}))
+
+
+def _hold(user, staff=DESK, when="10:00"):
+    body = server.VideoScheduleIn(client_id=user["client_id"], dog_id=user["dog_id"], date=_wednesday(), time=when, hold_for_payment=True)
+    return run(server.admin_schedule_video_session(body, staff))
+
+
+def _pay_on_reader(held, pi, staff=DESK):
+    return run(server.admin_video_session_pay(held["id"], server.VideoPayIn(method="stripe_terminal", provider_ref=pi), staff))
+
+
+def test_the_session_is_booked_first_then_paid_on_the_card_reader(register_open, reader, sent):
+    charge, stripe = reader
+    with _buyer() as user, _buyer() as other:
+        before = _expected_cash(register_open)
+        held = _hold(user)
+        assert held["state"] == "awaiting_payment" and held["paid"] is False and _row(held)["video"]["hold_until"]
+        assert not sent, "nothing is confirmed until the card has gone through"
+
+        pi = charge()
+        paid = _pay_on_reader(held, pi)
+        assert paid["state"] == "confirmed" and paid["paid_how"] == "stripe_terminal" and paid["taken"]["amount"] == 50.0
+        row = _row(held)["video"]
+        assert row["paid_in_person"]["provider_ref"] == pi and "hold_until" not in row
+        income = run(server.db.retail_sales.find_one({"client_id": user["client_id"]}, {"_id": 0}))
+        assert (income["source_kind"], income["amount"], income["payment_method"], income["processor_payment_id"]) == ("tab_payment", 50.0, "stripe_terminal", pi)
+        assert server._finance_income_category(income) == "video_sessions"
+        assert round(_expected_cash(register_open) - before, 2) == 0.0, "a card is not cash in the drawer"
+        assert [m["rows"]["Service"] for m in sent if m["slug"] == "client_booking_approved"] == ["Video Help Session"]
+
+        # Pressed twice: nothing more is taken.
+        assert _pay_on_reader(held, pi)["state"] == "confirmed" and len(_income(user)) == 1
+        # One swipe pays one session. Using it for another is refused, and (it being
+        # the first session's money) nothing is refunded.
+        second = _hold(other)
+        assert "already applied" in _refused(lambda: _pay_on_reader(second, pi), 400).detail
+        assert stripe.refunds == [] and _row(second)["video"].get("paid") is False
+        # Who may hold a time for the reader: only a login that takes payments.
+        assert _refused(lambda: _hold(other, staff=TRAINER, when="13:00"), 403).detail == "Missing permission: take_payments"
+
+
+def test_a_charge_that_did_not_go_through_or_is_for_the_wrong_amount_pays_nothing(register_open, reader):
+    charge, stripe = reader
+    with _buyer() as user:
+        held = _hold(user)
+        for pi in (charge(status="requires_payment_method"), charge(amount=5.0), "pi_never_existed", ""):
+            _refused(lambda: _pay_on_reader(held, pi), 400)
+        assert _row(held)["video"].get("paid") is False and _income(user) == []
+        assert stripe.refunds == [], "nothing was taken, so there is nothing to send back"
+        # The reader is charged for a session that is already booked, never the other way round.
+        body = server.VideoScheduleIn(client_id=user["client_id"], dog_id=user["dog_id"], date=_wednesday(), time="13:00",
+                                      payment=server.VideoPayIn(method="stripe_terminal", provider_ref=charge()))
+        assert "book the session first" in _refused(lambda: run(server.admin_schedule_video_session(body, DESK)), 400).detail
+        assert run(server.db.bookings.count_documents({"client_id": user["client_id"]})) == 1 and stripe.refunds == []
+
+
+@pytest.mark.parametrize("meanwhile", ["paid another way", "cancelled", "hold ran out and it is gone"])
+def test_if_the_session_cannot_take_the_payment_the_card_is_refunded_at_once(register_open, reader, meanwhile):
+    charge, stripe = reader
+    with _buyer() as user:
+        held = _hold(user)
+        if meanwhile == "paid another way":
+            run(server.admin_video_session_pay(held["id"], server.VideoPayIn(method="check"), DESK))
+        elif meanwhile == "cancelled":
+            run(server.db.bookings.update_one({"id": held["id"]}, {"$set": {"status": "cancelled"}}))
+        else:
+            run(server.db.bookings.delete_one({"id": held["id"]}))
+        pi = charge()
+        refused = _refused(lambda: _pay_on_reader(held, pi), 404 if meanwhile.startswith("hold") else 409)
+        assert refused.detail.endswith("The card charge has been refunded.")
+        assert [(r["payment_intent"], r["amount"]) for r in stripe.refunds] == [(pi, 5000)]
+        # No reader income was written for a payment that was sent back.
+        assert not [r for r in _income(user) if r[2] == "stripe_terminal"]
+
+
+def test_if_that_refund_fails_staff_are_told_loudly_which_charge_to_refund(register_open, reader, monkeypatch):
+    charge, _ = reader
+    with _buyer() as user:
+        held = _hold(user)
+        run(server.admin_video_session_pay(held["id"], server.VideoPayIn(method="check"), DESK))
+        pi = charge()
+        intents = {pi: {"status": "succeeded", "amount_received": 5000}}
+        monkeypatch.setattr(server, "stripe", _Reader(intents, refuse_refunds=True))
+        detail = _refused(lambda: _pay_on_reader(held, pi), 409).detail
+        assert "THE CARD WAS CHARGED and could not be refunded automatically" in detail and pi in detail
+
+
+def test_cancelling_one_paid_on_the_reader_refunds_that_card_by_itself(register_open, reader):
+    charge, stripe = reader
+    with _buyer() as user:
+        held = _hold(user)
+        pi = charge()
+        _pay_on_reader(held, pi)
+        done = run(server.cancel_booking(held["id"], False, user))   # the client cancels, ahead of the cutoff
+        assert done["refund"] == {"state": "sent", "amount": 50.0, "in_person": True, "method": "stripe_terminal"}
+        assert [(r["payment_intent"], r["amount"]) for r in stripe.refunds] == [(pi, 5000)]
+        listed = next(s for s in run(server.admin_video_sessions(DESK))["sessions"] if s["id"] == held["id"])
+        assert listed["refund_state"] == "sent" and listed["owed_back"] == 0.0, "nobody has money to hand back"
+        assert _income(user) == [("refund", -50.0, "stripe_terminal"), ("tab_payment", 50.0, "stripe_terminal")]
+        run(server.cancel_booking(held["id"], False, user))          # again: no second refund
+        assert len(stripe.refunds) == 1 and len(_income(user)) == 2
+
+
+def test_if_the_reader_refund_fails_on_cancel_it_becomes_money_to_give_back(register_open, reader, monkeypatch):
+    charge, _ = reader
+    with _buyer() as user:
+        held = _hold(user)
+        pi = charge()
+        _pay_on_reader(held, pi)
+        monkeypatch.setattr(server, "stripe", _Reader({pi: {"status": "succeeded", "amount_received": 5000}}, refuse_refunds=True))
+        done = run(server.cancel_booking(held["id"], False, OWNER))
+        assert done["ok"] is True and done["refund"]["state"] == "manual"
+        listed = next(s for s in run(server.admin_video_sessions(DESK))["sessions"] if s["id"] == held["id"])
+        assert listed["owed_back"] == 50.0 and _income(user) == [("tab_payment", 50.0, "stripe_terminal")]
+        give = lambda how: run(server.admin_video_session_money_given_back(held["id"], server.VideoPayIn(method=how), DESK))  # noqa: E731
+        assert "how you gave the money back" in _refused(lambda: give("stripe_terminal"), 400).detail   # the app's own job, not a button
+        assert give("check")["refund_state"] == "sent"
+        assert _income(user) == [("refund", -50.0, "check"), ("tab_payment", 50.0, "stripe_terminal")]

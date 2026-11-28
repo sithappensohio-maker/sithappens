@@ -674,12 +674,12 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
 
 async def money_back(g: dict, booking: dict, user: dict, why: str = "") -> dict:
     """A paid session was cancelled: get the money back to the client.
-    Paid online → refunded to the card by itself (shop_line). Paid in person
-    → the app can't hand cash back, so staff are shown that they must
-    (in_person). Returns {"state": sent|pending|manual|none, "amount", …}."""
+    Paid online, or on the card reader → refunded to the card by itself
+    (shop_line, in_person). Paid in person any other way → the app can't
+    hand cash back, so staff are shown that they must (in_person). Returns {"state": sent|pending|manual|none, "amount", …}."""
     from domains.video_sessions import in_person, shop_line   # late: both import this module
     if (booking.get("video") or {}).get("paid_in_person"):
-        return await in_person.on_cancelled(g, booking)
+        return await in_person.on_cancelled(g, booking, user)
     return await shop_line.refund_cancelled(g, booking, user, why=why)
 
 

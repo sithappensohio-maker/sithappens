@@ -26,6 +26,7 @@ class VideoPayIn(BaseModel):
     # amount: the price is the one saved on the booking.
     method: str = Field(min_length=2, max_length=20)
     tendered_amount: Optional[float] = Field(default=None, ge=0)   # cash only: what they handed over
+    provider_ref: Optional[str] = Field(default=None, max_length=200)   # card reader only: Stripe's id for the charge
     workstation_id: Optional[str] = Field(default=None, max_length=100)
 
 
@@ -40,6 +41,9 @@ class VideoScheduleIn(BaseModel):
     free_reason: str = Field(default="", max_length=300)
     notes: str = Field(default="", max_length=1000)
     payment: Optional[VideoPayIn] = None
+    # About to be paid on the card reader: book it unpaid, holding its time,
+    # so the reader is only charged for a time that is really theirs.
+    hold_for_payment: bool = False
 
 
 class VideoBookIn(BaseModel):
@@ -260,8 +264,12 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
     @api.post("/admin/video-sessions")
     async def admin_schedule_video_session(body: VideoScheduleIn, user: dict = Depends(staff_only)):
         _need(user, "booking_edit")
-        if body.free and body.payment:
+        if sum(map(bool, (body.free, body.payment, body.hold_for_payment))) > 1:
             raise HTTPException(status_code=400, detail="A session is either free or paid for, not both.")
+        if body.hold_for_payment:   # the card reader comes next ("Take payment")
+            _need(user, "take_payments")
+            return await _staff_view(await in_person.hold(
+                g, user, client_id=body.client_id, dog_id=body.dog_id, day=body.date, when=body.time, notes=body.notes))
         if body.payment:   # paid at the desk, now
             _need(user, "take_payments")
             done = await in_person.schedule_and_pay(
@@ -301,7 +309,8 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         _need(user, "booking_edit")
         _need(user, "take_payments")
         return await _paid_view(await in_person.pay(
-            g, booking_id, user, method=body.method, tendered_amount=body.tendered_amount, workstation_id=body.workstation_id))
+            g, booking_id, user, method=body.method, tendered_amount=body.tendered_amount, provider_ref=body.provider_ref,
+            workstation_id=body.workstation_id))
 
     @api.post("/admin/video-sessions/{booking_id}/money-given-back")
     async def admin_video_session_money_given_back(booking_id: str, body: VideoPayIn, user: dict = Depends(staff_only)):
