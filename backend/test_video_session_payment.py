@@ -18,6 +18,7 @@ Stripe is monkeypatched, same as test_shop_booking_addons.py.
 Disposable tag TEST_VIDEO_PAY.
 """
 import contextlib
+import itertools
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -87,11 +88,13 @@ def _buyer(**fields):
         run(server.db.clients.delete_many({"id": cid}))
 
 
-_day_offset = iter(range(30, 400, 7))
+# Every test deletes its own bookings, so the weeks can be reused: cycling keeps
+# each test's dates distinct without running out when several files share this.
+_day_offset = itertools.cycle(range(30, 340, 7))
 
 
 def _wednesday() -> str:
-    """A fresh Wednesday, well ahead, for each test (so times never collide)."""
+    """Another Wednesday, well ahead, on each call (so times never collide within a test)."""
     day = server.business_today() + timedelta(days=next(_day_offset))
     while day.weekday() != 2:
         day += timedelta(days=1)
