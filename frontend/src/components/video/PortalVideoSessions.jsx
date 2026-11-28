@@ -11,7 +11,7 @@ import VideoMoveModal from "./VideoMoveModal";
 import VideoClipModal from "./VideoClipModal";
 import VideoQuestionModal from "./VideoQuestionModal";
 import { addDaysISO, todayISO } from "../../lib/date";
-import { clipProblem, formatBytes, uploadClip } from "../../lib/videoClipUpload";
+import { clipProblem, clipUploadBase, formatBytes, uploadClip } from "../../lib/videoClipUpload";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
@@ -105,19 +105,22 @@ export default function PortalVideoSessions({ dogs = [], onChanged, onSessions }
   // One video of the problem, for the trainer to watch before the call. The
   // client picks one file and sees one progress bar; lib/videoClipUpload.js
   // sends it in pieces behind that.
-  const attachClip = async (s, file) => {
+  // `kind` "question": the video goes on a question the client already sent
+  // (they thought of it afterwards, or the first try failed).
+  const attachClip = async (s, file, kind = "session") => {
     if (!file || uploadingId) return;
     const problem = clipProblem(file, info?.clip_max_bytes);
     if (problem) { toast.error(problem); return; }
+    const forQuestion = kind === "question";
     stopUpload.current = false;
     setUploadPct(0);
-    setUploadingId(s.id);
+    setUploadingId(forQuestion ? `q:${s.id}` : s.id);
     try {
-      await uploadClip(s.id, file, {
+      await uploadClip(forQuestion ? clipUploadBase("question", s.id) : s.id, file, {
         onProgress: (fraction) => setUploadPct(Math.round(fraction * 100)),
         shouldStop: () => stopUpload.current,
       });
-      toast.success("Video added. Your trainer will watch it before the call.");
+      toast.success(forQuestion ? "Video added to your question." : "Video added. Your trainer will watch it before the call.");
     } catch (e) {
       if (e?.name === "ClipUploadStopped") toast("Upload stopped. Nothing was added.");
       else toast.error(formatErr(e?.response?.data?.detail) || "The video didn't finish uploading. Check your connection and try again.");
@@ -144,6 +147,33 @@ export default function PortalVideoSessions({ dogs = [], onChanged, onSessions }
   if (!info) return null;
   if (!info.available && sessions.length === 0 && past.length === 0 && questions.length === 0) return null;
   const orange = accentRgb("orange");
+
+  // The progress bar while a video is going up, or the button that picks
+  // one. `key` is what uploadingId holds for this thing; `tid` names it in
+  // test ids. One upload at a time across the whole card.
+  const uploader = (key, tid, hasClip, onFile) => (uploadingId === key ? (
+    <div className="mt-2" data-testid={`portal-video-clip-progress-${tid}`}>
+      <div className="flex items-center justify-between gap-3 text-[14px] text-shText">
+        <span>Uploading… {uploadPct}%</span>
+        <PremiumButton variant="ghost" type="button" onClick={() => { stopUpload.current = true; }}
+                       data-testid={`portal-video-clip-stop-${tid}`}>Stop</PremiumButton>
+      </div>
+      <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--sh-border)" }}
+           role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadPct}
+           aria-label="Video upload progress">
+        <div className="h-full rounded-full transition-all" style={{ width: `${uploadPct}%`, background: "var(--sh-primary)" }} />
+      </div>
+      <p className="text-[13px] text-shTextMuted mt-1">Keep this page open until it finishes. A long video can take a few minutes.</p>
+    </div>
+  ) : (
+    <label className={`inline-flex items-center gap-2 mt-2 px-4 py-3 min-h-[44px] rounded-md border border-shBorder text-[14px] font-bold text-shText ${uploadingId ? "opacity-50" : "cursor-pointer"}`}>
+      <i className="fas fa-film" />
+      {hasClip ? "Replace video" : "Add a video"}
+      <input type="file" accept="video/*" className="sr-only" disabled={!!uploadingId}
+             data-testid={`portal-video-clip-input-${tid}`}
+             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; onFile(f); }} />
+    </label>
+  ));
 
   return (
     <SectionCard accent="cyan" data-testid="portal-video-sessions">
@@ -261,29 +291,7 @@ export default function PortalVideoSessions({ dogs = [], onChanged, onSessions }
                         {info.clip_max_bytes ? ` (up to ${formatBytes(info.clip_max_bytes)})` : ""}.
                       </p>
                     )}
-                    {uploadingId === s.id ? (
-                      <div className="mt-2" data-testid={`portal-video-clip-progress-${s.id}`}>
-                        <div className="flex items-center justify-between gap-3 text-[14px] text-shText">
-                          <span>Uploading… {uploadPct}%</span>
-                          <PremiumButton variant="ghost" type="button" onClick={() => { stopUpload.current = true; }}
-                                         data-testid={`portal-video-clip-stop-${s.id}`}>Stop</PremiumButton>
-                        </div>
-                        <div className="h-2 rounded-full overflow-hidden" style={{ background: "var(--sh-border)" }}
-                             role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={uploadPct}
-                             aria-label="Video upload progress">
-                          <div className="h-full rounded-full transition-all" style={{ width: `${uploadPct}%`, background: "var(--sh-primary)" }} />
-                        </div>
-                        <p className="text-[13px] text-shTextMuted mt-1">Keep this page open until it finishes. A long video can take a few minutes.</p>
-                      </div>
-                    ) : (
-                      <label className={`inline-flex items-center gap-2 mt-2 px-4 py-3 min-h-[44px] rounded-md border border-shBorder text-[14px] font-bold text-shText ${uploadingId ? "opacity-50" : "cursor-pointer"}`}>
-                        <i className="fas fa-film" />
-                        {s.has_clip ? "Replace video" : "Add a video"}
-                        <input type="file" accept="video/*" className="sr-only" disabled={!!uploadingId}
-                               data-testid={`portal-video-clip-input-${s.id}`}
-                               onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; attachClip(s, f); }} />
-                      </label>
-                    )}
+                    {uploader(s.id, s.id, s.has_clip, (f) => attachClip(s, f))}
                   </div>
                 )}
               </div>
@@ -307,6 +315,10 @@ export default function PortalVideoSessions({ dogs = [], onChanged, onSessions }
                             className="ml-3 underline text-shText">Watch</button>
                   </p>
                 )}
+                {/* Still waiting for an answer: a video can be added now (they
+                    thought of it afterwards, or the first upload failed). Once
+                    it is answered the server refuses one, so none is offered. */}
+                {q.open && uploader(`q:${q.id}`, `question-${q.id}`, q.has_clip, (f) => attachClip(q, f, "question"))}
                 <div className="mt-2" data-testid={`portal-video-question-status-${q.id}`}>
                   {q.reply ? (
                     <p className="text-[15px] text-shText whitespace-pre-wrap"><span className="text-shTextMuted">Our answer: </span>{q.reply}</p>

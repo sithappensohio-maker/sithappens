@@ -417,6 +417,26 @@ test("the client sees where each question stands", async () => {
   expect(q("video-book-dog").value).toBe("d-1");
 });
 
+test("a video can be added to a question that is still waiting, but not to an answered one", async () => {
+  // Was a gap: a client who thought of the video afterwards had to ask again.
+  asked = [aQuestion("q-1"), aQuestion("has", { has_clip: true, clip_filename: "door.mov" }),
+           aQuestion("answered", { open: false, answered: true, reply: "Teach a mat routine." })];
+  await mount();
+  expect(q("portal-video-clip-input-question-answered")).toBeNull();
+  expect(q("portal-video-question-has").textContent).toMatch(/Replace video/);
+  expect(q("portal-video-question-q-1").textContent).toMatch(/Add a video/);
+
+  await pickFile("portal-video-clip-input-question-q-1", video(10, "video/quicktime", "doorbell.mov"));
+  for (let i = 0; i < 6; i++) await flush();
+  expect(posts("/portal/video-questions/q-1/clip/uploads")[0][1]).toEqual({ filename: "doorbell.mov", size_bytes: 10 * MB, mime: "video/quicktime" });
+  expect(api.put.mock.calls.map((c) => c[0])).toEqual([
+    "/portal/video-questions/q-1/clip/uploads/upq/chunks/0",
+    `/portal/video-questions/q-1/clip/uploads/upq/chunks/${8 * MB}`,
+  ]);
+  expect(posts("/portal/video-questions/q-1/clip/uploads/upq/finish")).toHaveLength(1);
+  expect(posts("/portal/video-questions")).toHaveLength(0);       // the question is not asked again
+});
+
 test("questions still show after booking is turned off, but nothing new can be asked", async () => {
   info = { ...INFO, available: false };
   asked = [aQuestion("answered", { open: false, answered: true, reply: "Teach a mat routine.", suggest_session: true })];
