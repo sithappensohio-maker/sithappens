@@ -61369,7 +61369,8 @@ from domains.bookings.undo_check_in import register_undo_check_in_routes  # noqa
 globals().update(register_undo_check_in_routes(api=api, server_globals=globals()))
 # Video Help Sessions — a call with a trainer, booked like an appointment (domains/video_sessions).
 from domains.video_sessions.routes import (  # noqa: E402,F401
-    VideoBookIn, VideoClipStartIn, VideoHomeworkIn, VideoMoveIn, VideoNotesIn, VideoOverrideIn, VideoScheduleIn, VideoSettingsIn,
+    VideoBookIn, VideoClipStartIn, VideoHomeworkIn, VideoMoveIn, VideoNotesIn, VideoOverrideIn, VideoQuestionIn,
+    VideoQuestionReplyIn, VideoQuestionSessionIn, VideoScheduleIn, VideoSettingsIn,
     register_video_session_routes,
 )
 globals().update(register_video_session_routes(api=api, server_globals=globals()))

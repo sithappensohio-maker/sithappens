@@ -1705,6 +1705,7 @@ async def notify_admin_help_request(client: dict, help_request: dict) -> None:
     type_label = {
         "feedback": "Feedback", "problem": "Problem", "feature": "Feature idea",
         "booking": "Booking question", "other": "Other",
+        "training": "Dog training question",   # "I need help" (domains/video_sessions/questions.py)
     }.get(help_request.get("type"), "Other")
     rows = [
         ("Client", name),
@@ -2627,6 +2628,30 @@ async def notify_client_video_session_missed(booking: dict, client: dict) -> boo
         fallback_title="We missed you",
         fallback_intro=(f"Hi {_h(first_name)}, we didn't see you on the video call for <strong>{_h(booking.get('dog_name', 'your dog'))}</strong> "
                         f"on {_h(when)}. These things happen, so you can pick a new time once at no charge."),
+        fallback_cta_text="Open Portal",
+    ))
+
+
+async def notify_client_help_question_answered(question: dict, client: dict) -> bool:
+    """The trainer's written answer to a client's "I need help" question
+    (domains/video_sessions/questions.py). Sent once per question."""
+    to_email = client.get("email", "")
+    reply = (question.get("reply") or "").strip()
+    if not to_email or not reply:
+        return False
+    first_name = (client.get("name") or "there").split(" ")[0]
+    dog = question.get("dog_name") or "your dog"
+    rows = [("About", dog), ("You asked", (question.get("message") or "")[:600]), ("Our answer", reply)]
+    if question.get("suggest_session"):
+        rows.append(("Next step", "This is one we'd like to work through together. You can book a video session from your portal."))
+    return bool(await _dispatch(
+        slug="client_help_question_answered",
+        to_email=to_email,
+        ctx={"first_name": first_name, "client_name": client.get("name", ""), "dog_name": question.get("dog_name", "")},
+        rows=rows,
+        fallback_subject=f"Our answer to your question about {dog}",
+        fallback_title="We've answered your question",
+        fallback_intro=f"Hi {_h(first_name)}, here is our answer to what you asked about <strong>{_h(dog)}</strong>.",
         fallback_cta_text="Open Portal",
     ))
 
