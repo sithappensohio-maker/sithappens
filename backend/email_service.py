@@ -341,6 +341,8 @@ def _booking_label(booking: dict) -> str:
     service_type "other" (audit #41)."""
     if booking.get("is_meet_greet"):
         return "Meet & Greet"
+    if booking.get("is_video_session"):   # domains/video_sessions — also stored as "other"
+        return "Video Help Session"
     label = _service_label(booking.get("service_type", ""))
     if booking.get("service_type") == "grooming" and booking.get("grooming_type"):
         label += " · " + ("Bath" if booking["grooming_type"] == "bath" else "Nail Trim")
@@ -350,9 +352,21 @@ def _booking_label(booking: dict) -> str:
 def _appointment_time(booking: dict) -> str:
     """'2:30 PM' for a visit booked at a set time; '' for a stay or no time."""
     t = str(booking.get("time") or "").strip()
-    if not t or not (booking.get("is_meet_greet") or booking.get("service_type") in _TIMED_SERVICES):
+    if not t or not (booking.get("is_meet_greet") or booking.get("is_video_session") or booking.get("service_type") in _TIMED_SERVICES):
         return ""
     return pretty_time(t)
+
+
+def _video_session_rows(booking: dict) -> list:
+    """How a video session is joined. `video_join_url` is put on the booking
+    by whoever sends the email (it lives in Settings, not on the booking)."""
+    if not booking.get("is_video_session"):
+        return []
+    rows = [("Where", "On a video call from home. Your dog stays with you.")]
+    if booking.get("video_join_url"):
+        rows.append(("Join the call", booking["video_join_url"]))
+    rows.append(("How to join", "Open the link a few minutes early, or use the Join button in your portal. We'll let you in when we're ready."))
+    return rows
 
 
 def _date_range(start: str, end: str | None) -> str:
@@ -2523,6 +2537,7 @@ async def notify_client_booking_approved(booking: dict, client: dict, policy_lin
         rows.append(("Pickup", booking["pickup_time"]))
     if booking.get("kennel"):
         rows.append(("Kennel", booking["kennel"]))
+    rows.extend(_video_session_rows(booking))
     for line in (policy_lines or []):
         rows.append(("Policy", str(line)))
     await _dispatch(
@@ -2562,6 +2577,7 @@ async def notify_client_appointment_reminder(
     ]
     if appt_time:
         rows.append(("Time", appt_time))
+    rows.extend(_video_session_rows(booking))
     intro = (
         f"Hi {_h(first_name)} — just a reminder that <strong>{_h(booking.get('dog_name', 'your dog'))}</strong>'s "
         f"{_h(svc_label)} is coming up"

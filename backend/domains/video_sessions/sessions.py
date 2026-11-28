@@ -30,6 +30,13 @@ costs and how it was settled lives in its `video` record:
 A session is CONFIRMED when it is free or paid. Only a confirmed session
 shows the client the join link, and only a confirmed one can be marked done.
 
+A client books and pays in one go. Their booking is saved first, unpaid, so
+the time is theirs while they are on the card page (`video.hold_until`).
+The payment is a line on the Shop's one checkout
+(domains/video_sessions/shop_line.py); when it lands the session becomes
+paid. A booking never paid for stops holding its time when the hold runs
+out, and is then deleted — nothing unpaid lingers on the calendar.
+
 The service itself ("Video Help Session") is a normal Settings → Services
 row, created on first use, so its price and length are edited there. It is
 flagged `video_session_only`: the ordinary booking screens never offer it.
@@ -41,7 +48,8 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, datetime, timedelta
+import logging
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -60,9 +68,20 @@ NOT_VIDEO = {FLAG: {"$ne": True}}
 STAFF_DAY = (7 * 60, 21 * 60)  # staff may schedule any time 7 AM – 9 PM
 JOIN_EARLY_MINUTES = 30        # the client sees the link this long before the start
 JOIN_LATE_MINUTES = 60         # ...and this long after the session's end
+HOLD_MINUTES = 15              # an unpaid client booking keeps its time this long to reach the card page
+HOLD_PAST_CARD_PAGE_SECONDS = 600   # ...and, once there, this long past the card page's own expiry
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_log = logging.getLogger(__name__)
+
+# A client booking not yet paid for (staff only ever schedule free ones).
+UNPAID = {"video.paid": {"$ne": True}, "video.free": {"$ne": True}}
+
+
+def utc_in(seconds: int) -> str:
+    """An instant `seconds` from now, written the way server.now_iso() writes one."""
+    return (datetime.now(timezone.utc) + timedelta(seconds=int(seconds))).isoformat()
 
 
 def _int(value, default: int, low: int, high: int) -> int:
@@ -276,6 +295,7 @@ async def day_slots(g: dict, day: str, *, staff: bool, exclude_id: Optional[str]
     except ValueError:
         raise BookingBlocked(400, "That date isn't valid. Please pick a date from the calendar.", code="invalid_date", action="pick_date")
     day = the_date.isoformat()
+    await release_lapsed(g)
     settings = await g["get_settings"]()
     cfg, svc = config(settings), await service(g)
     minutes = minutes_of(svc)
@@ -321,6 +341,19 @@ async def _assert_free(g: dict, day: str, when: str, *, staff: bool, exclude_id:
     if not slot["available"]:
         raise BookingBlocked(409, f"{pretty_time(when)} on {pretty_date(day)} has just been taken or has passed. "
                                   "Please pick another time.", code="slot_taken", action="pick_time")
+
+
+# ───────────────────────────────────────────── holds that ran out
+
+async def release_lapsed(g: dict) -> int:
+    """Delete client bookings that were never paid for and whose hold ran
+    out. They already stopped holding their time (time_pool); this takes
+    them off the lists. A payment that somehow lands afterwards finds no
+    booking and sends its order to "needs attention" for a refund."""
+    res = await g["db"].bookings.delete_many(
+        {FLAG: True, "status": "approved", **UNPAID,
+         "video.hold_until": {"$type": "string", "$lte": datetime.now(timezone.utc).isoformat()}})
+    return int(res.deleted_count or 0)
 
 
 # ───────────────────────────────────────────── booking one
@@ -375,11 +408,54 @@ async def schedule_free(g: dict, *, client_id: str, dog_id: str, day: str, when:
                         notes: str, user: dict) -> dict:
     """Staff schedule a session at no charge (the caller has checked the
     `pricing` permission)."""
-    return await create(
+    booking = await create(
         g, client_id=client_id, dog_id=dog_id, day=day, when=when, notes=notes, staff=True,
         video={"free": True, "free_reason": str(reason or "").strip()[:300], "free_by": user.get("id"),
                "free_by_name": _who(user), "free_at": g["now_iso"](), "booked_by": "staff",
                "scheduled_by": user.get("id"), "scheduled_by_name": _who(user)})
+    await send_confirmation(g, booking)
+    return booking
+
+
+async def book_as_client(g: dict, user: dict, *, dog_id: str, day: str, when: str, notes: str = "") -> dict:
+    """A client books a session for their own dog. It is saved unpaid with a
+    short hold on its time; paying (the Shop checkout) is what confirms it.
+    When the price is $0 there is nothing to pay and it is confirmed here."""
+    client_id = user.get("client_id")
+    if user.get("role") != "client" or not client_id:
+        raise HTTPException(status_code=403, detail="Client account required")
+    settings = await g["get_settings"]()
+    cfg, svc = config(settings), await service(g)
+    if not open_to_clients(cfg, svc):
+        raise BookingBlocked(409, "Video sessions can't be booked online right now. Please message us and we'll set one up.",
+                             code="service_not_online", action="contact_us")
+    client = await g["db"].clients.find_one({"id": client_id}, {"_id": 0, "client_status": 1})
+    if (client or {}).get("client_status") == "rejected":
+        raise BookingBlocked(400, "Online booking isn't available for your account. Please contact Sit Happens if you have questions.",
+                             code="account_not_eligible", action="contact_us")
+    # One unpaid booking at a time: picking a new time lets the old one go.
+    await g["db"].bookings.delete_many({FLAG: True, "client_id": client_id, "status": "approved", **UNPAID})
+    if price_of(svc) <= 0:
+        video = {"booked_by": "client", "free": True, "free_reason": "No charge", "free_at": g["now_iso"]()}
+    else:
+        video = {"booked_by": "client", "hold_until": utc_in(HOLD_MINUTES * 60)}
+    booking = await create(g, client_id=client_id, dog_id=dog_id, day=day, when=when, notes=notes, staff=False, video=video)
+    if confirmed(booking):
+        await send_confirmation(g, booking)
+    return booking
+
+
+async def send_confirmation(g: dict, booking: dict) -> None:
+    """The booking-confirmed email, with the call link. Sent once a session
+    is confirmed (scheduled free, or paid). Never fails the booking."""
+    try:
+        client = await g["db"].clients.find_one({"id": booking.get("client_id")}, {"_id": 0})
+        if not client or not client.get("email"):
+            return
+        cfg = config(await g["get_settings"]())
+        await g["notify_client_booking_approved"]({**booking, "video_join_url": cfg["join_url"]}, client)
+    except Exception as exc:
+        _log.warning("video session confirmation email failed for %s: %s", booking.get("id"), exc)
 
 
 # ───────────────────────────────────────────── finishing one
@@ -445,6 +521,9 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
                   "video.cancelled_by_role": "client" if is_client else "staff"}})
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
+    if (booking.get("video") or {}).get("paid"):
+        from domains.video_sessions import shop_line   # late: shop_line imports this module
+        await shop_line.on_cancelled(g, booking)
     return done
 
 
@@ -454,6 +533,7 @@ async def staff_list(g: dict) -> dict:
     """Everything staff act on: every session still booked (whatever its
     date — one that was never marked done stays in front of them) and the
     last 30 days of finished or cancelled ones."""
+    await release_lapsed(g)
     today = g["business_today"]().isoformat()
     since = (g["business_today"]() - timedelta(days=30)).isoformat()
     cfg = config(await g["get_settings"]())
@@ -470,6 +550,7 @@ async def staff_list(g: dict) -> dict:
 
 async def client_list(g: dict, client_id: str) -> List[dict]:
     """A client's own sessions from today on."""
+    await release_lapsed(g)
     today = g["business_today"]().isoformat()
     cfg = config(await g["get_settings"]())
     rows = await g["db"].bookings.find(

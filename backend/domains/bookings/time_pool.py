@@ -18,6 +18,7 @@ default-length lookup (the test suite swaps `server.db` per loop).
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 TIMED = ("training", "grooming", "photography")
@@ -49,6 +50,16 @@ def meet_greet_length(booking: dict, settings: Optional[dict]) -> int:
     return int(booking.get("duration_minutes") or 0) or meet_greet_minutes(settings)
 
 
+def video_hold_lapsed(booking: dict, now_iso: Optional[str] = None) -> bool:
+    """A client's video session that was never paid for and whose hold ran
+    out. It no longer holds its time (domains/video_sessions deletes it)."""
+    v = booking.get("video") or {}
+    until = v.get("hold_until")
+    if not until or v.get("paid") or v.get("free"):
+        return False
+    return str(until) <= (now_iso or datetime.now(timezone.utc).isoformat())
+
+
 def pool_key(day: str) -> str:
     """The lease every timed booking of one day shares."""
     return f"timepool:{day}"
@@ -69,7 +80,7 @@ async def appointments(db, day: str, *, settings: Optional[dict],
     defaults: Dict[str, int] = {}
     async for b in db.bookings.find(q, {"_id": 0, "id": 1, "time": 1, "duration_minutes": 1, "service_type": 1,
                                         "service_id": 1, "dog_id": 1, "dog_name": 1, "photo_special_id": 1,
-                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "checked_out_at": 1, "group_id": 1}):
+                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "video": 1, "checked_out_at": 1, "group_id": 1}):
         if b.get("checked_out_at"):
             continue          # gone home early: the time is free again
         start = _hhmm(b.get("time"))
@@ -79,6 +90,8 @@ async def appointments(db, day: str, *, settings: Optional[dict],
             minutes = meet_greet_length(b, settings)
             b["service_id"] = None     # never a seat in someone's class
         elif b.get(VIDEO_FLAG):
+            if video_hold_lapsed(b):
+                continue      # never paid for: the time is free again
             minutes = int(b.get("duration_minutes") or 0) or VIDEO_MINUTES
             b["service_id"] = None     # one call at a time
         else:

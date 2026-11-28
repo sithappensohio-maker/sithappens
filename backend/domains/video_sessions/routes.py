@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from domains.video_sessions import sessions
+from domains.video_sessions import sessions, shop_line
 
 
 class VideoSettingsIn(BaseModel):
@@ -28,8 +28,16 @@ class VideoScheduleIn(BaseModel):
     notes: str = Field(default="", max_length=1000)
 
 
+class VideoBookIn(BaseModel):
+    dog_id: str
+    date: str
+    time: str
+    notes: str = Field(default="", max_length=1000)
+
+
 def register_video_session_routes(*, api, server_globals: dict) -> dict:
     g = server_globals
+    shop_line.configure(server_globals=g)
     get_current_user = g["get_current_user"]
     staff_only = g["require_employee_or_admin"]
     settings_admin = g["require_admin_and_permission"]("settings")
@@ -63,7 +71,22 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
     async def portal_video_sessions(user: dict = Depends(get_current_user)):
         if user.get("role") != "client" or not user.get("client_id"):
             raise HTTPException(status_code=403, detail="Client account required")
-        return {"sessions": await sessions.client_list(g, user["client_id"])}
+        rows = await sessions.client_list(g, user["client_id"])
+        for s in rows:   # one still to pay for carries the basket line that pays for it
+            if s["state"] == "awaiting_payment":
+                s["pay"] = {"kind": shop_line.KIND, "ref_id": shop_line.ref_id_for(s["id"]), "amount": s["price"]}
+        return {"sessions": rows}
+
+    @api.post("/portal/video-sessions")
+    async def portal_book_video_session(body: VideoBookIn, user: dict = Depends(get_current_user)):
+        """Book a session for the client's own dog. Unpaid until the Shop
+        checkout for the `pay` line lands; `pay` is null when nothing is owed."""
+        booking = await sessions.book_as_client(g, user, dog_id=body.dog_id, day=body.date, when=body.time, notes=body.notes)
+        cfg = sessions.config(await g["get_settings"]())
+        out = sessions.view(g, booking, join_url=cfg["join_url"], staff=False)
+        owes = out["state"] == "awaiting_payment"
+        out["pay"] = {"kind": shop_line.KIND, "ref_id": shop_line.ref_id_for(booking["id"]), "amount": out["price"]} if owes else None
+        return out
 
     # --------------------------------------------------------------- staff
 
@@ -111,7 +134,8 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
 
     return {
         "video_session_info": video_session_info, "video_session_slots": video_session_slots,
-        "portal_video_sessions": portal_video_sessions, "admin_video_sessions": admin_video_sessions,
+        "portal_video_sessions": portal_video_sessions, "portal_book_video_session": portal_book_video_session,
+        "admin_video_sessions": admin_video_sessions,
         "admin_schedule_video_session": admin_schedule_video_session,
         "admin_video_session_done": admin_video_session_done,
         "admin_video_session_settings": admin_video_session_settings,

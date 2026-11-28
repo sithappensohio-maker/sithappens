@@ -88,6 +88,7 @@ from domains.bookings import checkout_prices, credit_cover, checkout_discount, t
 from domains.school import ownership as school_ownership, curriculum_moves, structure_gate, mirror_sync as school_mirror
 from domains.school import removal as training_removal
 from domains.video_sessions import sessions as video_sessions_domain   # video calls: a booking with no dog on site
+from domains.video_sessions import shop_line as video_session_shop     # ...and its online payment, a Shop basket line
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -41457,6 +41458,9 @@ async def _validate_shop_refund_entitlements(order: dict, line_refunds: list[dic
         if kind == shop_booking_addons.KIND:  # not once the visit is checked out
             await shop_booking_addons.assert_refundable(order, line)
             continue
+        if kind == video_session_shop.KIND:  # not once the session is done
+            await video_session_shop.assert_refundable(order, line)
+            continue
         for n in range(int(line.get("quantity") or 0)):
             ref = f"{_shop_inventory_ref(order['id'], line['item_id'])}:unit:{n}"
             lot = await db.credit_lots.find_one({"fulfillment_ref": ref}, {"_id": 0})
@@ -41610,6 +41614,8 @@ async def _apply_shop_refund_fulfillment(attempt: dict) -> None:
             await gift_card_shop.revoke_line(order, line, attempt_id)
         elif kind == shop_booking_addons.KIND:
             await shop_booking_addons.revoke_line(order, line, attempt_id)
+        elif kind == video_session_shop.KIND:
+            await video_session_shop.revoke_line(order, line, attempt_id)
 
         await db.shop_orders.update_one(
             {"id": order["id"], "lines": {"$elemMatch": {"item_id": item_id, "refund_attempts_applied": {"$ne": attempt_id}}}},
@@ -45092,6 +45098,15 @@ async def _price_shop_cart(
             unit_price = priced["unit_price"]
             name = priced["name"]
             org_source = {}
+        elif cart_item.kind == video_session_shop.KIND:
+            # A Video Help Session the buyer just booked. Priced from that
+            # booking, never from the cart; never discounted or taxed.
+            if is_guest or not client_id:
+                raise HTTPException(status_code=403, detail="Please sign in to pay for a video session.")
+            priced = await video_session_shop.price_line(client_id, cart_item.ref_id, qty)
+            unit_price = priced["unit_price"]
+            name = priced["name"]
+            org_source = {}
         elif cart_item.kind == "credit_pack":
             pack = await db.credit_packs.find_one(
                 {"id": cart_item.ref_id, "available_online": True, "active": True}, {"_id": 0},
@@ -45142,6 +45157,8 @@ async def _price_shop_cart(
         }
         if cart_item.kind == shop_booking_addons.KIND:
             line["addon_plan"] = priced["plan"]   # exactly what was priced is what gets marked paid
+        if cart_item.kind == video_session_shop.KIND:
+            line["video_booking_id"] = priced["booking_id"]   # the session this payment confirms
         if cart_item.kind == "training_program":
             # Phase 5 — frozen at pricing time so _apply_shop_payment never
             # re-reads the (possibly since-edited) program doc to decide
@@ -46009,6 +46026,8 @@ async def _apply_shop_payment(attempt: dict, session_obj: Optional[dict] = None)
                     email=gift_card_services.send_card_email)
             elif line["kind"] == shop_booking_addons.KIND:
                 await shop_booking_addons.fulfill_line(order, line)
+            elif line["kind"] == video_session_shop.KIND:
+                await video_session_shop.fulfill_line(order, line)
             elif line["kind"] == "credit_pack":
                 await _fulfill_shop_credit_pack_line(order, line)
             elif line["kind"] == "training_program" and line.get("fulfillment_kind") == "online_school":
@@ -61324,7 +61343,7 @@ globals().update(register_dropoff_pay_routes(api=api, server_globals=globals()))
 from domains.bookings.undo_check_in import register_undo_check_in_routes  # noqa: E402
 globals().update(register_undo_check_in_routes(api=api, server_globals=globals()))
 # Video Help Sessions — a call with a trainer, booked like an appointment (domains/video_sessions).
-from domains.video_sessions.routes import VideoScheduleIn, VideoSettingsIn, register_video_session_routes  # noqa: E402,F401
+from domains.video_sessions.routes import VideoBookIn, VideoScheduleIn, VideoSettingsIn, register_video_session_routes  # noqa: E402,F401
 globals().update(register_video_session_routes(api=api, server_globals=globals()))
 
 app.include_router(api)
