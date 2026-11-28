@@ -188,6 +188,9 @@ def _video_line(day):
     week = run(server.weekly_summary(OWNER, ref_date=day))
     tile = next((b for b in week["by_service"] if b["name"] == "Video Sessions"), {"total": 0.0, "count": 0})
     assert week["video_sessions_total"] == tile["total"] and week["video_sessions_count"] == tile["count"]
+    # ...and that is the only line for them: the service row itself (whose bookings never
+    # carry money) must not add a second "Video Help Session · $0" tile beside it.
+    assert "Video Help Session" not in [b["name"] for b in week["by_service"]]
     return tile["total"], tile["count"], run(server.summary_range(OWNER, start_date=day, end_date=day))["video_sessions_total"]
 
 

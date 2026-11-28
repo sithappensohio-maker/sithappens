@@ -36110,8 +36110,11 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # "boarding" get merged into one bucket. Also lets us surface every
     # registered service category (e.g. Photography) even with 0 bookings
     # this week so the operator sees a complete picture.
+    # Not the Video Help Session row: a session's booking never carries money (its
+    # payment is the "Video Sessions" line below), so as a service tile it could
+    # only ever read "$0 (0)" beside the line that has the money.
     services_catalog = await db.services.find(
-        {"$or": [{"active": True}, {"active": {"$exists": False}}]},
+        {"$or": [{"active": True}, {"active": {"$exists": False}}], booking_guards.VIDEO_SESSION_ONLY: {"$ne": True}},
         {"_id": 0, "id": 1, "name": 1, "service_type": 1, "active": 1},
     ).to_list(200)
     # Group services per type so we can detect multi-service categories
