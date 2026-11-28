@@ -416,6 +416,38 @@ async def mark_done(g: dict, booking_id: str, user: dict) -> dict:
     return await get(g, booking_id)
 
 
+async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False) -> dict:
+    """Cancel a session. Every Cancel button reaches here (server
+    `cancel_booking` hands video sessions over), because the ordinary cancel
+    counts a client's notice from the day's opening time and can add a
+    cancellation charge to the tab — a session's notice is counted from the
+    call itself, and it is never charged."""
+    booking = await get(g, booking_id)
+    is_client = user.get("role") == "client"
+    if is_client and booking.get("client_id") != user.get("client_id"):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    if forfeit:
+        raise HTTPException(status_code=409, detail="A video session has no cancellation charge. Cancel it without a charge.")
+    done = {"ok": True, "forfeit": False, "cancellation_fee": 0}
+    if booking.get("status") in ("cancelled", "rejected"):
+        return done
+    if booking.get("status") != "approved":
+        raise HTTPException(status_code=409, detail="This video session is already done, so it can't be cancelled.")
+    if is_client:
+        settings = await g["get_settings"]()
+        cutoff = _int((settings.get("booking_rules") or {}).get("cancellation_cutoff_hours"), 24, 0, 24 * 60)
+        start = _start(g, booking)
+        if start and start - datetime.now(g["BUSINESS_TZ"]) < timedelta(hours=cutoff):
+            raise booking_guards.cancel_cutoff_block(cutoff, start)
+    res = await g["db"].bookings.update_one(
+        {"id": booking_id, FLAG: True, "status": "approved"},
+        {"$set": {"status": "cancelled", "cancelled_at": g["now_iso"](), "video.cancelled_by": user.get("id"),
+                  "video.cancelled_by_role": "client" if is_client else "staff"}})
+    if res.matched_count != 1:
+        raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
+    return done
+
+
 # ───────────────────────────────────────────── lists
 
 async def staff_list(g: dict) -> dict:

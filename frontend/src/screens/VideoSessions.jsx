@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { api, formatErr } from "../lib/api";
+import { useConfirm } from "../lib/useConfirm";
+import PremiumButton from "../components/premium/PremiumButton";
+import EmptyState from "../components/premium/EmptyState";
+import { accentRgb } from "../components/premium/tokens";
+import VideoScheduleModal from "../components/video/VideoScheduleModal";
+import VideoSettingsModal from "../components/video/VideoSettingsModal";
+import { STAFF_SECTIONS, formatTime12, groupSessions, settledBadge } from "../lib/videoSessions";
+
+// Tints are inline rgba from the shared accent tokens: this app's theme colors
+// are plain CSS variables, so Tailwind's "/40" opacity classes produce nothing.
+function Badge({ tone = "neutral", children, testid }) {
+  const rgb = accentRgb(tone);
+  return (
+    <span
+      data-testid={testid}
+      className="inline-flex items-center px-2 py-0.5 rounded-full text-[12px] font-bold"
+      style={{ background: `rgba(${rgb},0.14)`, border: `1px solid rgba(${rgb},0.4)`, color: `rgb(${rgb})` }}
+    >
+      {children}
+    </span>
+  );
+}
+
+/**
+ * Training → Video Sessions. Staff's whole view of video help sessions:
+ * what is booked, the button that opens the call, and how each one ended.
+ * A video session is never checked in or out — "Session done" closes it.
+ */
+export default function VideoSessions({ can = () => false }) {
+  const confirm = useConfirm();
+  const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [info, setInfo] = useState(null);
+  const [scheduling, setScheduling] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
+  const [busyId, setBusyId] = useState("");
+  const acting = useRef(false);
+
+  const load = useCallback(() => {
+    api.get("/admin/video-sessions")
+      .then((r) => { setData(r.data); setLoadError(""); })
+      .catch((e) => setLoadError(formatErr(e.response?.data?.detail) || "Couldn't load video sessions."));
+    api.get("/video-sessions/info").then((r) => setInfo(r.data)).catch(() => {});
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const act = async (session, run, done) => {
+    if (acting.current) return;
+    acting.current = true;
+    setBusyId(session.id);
+    try {
+      await run();
+      toast.success(done);
+      load();
+    } catch (e) {
+      toast.error(formatErr(e.response?.data?.detail) || "That didn't go through. Please try again.");
+      load();
+    } finally {
+      acting.current = false;
+      setBusyId("");
+    }
+  };
+
+  const markDone = async (s) => {
+    const ok = await confirm({
+      title: "Mark this session done?",
+      body: `${s.dog_name} · ${s.client_name}, ${s.date_label} at ${formatTime12(s.time)}.
+Use this once the call has happened.`,
+      confirmText: "Session done",
+      cancelText: "Not yet",
+      tone: "info",
+      icon: "fa-check",
+    });
+    if (ok) act(s, () => api.post(`/admin/video-sessions/${s.id}/done`), "Session marked done");
+  };
+
+  const cancel = async (s) => {
+    const ok = await confirm({
+      title: "Cancel this video session?",
+      body: `${s.dog_name} · ${s.client_name}, ${s.date_label} at ${formatTime12(s.time)}.
+The time opens up again. Nothing is charged.`,
+      confirmText: "Cancel session",
+      cancelText: "Keep it",
+      tone: "danger",
+    });
+    if (ok) act(s, () => api.delete(`/bookings/${s.id}`), "Video session cancelled");
+  };
+
+  const groups = groupSessions(data?.sessions);
+  const hasLink = !!data?.join_url;
+  const canSettings = can("settings");
+  const nothing = data && (data.sessions || []).length === 0;
+
+  return (
+    <div className="space-y-4" data-testid="video-sessions">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[18px] font-bold text-shText">Video sessions</h2>
+          <p className="text-[14px] text-shTextMuted">
+            A call with a client from home.{info ? ` $${Number(info.price).toFixed(2)} for ${info.duration_minutes} minutes when a client books one.` : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canSettings && (
+            <PremiumButton variant="secondary" type="button" onClick={() => setSettingUp(true)} data-testid="video-open-settings">
+              <i className="fas fa-gear" />Setup
+            </PremiumButton>
+          )}
+          <PremiumButton type="button" onClick={() => setScheduling(true)} data-testid="video-open-schedule">
+            <i className="fas fa-plus" />Schedule a session
+          </PremiumButton>
+        </div>
+      </div>
+
+      {data && !hasLink && (
+        <div className="rounded-xl p-4 text-[14px] text-shText" data-testid="video-no-link"
+             style={{ border: `1px solid rgba(${accentRgb("orange")},0.4)`, background: `rgba(${accentRgb("orange")},0.1)` }}>
+          <p className="font-bold"><i className="fas fa-link mr-2 text-shAccent" />No call link saved yet</p>
+          <p className="text-shTextMuted mt-1">
+            Clients can't book or join until you save your Google Meet or Zoom link.
+            {canSettings ? " Open Setup to add it." : " Ask the owner to add it in Setup."}
+          </p>
+        </div>
+      )}
+
+      {loadError && <p className="text-[14px] text-red-400" data-testid="video-load-error">{loadError}</p>}
+      {!data && !loadError && <p className="text-[14px] text-shTextMuted">Loading…</p>}
+
+      {nothing && (
+        <EmptyState
+          icon="fa-video"
+          accent="lime"
+          title="No video sessions yet"
+          description="Schedule one for a client, or wait for a client to book one from their portal."
+          testId="video-empty"
+        />
+      )}
+
+      {STAFF_SECTIONS.map((section) => {
+        const rows = groups[section.key];
+        if (!rows.length) return null;
+        return (
+          <section key={section.key} data-testid={`video-section-${section.key}`}>
+            <h3 className="text-[13px] font-black uppercase tracking-widest text-shTextMuted">
+              {section.title} · {rows.length}
+            </h3>
+            {section.hint && <p className="text-[13px] text-shTextMuted mt-0.5">{section.hint}</p>}
+            <div className="mt-2 space-y-2">
+              {rows.map((s) => {
+                const badge = settledBadge(s);
+                const live = s.status === "approved";
+                const canFinish = live && s.state === "confirmed" && section.key !== "upcoming";
+                const busy = busyId === s.id;
+                return (
+                  <div key={s.id} data-testid={`video-row-${s.id}`}
+                       className="rounded-xl border border-shBorder p-4" style={{ background: "var(--sh-card-base)" }}>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[16px] font-bold text-shText truncate">{s.dog_name} · {s.client_name}</p>
+                        <p className="text-[14px] text-shTextMuted">
+                          {s.date_label} at {formatTime12(s.time)} · {s.duration_minutes} min
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          {s.state === "done" && <Badge tone="lime" testid={`video-state-${s.id}`}>Done</Badge>}
+                          {s.state === "cancelled" && <Badge tone="neutral" testid={`video-state-${s.id}`}>Cancelled</Badge>}
+                          <Badge tone={badge.tone} testid={`video-settled-${s.id}`}>{badge.label}</Badge>
+                          {s.free && s.free_reason && <span className="text-[13px] text-shTextMuted">{s.free_reason}</span>}
+                        </div>
+                        {s.notes && <p className="text-[14px] text-shText mt-2 whitespace-pre-wrap">{s.notes}</p>}
+                      </div>
+                      {live && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {hasLink ? (
+                            <PremiumButton as="a" variant="cyan" href={s.join_url} target="_blank" rel="noopener noreferrer"
+                                           data-testid={`video-start-${s.id}`}>
+                              <i className="fas fa-video" />Start call
+                            </PremiumButton>
+                          ) : (
+                            <PremiumButton variant="secondary" type="button" disabled title="Save your call link in Setup first"
+                                           data-testid={`video-start-${s.id}`} className="opacity-50 cursor-not-allowed">
+                              <i className="fas fa-video" />Start call
+                            </PremiumButton>
+                          )}
+                          {canFinish && (
+                            <PremiumButton type="button" disabled={busy} onClick={() => markDone(s)} data-testid={`video-done-${s.id}`}>
+                              <i className="fas fa-check" />Session done
+                            </PremiumButton>
+                          )}
+                          <PremiumButton variant="ghost" type="button" disabled={busy} onClick={() => cancel(s)} data-testid={`video-cancel-${s.id}`}>
+                            Cancel
+                          </PremiumButton>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+
+      {scheduling && (
+        <VideoScheduleModal
+          canMakeFree={!!data?.can_make_free}
+          price={info?.price}
+          onClose={() => setScheduling(false)}
+          onCreated={() => { setScheduling(false); load(); }}
+        />
+      )}
+      {settingUp && (
+        <VideoSettingsModal
+          onClose={() => setSettingUp(false)}
+          onSaved={() => { setSettingUp(false); load(); }}
+        />
+      )}
+    </div>
+  );
+}

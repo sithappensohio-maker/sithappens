@@ -6,6 +6,7 @@ import SchoolHQ from "./SchoolHQ";
 import Homework from "./Homework";
 import Rewards from "./Rewards";
 import Trophies from "./Trophies";
+import VideoSessions from "./VideoSessions";
 
 /**
  * Phase 1 modernization: trainer operations, School administration, Practice,
@@ -26,16 +27,19 @@ export default function TrainingWorkspace({
     homework: "practice",
     rewards_center: "rewards",
     trophies: "trophies",
+    video_sessions: "video",
   }[value] || value || "today");
 
   const showSchool = can("manage_school");
   const showRewards = featureOn("rewards");
+  const showVideo = can("booking_edit");   // video help sessions are bookings (backend/domains/video_sessions)
   const availableTabs = [
     { key: "today", label: "Today", icon: "fa-dog", accent: "lime" },
     ...(showSchool ? [{ key: "school", label: "School", icon: "fa-school", accent: "cyan" }] : []),
     // Homework/Practice has historically been reachable through internal
     // training deep links even though it is not a standalone NAV_ITEMS entry.
     { key: "practice", label: "Practice", icon: "fa-book-open", accent: "purple" },
+    ...(showVideo ? [{ key: "video", label: "Video Sessions", icon: "fa-video", accent: "cyan", testid: "training-tab-video" }] : []),
     ...(showRewards ? [
       { key: "rewards", label: "Rewards", icon: "fa-gift", accent: "orange" },
       { key: "trophies", label: "Trophies", icon: "fa-trophy", accent: "orange" },
@@ -49,7 +53,7 @@ export default function TrainingWorkspace({
     const next = normalize(initialSection);
     setSection(allowedKeys.includes(next) ? next : "today");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialSection, showSchool, showRewards]);
+  }, [initialSection, showSchool, showRewards, showVideo]);
 
   return (
     <div className="space-y-4" data-testid="training-workspace">
@@ -70,6 +74,7 @@ export default function TrainingWorkspace({
         {section === "today" && <Pipeline onJumpToDog={onJumpToDog} />}
         {section === "school" && <SchoolHQ />}
         {section === "practice" && <Homework />}
+        {section === "video" && <VideoSessions can={can} />}
         {section === "rewards" && <Rewards />}
         {section === "trophies" && <Trophies />}
       </div>

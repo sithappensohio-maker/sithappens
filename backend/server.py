@@ -5774,6 +5774,8 @@ async def cancel_booking(booking_id: str, forfeit: bool = False, user: dict = De
     # Who may cancel is settled before the money lock below, so an account
     # without the right can't hold up this client's checkouts (guards.py).
     booking_guards.require_cancel_rights(user, forfeit, _perms_for)
+    if await db.bookings.find_one({"id": booking_id, **{video_sessions_domain.FLAG: True}}, {"_id": 1}):
+        return await video_sessions_domain.cancel(globals(), booking_id, user, forfeit=forfeit)   # its own notice rule, never a charge
     if user.get("role") == "client":
         # The same record the lock below would take (archived included).
         own, _coll, _archived = await _load_booking_for_financial_correction(booking_id)

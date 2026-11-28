@@ -278,6 +278,39 @@ def test_an_unpaid_or_cancelled_session_cannot_be_marked_done(family):
     assert err.value.status_code == 409 and "cancelled" in err.value.detail
 
 
+# ───────────────────────────── cancelling
+
+def test_every_cancel_button_uses_the_sessions_own_rules(family):
+    made = _schedule(family, _weekday(20), "10:00")
+    with pytest.raises(HTTPException) as err:   # never a cancellation charge
+        run(server.cancel_booking(made["id"], True, OWNER))
+    assert err.value.status_code == 409 and "no cancellation charge" in err.value.detail
+    stranger = {"id": "u-x", "role": "client", "client_id": "someone-else"}
+    with pytest.raises(HTTPException) as err:
+        run(server.cancel_booking(made["id"], False, stranger))
+    assert err.value.status_code == 403
+    assert run(server.cancel_booking(made["id"], False, family["user"])) == {"ok": True, "forfeit": False, "cancellation_fee": 0}
+    row = _row(made["id"])
+    assert row["status"] == "cancelled" and row["video"]["cancelled_by_role"] == "client"
+    assert row.get("balance_due") == 0.0 and not row.get("cancellation_charged")
+    assert run(server.cancel_booking(made["id"], False, OWNER))["ok"] is True   # again: nothing changes
+    assert run(server.db.payment_ledger.count_documents({"booking_id": made["id"]})) == 0
+
+
+def test_a_clients_notice_is_counted_from_the_call_itself(family):
+    # Tomorrow at 8 PM is more than 24 hours away only before 8 PM today, so
+    # use the day after: at least 24 hours of notice whatever the clock says.
+    soon = (server.business_today() + timedelta(days=1)).isoformat()
+    later = (server.business_today() + timedelta(days=2)).isoformat()
+    inside = _schedule(family, soon, "07:00")       # under 24 hours' notice from any time today
+    outside = _schedule(family, later, "20:00")     # over 24 hours' notice from any time today
+    with pytest.raises(HTTPException) as err:
+        run(server.cancel_booking(inside["id"], False, family["user"]))
+    assert err.value.block["code"] == "cancel_cutoff" and "7:00 AM" in err.value.detail
+    assert run(server.cancel_booking(inside["id"], False, OWNER))["ok"] is True   # staff are not held to it
+    assert run(server.cancel_booking(outside["id"], False, family["user"]))["ok"] is True
+
+
 # ───────────────────────────── lists and the call link
 
 def test_the_client_sees_the_call_link_only_around_the_session(family):

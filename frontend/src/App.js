@@ -743,7 +743,7 @@ function AdminShell() {
             onMessageOwner={(dog)=>navigateAdmin("clients", { kind: "messages", clientId: dog.owner_id, id: null })}
           />}
           {tab === "duplicate_check" && navAllowed("duplicate_check") && <DuplicateCheck />}
-          {["pipeline", "school_hq", "homework", "rewards_center", "trophies"].includes(tab) && navAllowed(tab) && (
+          {["pipeline", "school_hq", "homework", "rewards_center", "trophies", "video_sessions"].includes(tab) && navAllowed(tab) && (
             <TrainingWorkspace
               initialSection={tab}
               can={can}
@@ -896,6 +896,7 @@ export const WORKSPACE_ROOT_BY_TAB = {
   homework: "pipeline",
   rewards_center: "pipeline",
   trophies: "pipeline",
+  video_sessions: "pipeline",
 };
 
 export const workspaceRootForTab = (id) => WORKSPACE_ROOT_BY_TAB[id] || id;
@@ -923,6 +924,7 @@ export const NAV_ITEMS = [
     { id: "school_hq", label: "School HQ", icon: "fa-school", perm: "manage_school", sidebar: false },
     { id: "rewards_center", label: "Rewards", icon: "fa-gift", feature: "rewards", sidebar: false },
     { id: "trophies", label: "Trophies", icon: "fa-trophy", feature: "rewards", sidebar: false },
+    { id: "video_sessions", label: "Video Sessions", icon: "fa-video", perm: "booking_edit", sidebar: false },
     { id: "income", label: "Finance", icon: "fa-dollar-sign", perm: "finance_reports" },
     { id: "analytics", label: "Analytics", icon: "fa-chart-pie", perm: "finance_reports" },
     { id: "monthly_reports", label: "Monthly Reports", icon: "fa-file-invoice-dollar", perm: "finance_reports" },
