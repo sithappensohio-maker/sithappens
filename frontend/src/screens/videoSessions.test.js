@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import VideoSessions from "./VideoSessions";
 
 jest.mock("../lib/api", () => ({
+  API_BASE: "/api",
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
   formatErr: (e) => String(e || ""),
 }));
@@ -203,7 +204,7 @@ test("a clip the client sent can be watched, and is only fetched when opened", a
   api.get.mockImplementation((url) => {
     if (url === "/admin/video-sessions") return Promise.resolve({ data: listing });
     if (url === "/video-sessions/info") return Promise.resolve({ data: { price: 50, duration_minutes: 60 } });
-    if (url === "/video-sessions/c/clip") return Promise.resolve({ data: { id: "m", filename: "barking.mp4", data: "data:video/mp4;base64,AAAA" } });
+    if (url === "/video-sessions/c/clip") return Promise.resolve({ data: { id: "m", filename: "barking.mp4", size_bytes: 314572800, stream_path: "/video-sessions/clip-stream/tok.en" } });
     return Promise.resolve({ data: [] });
   });
   await mount();
@@ -212,7 +213,9 @@ test("a clip the client sent can be watched, and is only fetched when opened", a
   await act(async () => { q("video-clip-c").click(); });
   await flush();
   const player = document.body.querySelector('[data-testid="video-clip-player"]');
-  expect(player.getAttribute("src")).toBe("data:video/mp4;base64,AAAA");
+  // Streamed from the signed link, not downloaded into the page first.
+  expect(player.getAttribute("src")).toBe("/api/video-sessions/clip-stream/tok.en");
+  expect(document.body.querySelector('[data-testid="video-clip-modal"]').textContent).toMatch(/300 MB/);
 });
 
 test("the write-up has a part for the client and a part for staff, and says when it will be sent", async () => {
