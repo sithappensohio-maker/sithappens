@@ -87,6 +87,7 @@ from domains.bookings import friends_family
 from domains.bookings import checkout_prices, credit_cover, checkout_discount, tips as checkout_tips, waitlist_spots, time_pool, renewal_misses, prepaid_sessions, prepaid_close
 from domains.school import ownership as school_ownership, curriculum_moves, structure_gate, mirror_sync as school_mirror
 from domains.school import removal as training_removal
+from domains.video_sessions import sessions as video_sessions_domain   # video calls: a booking with no dog on site
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -4174,6 +4175,8 @@ async def _update_booking_with_capacity(booking: dict, update: Dict[str, Any]) -
         selected = await db.services.find_one({"id": body.service_id}, {"_id": 0})
     settings = await get_settings()
     mg = time_pool.meet_greet_length(merged, settings) if booking.get("is_meet_greet") else 0   # moving one is checked too (audit #34)
+    if video_sessions_domain.is_video(booking):   # a video session holds its time the same way
+        mg = int(merged.get("duration_minutes") or 0) or time_pool.VIDEO_MINUTES
     moved = any(merged.get(k) != booking.get(k) for k in ("date", "end_date", "time", "service_type", "service_id", "kennel"))
     keys = [time_pool.pool_key(body.date)] if mg else _capacity_resource_keys(body)
     owner = await _acquire_capacity_locks(keys) if keys else None
@@ -6949,6 +6952,8 @@ async def check_in(
     # is enforced atomically below regardless of this early return).
     if booking.get("checked_in_at") and not booking.get("checked_out_at") and booking.get("status") == "approved":
         return booking
+    if video_sessions_domain.is_video(booking):
+        raise HTTPException(status_code=409, detail="A video session has no check-in: no dog comes in. Open Video Sessions to start the call or mark it done.")
     if booking.get("status") != "approved":
         raise HTTPException(status_code=409, detail="Only an approved booking can be checked in.")
     await booking_guards.refuse_archived_dog(db, dog_id=booking.get("dog_id"), client_id=booking.get("client_id"))   # audit #36
@@ -10499,6 +10504,7 @@ def _default_settings() -> dict:
             "max_advance_days": 30,
             "hours": _default_hours_grid("10:00", "16:00"),
         },
+        "video_sessions": video_sessions_domain.default_settings(),   # hours + call link (domains/video_sessions)
         # Sprint 110dm — Day-to-day operator controls. All defaults preserve
         # current behavior (no behavior change until admin flips a toggle in
         # Settings). Wired into checkout, booking creation, email automation,
@@ -29481,6 +29487,7 @@ async def dashboard_stats(_: dict = Depends(require_admin)):
         {
             "status": {"$in": ["approved", "pending", "completed"]},
             "date": {"$gte": win_start, "$lte": win_end},
+            **video_sessions_domain.NOT_VIDEO,   # a video call puts no dog in the building
         },
         {"_id": 0},
     )]
@@ -29786,7 +29793,7 @@ async def admin_today_brain(_: dict = Depends(require_admin)):
             now_hhmm = local_now.strftime("%H:%M")
             no_in = []
             async for b in db.bookings.find(
-                {"date": today_iso, "status": "approved", "checked_in_at": {"$in": [None, ""]}},
+                {"date": today_iso, "status": "approved", "checked_in_at": {"$in": [None, ""]}, **video_sessions_domain.NOT_VIDEO},
                 {"_id": 0, "id": 1, "dog_name": 1, "client_name": 1, "service_type": 1, "dropoff_time": 1, "time": 1, "is_meet_greet": 1},
             ):
                 # A timed appointment (grooming, photos, a Meet & Greet) is due at its own time; a day
@@ -30464,6 +30471,9 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
         color = _svc_colors.get(b["service_type"], "#64748b")
         if b.get("is_meet_greet"):
             color = "#14b8a6"  # teal — distinct from every regular service color
+        is_video = video_sessions_domain.is_video(b)
+        if is_video:
+            color = "#6366f1"  # indigo — a call, not a visit
         if b["status"] == "pending":
             color = "#f26522"
         elif b["status"] == "completed":
@@ -30474,6 +30484,8 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
         svc_label = b["service_type"]
         if b.get("is_meet_greet"):
             svc_label = "meet & greet"
+        elif is_video:
+            svc_label = "video session"
         elif b["service_type"] == "grooming" and b.get("grooming_type"):
             gt = "bath" if b["grooming_type"] == "bath" else "nail trim"
             svc_label = f"grooming · {gt}"
@@ -30482,7 +30494,7 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
         # automatically (e.g. "2:16pm Buddy (training)"). Meet & Greets are
         # timed too, even though they're stored as service_type="other".
         appt_time = (b.get("time") or "").strip()
-        is_timed = bool(appt_time) and (b["service_type"] in TIME_SLOTTED_SERVICES or b.get("is_meet_greet"))
+        is_timed = bool(appt_time) and (b["service_type"] in TIME_SLOTTED_SERVICES or b.get("is_meet_greet") or is_video)
         title = f"{b['dog_name']} ({svc_label})"
         event = {
             "id": b["id"],
@@ -35193,8 +35205,10 @@ async def list_services(
     for it in items:
         if booking_guards.photo_special_only(it):
             it["photo_special_only"] = True
+        if booking_guards.video_session_only(it):   # booked from Video Sessions, never from a service picker
+            it[booking_guards.VIDEO_SESSION_ONLY] = True
     if user.get("role") == "client":
-        items = [it for it in items if not it.get("photo_special_only")]
+        items = [it for it in items if not it.get("photo_special_only") and not it.get(booking_guards.VIDEO_SESSION_ONLY)]
     # Sprint 110bv — when a client browses, rewrite catalog prices to their
     # locked-in legacy rates so the portal never shows the wrong price.
     if user.get("role") == "client" and user.get("client_id"):
@@ -52061,6 +52075,7 @@ async def employee_roster_today(user: dict = Depends(require_employee_or_admin))
     bookings = await db.bookings.find(
         {
             "status": {"$in": ["approved", "completed"]},
+            **video_sessions_domain.NOT_VIDEO,   # a video call is not a visit to the building
             "$or": [
                 {"date": today},
                 {"date": {"$lte": today}, "end_date": {"$gte": today}},
@@ -61306,6 +61321,9 @@ globals().update(register_dropoff_pay_routes(api=api, server_globals=globals()))
 # Undo a check-in made by mistake and keep the booking (domains/bookings/undo_check_in.py).
 from domains.bookings.undo_check_in import register_undo_check_in_routes  # noqa: E402
 globals().update(register_undo_check_in_routes(api=api, server_globals=globals()))
+# Video Help Sessions — a call with a trainer, booked like an appointment (domains/video_sessions).
+from domains.video_sessions.routes import VideoScheduleIn, VideoSettingsIn, register_video_session_routes  # noqa: E402,F401
+globals().update(register_video_session_routes(api=api, server_globals=globals()))
 
 app.include_router(api)
 _cors = _cors_origins()

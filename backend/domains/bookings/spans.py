@@ -110,19 +110,24 @@ async def dates_update(db, booking: Dict[str, Any], update: Dict[str, Any], *, t
     return out
 
 
+# A Video Help Session (domains/video_sessions) is a call: no dog comes in, so
+# it is on no board that lists the dogs in the building.
+NOT_VIDEO = {"is_video_session": {"$ne": True}}
+
+
 def on_day_query(day: str) -> Dict[str, Any]:
     """Visits whose span covers `day` (date <= day <= end_date, or a one-day
     visit on it) — what a day's board asks the database for, so no amount of
     history can push today's dogs past a cap (audit #43). Callers keep their
     own exact on-site test on the rows."""
-    return {"date": {"$lte": day}, "$or": [{"end_date": {"$gte": day}}, {"date": day}]}
+    return {"date": {"$lte": day}, "$or": [{"end_date": {"$gte": day}}, {"date": day}], **NOT_VIDEO}
 
 
 def on_site_query(day: str) -> Dict[str, Any]:
     """Visits that may be on site `day`: not checked out, and covering the day
     or still checked in after their stay ended. The Care Board and the Kennel
     Board read this one rule (audit #46); `on_site` decides each row."""
-    return {"date": {"$lte": day}, "checked_out_at": {"$in": [None, ""]},
+    return {"date": {"$lte": day}, "checked_out_at": {"$in": [None, ""]}, **NOT_VIDEO,
             "$or": [*on_day_query(day)["$or"], {"checked_in_at": {"$nin": [None, ""]}}]}
 
 
@@ -130,7 +135,7 @@ def on_site(b: Dict[str, Any], day: str) -> Optional[str]:
     """"here" (booked for the day, not gone home), "missed_checkout" (still
     checked in after the stay ended) or None. Checked out = gone, whatever
     the day or hour it happened."""
-    if b.get("checked_out_at"):
+    if b.get("checked_out_at") or b.get("is_video_session"):
         return None
     d = b.get("date") or ""
     e = b.get("end_date") or d

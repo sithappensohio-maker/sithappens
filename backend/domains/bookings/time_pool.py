@@ -23,6 +23,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 TIMED = ("training", "grooming", "photography")
 LIVE = ("pending", "approved", "completed")
 MEET_GREET_MINUTES = 30
+VIDEO_FLAG = "is_video_session"   # a Video Help Session (domains/video_sessions): stored as "other", like a Meet & Greet
+VIDEO_MINUTES = 60
 
 
 def _hhmm(value) -> Optional[int]:
@@ -55,19 +57,19 @@ def pool_key(day: str) -> str:
 async def appointments(db, day: str, *, settings: Optional[dict],
                        default_minutes: Callable[[str], Awaitable[int]],
                        exclude_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """The day's live timed appointments — lessons, grooming, portraits and
-    Meet & Greets, pending or booked, not yet checked out — each with
+    """The day's live timed appointments — lessons, grooming, portraits,
+    Meet & Greets and video sessions, pending or booked, not yet checked out — each with
     `start` (minutes after midnight) and `minutes` (how long it holds the
     time). Read in full: never a capped list."""
     q: Dict[str, Any] = {"date": day, "status": {"$in": list(LIVE)}, "time": {"$nin": ["", None]},
-                         "$or": [{"service_type": {"$in": list(TIMED)}}, {"is_meet_greet": True}]}
+                         "$or": [{"service_type": {"$in": list(TIMED)}}, {"is_meet_greet": True}, {VIDEO_FLAG: True}]}
     if exclude_id:
         q["id"] = {"$ne": exclude_id}
     out: List[Dict[str, Any]] = []
     defaults: Dict[str, int] = {}
     async for b in db.bookings.find(q, {"_id": 0, "id": 1, "time": 1, "duration_minutes": 1, "service_type": 1,
                                         "service_id": 1, "dog_id": 1, "dog_name": 1, "photo_special_id": 1,
-                                        "is_meet_greet": 1, "checked_out_at": 1, "group_id": 1}):
+                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "checked_out_at": 1, "group_id": 1}):
         if b.get("checked_out_at"):
             continue          # gone home early: the time is free again
         start = _hhmm(b.get("time"))
@@ -76,6 +78,9 @@ async def appointments(db, day: str, *, settings: Optional[dict],
         if b.get("is_meet_greet"):
             minutes = meet_greet_length(b, settings)
             b["service_id"] = None     # never a seat in someone's class
+        elif b.get(VIDEO_FLAG):
+            minutes = int(b.get("duration_minutes") or 0) or VIDEO_MINUTES
+            b["service_id"] = None     # one call at a time
         else:
             minutes = int(b.get("duration_minutes") or 0)
             if minutes <= 0:

@@ -1,0 +1,119 @@
+"""Video Help Session routes — see domains/video_sessions/sessions.py for the rules."""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from domains.video_sessions import sessions
+
+
+class VideoSettingsIn(BaseModel):
+    enabled: bool = True
+    join_url: str = Field(default="", max_length=600)
+    min_lead_hours: int = Field(default=12, ge=0, le=720)
+    max_advance_days: int = Field(default=60, ge=1, le=365)
+    hours: dict = Field(default_factory=dict)
+
+
+class VideoScheduleIn(BaseModel):
+    client_id: str
+    dog_id: str
+    date: str
+    time: str
+    # Staff schedule free sessions; a paid one is booked and paid by the client.
+    free: bool = False
+    free_reason: str = Field(default="", max_length=300)
+    notes: str = Field(default="", max_length=1000)
+
+
+def register_video_session_routes(*, api, server_globals: dict) -> dict:
+    g = server_globals
+    get_current_user = g["get_current_user"]
+    staff_only = g["require_employee_or_admin"]
+    settings_admin = g["require_admin_and_permission"]("settings")
+
+    def _need(user: dict, key: str) -> None:
+        if not g["_perms_for"](user).get(key):
+            raise HTTPException(status_code=403, detail=f"Missing permission: {key}")
+
+    # ------------------------------------------------------------ everyone
+
+    @api.get("/video-sessions/info")
+    async def video_session_info(user: dict = Depends(get_current_user)):
+        """What a video session is and whether clients can book one now."""
+        cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+        return {
+            "available": sessions.open_to_clients(cfg, svc),
+            "name": svc.get("name") or sessions.NAME, "description": svc.get("description") or "",
+            "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
+            "min_lead_hours": cfg["min_lead_hours"], "max_advance_days": cfg["max_advance_days"],
+        }
+
+    @api.get("/video-sessions/slots")
+    async def video_session_slots(date_str: str = Query(...), user: dict = Depends(get_current_user)):
+        """The start times on one day. Staff see every half hour; a client
+        sees the hours saved in Settings."""
+        return await sessions.day_slots(g, date_str, staff=user.get("role") in ("admin", "employee"))
+
+    # ------------------------------------------------------------- clients
+
+    @api.get("/portal/video-sessions")
+    async def portal_video_sessions(user: dict = Depends(get_current_user)):
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        return {"sessions": await sessions.client_list(g, user["client_id"])}
+
+    # --------------------------------------------------------------- staff
+
+    @api.get("/admin/video-sessions")
+    async def admin_video_sessions(user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        out = await sessions.staff_list(g)
+        out["can_make_free"] = bool(g["_perms_for"](user).get("pricing"))
+        return out
+
+    @api.post("/admin/video-sessions")
+    async def admin_schedule_video_session(body: VideoScheduleIn, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        if not body.free:
+            raise HTTPException(status_code=400, detail="A paid video session is booked and paid for by the client online. "
+                                                        "Tick Free to schedule one at no charge.")
+        _need(user, "pricing")   # giving a session away is a price decision
+        booking = await sessions.schedule_free(
+            g, client_id=body.client_id, dog_id=body.dog_id, day=body.date, when=body.time,
+            reason=body.free_reason, notes=body.notes, user=user)
+        cfg = sessions.config(await g["get_settings"]())
+        return sessions.view(g, booking, join_url=cfg["join_url"], staff=True)
+
+    @api.post("/admin/video-sessions/{booking_id}/done")
+    async def admin_video_session_done(booking_id: str, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        booking = await sessions.mark_done(g, booking_id, user)
+        cfg = sessions.config(await g["get_settings"]())
+        return sessions.view(g, booking, join_url=cfg["join_url"], staff=True)
+
+    @api.get("/admin/video-sessions/settings")
+    async def admin_video_session_settings(user: dict = Depends(settings_admin)):
+        cfg, svc = sessions.config(await g["get_settings"]()), await sessions.service(g)
+        return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
+                "service_active": svc.get("active") is not False,
+                "open_to_clients": sessions.open_to_clients(cfg, svc)}
+
+    @api.put("/admin/video-sessions/settings")
+    async def admin_save_video_session_settings(body: VideoSettingsIn, user: dict = Depends(settings_admin)):
+        cfg = await sessions.save_settings(g, body.model_dump())
+        svc = await sessions.service(g)
+        return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
+                "service_active": svc.get("active") is not False,
+                "open_to_clients": sessions.open_to_clients(cfg, svc)}
+
+    return {
+        "video_session_info": video_session_info, "video_session_slots": video_session_slots,
+        "portal_video_sessions": portal_video_sessions, "admin_video_sessions": admin_video_sessions,
+        "admin_schedule_video_session": admin_schedule_video_session,
+        "admin_video_session_done": admin_video_session_done,
+        "admin_video_session_settings": admin_video_session_settings,
+        "admin_save_video_session_settings": admin_save_video_session_settings,
+    }

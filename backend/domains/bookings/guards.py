@@ -425,7 +425,13 @@ def cancel_cutoff_block(cutoff_hours: int, start: datetime) -> BookingBlocked:
 # booked on its own; Photo Specials insert their reservations directly.
 
 PHOTO_SPECIAL_ONLY_SLUG = "portrait-session"
-NOT_PHOTO_SPECIAL_ONLY = {"photo_special_only": {"$ne": True}, "slug": {"$ne": PHOTO_SPECIAL_ONLY_SLUG}}
+# The Video Help Session service (domains.video_sessions) is the same kind of
+# row: booked only through its own screens, which take payment and need no
+# dog on site. Every "services someone can pick" query leaves both out.
+VIDEO_SESSION_ONLY = "video_session_only"
+VIDEO_SESSION_ONLY_SLUG = "video-help-session"
+NOT_PHOTO_SPECIAL_ONLY = {"photo_special_only": {"$ne": True}, VIDEO_SESSION_ONLY: {"$ne": True},
+                          "slug": {"$nin": [PHOTO_SPECIAL_ONLY_SLUG, VIDEO_SESSION_ONLY_SLUG]}}
 
 
 def photo_special_only(service: Optional[dict]) -> bool:
@@ -438,4 +444,17 @@ def refuse_photo_special_only(service: Optional[dict]) -> None:
             400, f"{service.get('name') or 'Portrait Session'} is only booked through a Photo Special. "
                  "Please pick another service.",
             code="photo_special_only", action="pick_service",
+        )
+
+
+def video_session_only(service: Optional[dict]) -> bool:
+    return bool(service) and (bool(service.get(VIDEO_SESSION_ONLY)) or service.get("slug") == VIDEO_SESSION_ONLY_SLUG)
+
+
+def refuse_video_session_only(service: Optional[dict]) -> None:
+    if video_session_only(service):
+        raise BookingBlocked(
+            400, f"{service.get('name') or 'Video Help Session'} is booked from the Video Sessions screen. "
+                 "Please pick another service here.",
+            code="video_session_only", action="pick_service",
         )

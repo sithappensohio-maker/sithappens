@@ -58,6 +58,7 @@ async def resolve_base_service_for_booking(body: BookingIn, user: dict) -> Optio
                 code="addon_as_service", action="pick_service",
             )
         booking_guards.refuse_photo_special_only(selected)
+        booking_guards.refuse_video_session_only(selected)
         if selected.get("service_type") != body.service_type:
             raise BookingBlocked(
                 400, "That service doesn't match the type of booking you picked. Please go back and choose the service again.",

@@ -1,0 +1,447 @@
+"""Video Help Sessions — a trainer and a client on a video call.
+
+Owner request (2026-11-28): help a client over video, mostly for people who
+are stuck with something at home. The call itself happens outside the app
+(Google Meet, Zoom); the app books the time, shows the join link and keeps
+the record.
+
+A session is an ordinary row in `bookings`, so it is on the calendar, in the
+client's history and in every backup. It is stored the way a Meet & Greet is
+— `service_type: "other"` plus a flag, here `is_video_session` — so none of
+the lesson, daycare or boarding code sees it as theirs:
+
+  * it holds the operator's time (domains/bookings/time_pool.py), so a
+    lesson, a grooming or a Meet & Greet can't be booked on top of it;
+  * NO dog comes in. It is never checked in or checked out, and it is kept
+    off the Care Board, the Kennel Board, the run sheet, Front Desk and End
+    of Day. No vaccines, waiver or evaluation are asked for;
+  * it is finished with "Session done", not a checkout.
+
+Money never sits on the booking. `estimated_price`, `actual_price` and
+`balance_due` stay 0, so the checkout, bill, tab, drawer and income code
+(which all read those) have nothing to count, owe or refund. What a session
+costs and how it was settled lives in its `video` record:
+
+    video.price   the list price when it was booked
+    video.free    staff made it free (needs the `pricing` permission)
+    video.paid    the client paid for it online (the Shop order holds the
+                  money and its income row — counted once, there)
+
+A session is CONFIRMED when it is free or paid. Only a confirmed session
+shows the client the join link, and only a confirmed one can be marked done.
+
+The service itself ("Video Help Session") is a normal Settings → Services
+row, created on first use, so its price and length are edited there. It is
+flagged `video_session_only`: the ordinary booking screens never offer it.
+
+Reads server helpers at call time through `g` (the test suite swaps
+`server.db` per loop), the same way domains/bookings/pay_now.py does.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from domains.bookings import guards as booking_guards
+from domains.bookings import time_pool
+from domains.bookings.blocks import BookingBlocked, pretty_date, pretty_time
+
+SLUG = booking_guards.VIDEO_SESSION_ONLY_SLUG
+NAME = "Video Help Session"
+PRICE = 50.0
+MINUTES = 60
+STEP = 30                      # a start time every half hour
+FLAG = time_pool.VIDEO_FLAG    # "is_video_session"
+NOT_VIDEO = {FLAG: {"$ne": True}}
+STAFF_DAY = (7 * 60, 21 * 60)  # staff may schedule any time 7 AM – 9 PM
+JOIN_EARLY_MINUTES = 30        # the client sees the link this long before the start
+JOIN_LATE_MINUTES = 60         # ...and this long after the session's end
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _int(value, default: int, low: int, high: int) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, n))
+
+
+def _label(total: int) -> str:
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _who(user: Optional[dict]) -> str:
+    u = user or {}
+    return u.get("display_name") or u.get("name") or u.get("email") or ""
+
+
+# ───────────────────────────────────────────── settings
+
+def default_hours() -> dict:
+    return {d: {"open": "10:00", "close": "16:00", "closed": d == "sunday"} for d in DAYS}
+
+
+def default_settings() -> dict:
+    """Settings → video_sessions. No join link yet, so nothing is offered to
+    clients until the owner saves one."""
+    return {"enabled": True, "join_url": "", "min_lead_hours": 12, "max_advance_days": 60, "hours": default_hours()}
+
+
+def config(settings: Optional[dict]) -> dict:
+    saved = (settings or {}).get("video_sessions")
+    saved = saved if isinstance(saved, dict) else {}
+    hours = saved.get("hours") if isinstance(saved.get("hours"), dict) else default_hours()
+    return {
+        "enabled": saved.get("enabled", True) is not False,
+        "join_url": str(saved.get("join_url") or "").strip(),
+        "min_lead_hours": _int(saved.get("min_lead_hours"), 12, 0, 24 * 30),
+        "max_advance_days": _int(saved.get("max_advance_days"), 60, 1, 365),
+        "hours": hours,
+    }
+
+
+def clean_join_url(raw: Optional[str]) -> str:
+    """The saved call link: empty, or one https address with no spaces."""
+    url = str(raw or "").strip()
+    if not url:
+        return ""
+    if len(url) > 500 or re.search(r"\s", url) or not url.lower().startswith("https://") or len(url) < 12:
+        raise HTTPException(status_code=400, detail="The call link must be a web address that starts with https:// "
+                                                    "(for example a Google Meet or Zoom link).")
+    return url
+
+
+def clean_hours(raw: Any) -> dict:
+    """One row per weekday, each a real open/close time or closed."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for day in DAYS:
+        row = raw.get(day) if isinstance(raw.get(day), dict) else {}
+        closed = bool(row.get("closed"))
+        open_t, close_t = str(row.get("open") or "").strip(), str(row.get("close") or "").strip()
+        if not closed:
+            if not _HHMM.match(open_t) or not _HHMM.match(close_t):
+                raise HTTPException(status_code=400, detail=f"Please set an opening and closing time for {day.title()}, or mark it closed.")
+            if close_t <= open_t:
+                raise HTTPException(status_code=400, detail=f"{day.title()}'s closing time must be after its opening time.")
+        out[day] = {"open": open_t if _HHMM.match(open_t) else "10:00",
+                    "close": close_t if _HHMM.match(close_t) else "16:00", "closed": closed}
+    return out
+
+
+async def save_settings(g: dict, body: dict) -> dict:
+    """Validate and store Settings → video_sessions. Returns the saved config."""
+    await g["get_settings"]()   # makes sure the settings row exists
+    cfg = {
+        "enabled": bool(body.get("enabled", True)),
+        "join_url": clean_join_url(body.get("join_url")),
+        "min_lead_hours": _int(body.get("min_lead_hours"), 12, 0, 24 * 30),
+        "max_advance_days": _int(body.get("max_advance_days"), 60, 1, 365),
+        "hours": clean_hours(body.get("hours")),
+    }
+    await g["db"].settings.update_one({"id": "global"}, {"$set": {"video_sessions": cfg}})
+    return cfg
+
+
+# ───────────────────────────────────────────── the service row
+
+async def service(g: dict) -> dict:
+    """The one catalog service every video session points at, created on
+    first use (a fresh database and every test database has it without a
+    setup step). An ordinary services row: its price and length are edited
+    in Settings → Services."""
+    db = g["db"]
+    svc = await db.services.find_one({"slug": SLUG}, {"_id": 0})
+    if not svc:
+        doc = {
+            "id": str(uuid.uuid4()), "slug": SLUG, "name": NAME,
+            "description": "A one-hour video call with your trainer, from home.",
+            "service_type": "other", "base_price": PRICE, "duration_minutes": MINUTES, "capacity_per_slot": 1,
+            "color": "#a855f7", "icon": "fa-video", "active": True, "is_default": False, "is_addon": False,
+            booking_guards.VIDEO_SESSION_ONLY: True, "created_at": g["now_iso"](),
+        }
+        # One atomic upsert: two first uses at once still make one row.
+        await db.services.update_one({"slug": SLUG}, {"$setOnInsert": doc}, upsert=True)
+        svc = await db.services.find_one({"slug": SLUG}, {"_id": 0})
+    elif not svc.get(booking_guards.VIDEO_SESSION_ONLY):
+        await db.services.update_one({"id": svc["id"]}, {"$set": {booking_guards.VIDEO_SESSION_ONLY: True}})
+        svc[booking_guards.VIDEO_SESSION_ONLY] = True
+    return svc
+
+
+def price_of(svc: dict) -> float:
+    try:
+        return round(max(0.0, float(svc.get("base_price") or 0)), 2)
+    except (TypeError, ValueError):
+        return PRICE
+
+
+def minutes_of(svc: dict) -> int:
+    return _int(svc.get("duration_minutes"), MINUTES, 15, 240)
+
+
+def open_to_clients(cfg: dict, svc: dict) -> bool:
+    """Clients can book only once there is a call link to send them."""
+    return bool(cfg["enabled"] and cfg["join_url"] and svc.get("active") is not False)
+
+
+# ───────────────────────────────────────────── a session's state
+
+def is_video(booking: Optional[dict]) -> bool:
+    return bool((booking or {}).get(FLAG))
+
+
+def confirmed(booking: dict) -> bool:
+    v = booking.get("video") or {}
+    return bool(v.get("free") or v.get("paid"))
+
+
+def state_of(booking: dict) -> str:
+    """done · cancelled · confirmed · awaiting_payment"""
+    status = booking.get("status")
+    if status == "completed":
+        return "done"
+    if status in ("cancelled", "rejected"):
+        return "cancelled"
+    return "confirmed" if confirmed(booking) else "awaiting_payment"
+
+
+def _start(g: dict, booking: dict) -> Optional[datetime]:
+    start = time_pool._hhmm(booking.get("time"))
+    try:
+        day = date.fromisoformat(str(booking.get("date") or "")[:10])
+    except ValueError:
+        return None
+    if start is None:
+        return None
+    return datetime(day.year, day.month, day.day, start // 60, start % 60, tzinfo=g["BUSINESS_TZ"])
+
+
+def join_open(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
+    """Whether the client is shown the call link right now: a confirmed,
+    still-booked session, from half an hour before it until an hour after."""
+    if booking.get("status") != "approved" or not confirmed(booking):
+        return False
+    start = _start(g, booking)
+    if start is None:
+        return False
+    now = now or datetime.now(g["BUSINESS_TZ"])
+    end = start + timedelta(minutes=int(booking.get("duration_minutes") or MINUTES))
+    return start - timedelta(minutes=JOIN_EARLY_MINUTES) <= now <= end + timedelta(minutes=JOIN_LATE_MINUTES)
+
+
+def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[datetime] = None) -> dict:
+    """One session as a screen shows it. Staff always get the call link; the
+    client gets it only while `join_open`."""
+    v = booking.get("video") or {}
+    can_join = join_open(g, booking, now)
+    out = {
+        "id": booking.get("id"), "date": booking.get("date"), "time": booking.get("time"),
+        "date_label": pretty_date(booking.get("date")), "time_label": pretty_time(booking.get("time") or ""),
+        "duration_minutes": int(booking.get("duration_minutes") or MINUTES),
+        "dog_id": booking.get("dog_id"), "dog_name": booking.get("dog_name") or "",
+        "status": booking.get("status"), "state": state_of(booking),
+        "free": bool(v.get("free")), "paid": bool(v.get("paid")), "price": round(float(v.get("price") or 0), 2),
+        "notes": booking.get("notes") or "",
+        "can_join": can_join,
+        "join_url": join_url if (join_url and (staff or can_join)) else "",
+    }
+    if staff:
+        out.update({
+            "client_id": booking.get("client_id"), "client_name": booking.get("client_name") or "",
+            "free_reason": v.get("free_reason") or "", "booked_by": v.get("booked_by") or "",
+            "done_at": v.get("done_at") or "", "done_by_name": v.get("done_by_name") or "",
+        })
+    return out
+
+
+# ───────────────────────────────────────────── open times
+
+async def day_slots(g: dict, day: str, *, staff: bool, exclude_id: Optional[str] = None) -> dict:
+    """The start times on `day` and whether each is free.
+
+    Clients get the hours saved in Settings → video_sessions, minus closed
+    dates, the notice rule and the how-far-ahead rule. Staff get every half
+    hour from 7 AM to 9 PM with only the two hard rules: not in the past,
+    and not on top of another appointment."""
+    try:
+        the_date = date.fromisoformat(str(day or "")[:10])
+    except ValueError:
+        raise BookingBlocked(400, "That date isn't valid. Please pick a date from the calendar.", code="invalid_date", action="pick_date")
+    day = the_date.isoformat()
+    settings = await g["get_settings"]()
+    cfg, svc = config(settings), await service(g)
+    minutes = minutes_of(svc)
+    out = {"date": day, "duration_minutes": minutes, "closed": True, "slots": []}
+    now = datetime.now(g["BUSINESS_TZ"])
+    if the_date < now.date():
+        return out
+    if staff:
+        window, earliest = STAFF_DAY, now
+    else:
+        if not open_to_clients(cfg, svc):
+            return {**out, "unavailable": True}
+        if day in set(settings.get("closed_dates") or []) or (the_date - now.date()).days > cfg["max_advance_days"]:
+            return out
+        row = cfg["hours"].get(DAYS[the_date.weekday()]) or {}
+        open_min, close_min = time_pool._hhmm(row.get("open")), time_pool._hhmm(row.get("close"))
+        if row.get("closed", True) or open_min is None or close_min is None or close_min <= open_min:
+            return out
+        window, earliest = (open_min, close_min), now + timedelta(hours=cfg["min_lead_hours"])
+    taken = await time_pool.appointments(g["db"], day, settings=settings, default_minutes=g["_get_default_duration"],
+                                         exclude_id=exclude_id)
+    overlaps = g["_slot_overlaps"]
+    slots: List[Dict[str, Any]] = []
+    for start in range(window[0], window[1], STEP):
+        if start + minutes > window[1]:
+            continue
+        at = datetime(the_date.year, the_date.month, the_date.day, start // 60, start % 60, tzinfo=g["BUSINESS_TZ"])
+        free = at > earliest and not any(overlaps(start, minutes, b["start"], b["minutes"]) for b in taken)
+        slots.append({"time": _label(start), "available": bool(free)})
+    return {**out, "closed": False, "slots": slots}
+
+
+async def _assert_free(g: dict, day: str, when: str, *, staff: bool, exclude_id: Optional[str] = None) -> None:
+    """Refuse a time the grid would not offer. Run while the day's lease is held."""
+    grid = await day_slots(g, day, staff=staff, exclude_id=exclude_id)
+    if grid.get("unavailable"):
+        raise BookingBlocked(409, "Video sessions can't be booked online right now. Please message us and we'll set one up.",
+                             code="service_not_online", action="contact_us")
+    slot = next((s for s in grid["slots"] if s["time"] == when), None)
+    if slot is None:
+        raise BookingBlocked(409, f"{pretty_time(when) or 'That time'} isn't open for a video session on {pretty_date(day)}. "
+                                  "Please pick another time.", code="outside_hours", action="pick_time")
+    if not slot["available"]:
+        raise BookingBlocked(409, f"{pretty_time(when)} on {pretty_date(day)} has just been taken or has passed. "
+                                  "Please pick another time.", code="slot_taken", action="pick_time")
+
+
+# ───────────────────────────────────────────── booking one
+
+async def _client_and_dog(g: dict, client_id: str, dog_id: str) -> tuple:
+    db = g["db"]
+    client = await db.clients.find_one({"id": client_id}, {"_id": 0}) if client_id else None
+    if not client:
+        raise HTTPException(status_code=404, detail="That client wasn't found.")
+    dog = await db.dogs.find_one({"id": dog_id}, {"_id": 0}) if dog_id else None
+    if not dog or dog.get("owner_id") != client["id"]:
+        raise HTTPException(status_code=404, detail="That dog wasn't found on this client's account.")
+    await booking_guards.refuse_archived_dog(db, dog_id=dog["id"], client_id=client["id"])
+    return client, dog
+
+
+async def create(g: dict, *, client_id: str, dog_id: str, day: str, when: str, video: dict,
+                 notes: str = "", staff: bool) -> dict:
+    """Book one session: the time is checked and the row saved under the
+    day's shared lease, so two people can't take the same time."""
+    when = str(when or "").strip()
+    if not _HHMM.match(when):
+        raise BookingBlocked(400, "Please pick a time for the video session.", code="time_required", action="pick_time")
+    client, dog = await _client_and_dog(g, client_id, dog_id)
+    svc = await service(g)
+    try:
+        day = date.fromisoformat(str(day or "")[:10]).isoformat()
+    except ValueError:
+        raise BookingBlocked(400, "That date isn't valid. Please pick a date from the calendar.", code="invalid_date", action="pick_date")
+    booking_id = str(uuid.uuid4())
+    doc = {
+        "id": booking_id,
+        "dog_id": dog["id"], "dog_name": dog.get("name") or "",
+        "client_id": client["id"], "client_name": client.get("name") or "",
+        "date": day, "end_date": None, "time": when, "duration_minutes": minutes_of(svc),
+        "service_type": "other", "service_id": svc["id"], "service_name": svc.get("name") or NAME,
+        "status": "approved", "notes": str(notes or "").strip()[:1000],
+        "kennel": "", "dropoff_time": "", "pickup_time": "", "created_at": g["now_iso"](),
+        # No money on the booking itself — see this module's docstring.
+        "cost": 0, "credit_units_required": 0, "credits_deducted": 0, "estimated_price": 0.0, "balance_due": 0.0,
+        "group_id": None,
+        FLAG: True,
+        "video": {"price": price_of(svc), "free": False, "paid": False, "missed_count": 0, "chain_id": booking_id, **video},
+    }
+    async with time_pool.lease(day, g["_acquire_capacity_locks"], g["_release_capacity_locks"]):
+        await _assert_free(g, day, when, staff=staff)
+        await g["db"].bookings.insert_one(dict(doc))
+    return doc
+
+
+async def schedule_free(g: dict, *, client_id: str, dog_id: str, day: str, when: str, reason: str,
+                        notes: str, user: dict) -> dict:
+    """Staff schedule a session at no charge (the caller has checked the
+    `pricing` permission)."""
+    return await create(
+        g, client_id=client_id, dog_id=dog_id, day=day, when=when, notes=notes, staff=True,
+        video={"free": True, "free_reason": str(reason or "").strip()[:300], "free_by": user.get("id"),
+               "free_by_name": _who(user), "free_at": g["now_iso"](), "booked_by": "staff",
+               "scheduled_by": user.get("id"), "scheduled_by_name": _who(user)})
+
+
+# ───────────────────────────────────────────── finishing one
+
+async def get(g: dict, booking_id: str) -> dict:
+    booking = await g["db"].bookings.find_one({"id": booking_id, FLAG: True}, {"_id": 0})
+    if not booking:
+        raise HTTPException(status_code=404, detail="That video session wasn't found.")
+    return booking
+
+
+async def mark_done(g: dict, booking_id: str, user: dict) -> dict:
+    """"Session done": the call happened. Closes the session without a
+    checkout — nothing is charged, owed or counted as income here."""
+    booking = await get(g, booking_id)
+    if booking.get("status") == "completed":
+        return booking   # a second press changes nothing
+    if booking.get("status") != "approved":
+        raise HTTPException(status_code=409, detail="This video session was cancelled, so it can't be marked done.")
+    if not confirmed(booking):
+        raise HTTPException(status_code=409, detail="This video session hasn't been paid for yet. Ask the client to pay "
+                                                    "online first, or make it free.")
+    today = g["business_today"]().isoformat()
+    if str(booking.get("date") or "") > today:
+        raise HTTPException(status_code=409, detail=f"This video session is on {pretty_date(booking.get('date'))}. "
+                                                    "It can be marked done on the day.")
+    v = booking.get("video") or {}
+    res = await g["db"].bookings.update_one(
+        {"id": booking_id, FLAG: True, "status": "approved"},
+        {"$set": {"status": "completed", "actual_price": 0.0, "payment_status": "comped" if v.get("free") else "paid",
+                  "video.done_at": g["now_iso"](), "video.done_by": user.get("id"), "video.done_by_name": _who(user)}})
+    if res.matched_count != 1:
+        raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
+    return await get(g, booking_id)
+
+
+# ───────────────────────────────────────────── lists
+
+async def staff_list(g: dict) -> dict:
+    """Everything staff act on: every session still booked (whatever its
+    date — one that was never marked done stays in front of them) and the
+    last 30 days of finished or cancelled ones."""
+    today = g["business_today"]().isoformat()
+    since = (g["business_today"]() - timedelta(days=30)).isoformat()
+    cfg = config(await g["get_settings"]())
+    rows = await g["db"].bookings.find(
+        {FLAG: True, "$or": [{"status": "approved"}, {"date": {"$gte": since}}]}, {"_id": 0},
+    ).sort([("date", 1), ("time", 1)]).to_list(None)
+    now = datetime.now(g["BUSINESS_TZ"])
+    sessions = [view(g, b, join_url=cfg["join_url"], staff=True, now=now) for b in rows]
+    for s in sessions:
+        live = s["status"] == "approved"
+        s["bucket"] = ("past" if s["date"] < today else "today" if s["date"] == today else "upcoming") if live else "finished"
+    return {"today": today, "join_url": cfg["join_url"], "sessions": sessions}
+
+
+async def client_list(g: dict, client_id: str) -> List[dict]:
+    """A client's own sessions from today on."""
+    today = g["business_today"]().isoformat()
+    cfg = config(await g["get_settings"]())
+    rows = await g["db"].bookings.find(
+        {FLAG: True, "client_id": client_id, "status": "approved", "date": {"$gte": today}}, {"_id": 0},
+    ).sort([("date", 1), ("time", 1)]).to_list(None)
+    now = datetime.now(g["BUSINESS_TZ"])
+    return [view(g, b, join_url=cfg["join_url"], staff=False, now=now) for b in rows]
