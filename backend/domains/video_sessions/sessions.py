@@ -371,19 +371,28 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
             "own_link": bool(v.get("meet_url")),   # a Meet link made for this session alone
             # How it was paid: "online", or the way the money was taken in person.
             "paid_how": (v.get("paid_in_person") or {}).get("method") or ("online" if v.get("paid") else ""),
+            # A payment split between ways: each part, for the row to say.
+            "paid_parts": [{"method": p.get("method"), "amount": round(float(p.get("amount") or 0), 2)}
+                           for p in ((v.get("paid_in_person") or {}).get("tenders") or [])],
+            # The desk payment's receipt (view / print / email), when it has one.
+            "receipt_id": (v.get("paid_in_person") or {}).get("receipt_id") or "",
             # A cancelled session paid in person: what staff still have to hand back.
             "owed_back": _owed_back(booking),
+            # The card company is questioning a card-reader payment for this session.
+            "dispute_status": str((v.get("dispute") or {}).get("status") or ""),
         })
     return out
 
 
 def _owed_back(booking: dict) -> float:
+    """What a person still has to hand back for a cancelled session paid in
+    person (any card-reader part has already gone back to its card)."""
     v = booking.get("video") or {}
-    stamp = v.get("paid_in_person") or {}
-    waiting = booking.get("status") == "cancelled" and (v.get("refund") or {}).get("state") == "manual"
+    stamp, refund = v.get("paid_in_person") or {}, v.get("refund") or {}
+    waiting = booking.get("status") == "cancelled" and refund.get("state") == "manual"
     if not stamp or v.get("refunded") or not waiting:
         return 0.0
-    return round(float(stamp.get("amount") or 0), 2)
+    return round(float(refund.get("amount") if refund.get("amount") is not None else stamp.get("amount") or 0), 2)
 
 
 def has_started(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:

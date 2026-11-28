@@ -90,6 +90,7 @@ from domains.school import removal as training_removal
 from domains.video_sessions import sessions as video_sessions_domain   # video calls: a booking with no dog on site
 from domains.video_sessions import shop_line as video_session_shop     # ...and its online payment, a Shop basket line
 from domains.video_sessions import clips as video_session_clips        # ...and the videos clients send with one
+from domains.video_sessions import in_person as video_session_desk     # ...and one paid for at the desk (its receipt)
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -8294,6 +8295,11 @@ async def _build_tab_payment_receipt_payload(ledger_id: str) -> dict:
     to a booking or invoice). Reads the payment_ledger row + client only."""
     row = await db.payment_ledger.find_one({"id": ledger_id}, {"_id": 0})
     if not row:
+        # A video session paid at the desk has this same kind of receipt (what was
+        # paid, how, change given) but no ledger row: it is not money toward a tab.
+        video_receipt = await video_session_desk.receipt_payload(globals(), ledger_id)
+        if video_receipt:
+            return video_receipt
         raise HTTPException(status_code=404, detail="Ledger row not found")
     client = await db.clients.find_one({"id": row.get("client_id")}, {"_id": 0, "name": 1})
     amount = round(abs(float(row.get("amount") or 0)), 2)
@@ -42327,6 +42333,13 @@ async def _handle_stripe_dispute_event(dispute_obj: dict) -> None:
             {"$set": {"stripe_dispute_id": dispute_id, "stripe_dispute_status": status,
                       "stripe_disputed_amount": amount, "updated_at": ts}},
         )
+        # A card-reader payment for a video session: say so on the session too,
+        # so whoever opens Video Sessions sees the card company is questioning it.
+        video_booking_id = (payment.get("source") or {}).get("video_booking_id")
+        if video_booking_id:
+            await db.bookings.update_one(
+                {"id": video_booking_id, video_sessions_domain.FLAG: True},
+                {"$set": {"video.dispute": {"id": dispute_id, "status": status, "amount": amount, "at": ts}}})
     fresh = await db.stripe_disputes.find_one({"id": dispute_id}, {"_id": 0})
     if fresh:
         await _apply_dispute_financial_state(fresh)
@@ -42642,7 +42655,8 @@ async def _load_receipt_payload_and_client(kind: str, ref_id: str) -> tuple:
         payload = await _build_pos_sale_receipt_payload(ref_id)
         client = await db.clients.find_one({"id": sale.get("client_id")}, {"_id": 0, "email": 1}) if sale.get("client_id") else None
     elif kind == "tab_payment":
-        row = await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+        row = (await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+               or await video_session_desk.receipt_owner(globals(), ref_id))   # ...or a video session paid at the desk
         if not row:
             raise HTTPException(status_code=404, detail="Ledger row not found")
         payload = await _build_tab_payment_receipt_payload(ref_id)
@@ -42671,7 +42685,8 @@ async def _receipt_owner_client_id(kind: str, ref_id: str) -> Optional[str]:
     elif kind == "pos_sale":
         doc = await db.pos_sales.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
     elif kind == "tab_payment":
-        doc = await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+        doc = (await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
+               or await video_session_desk.receipt_owner(globals(), ref_id))
     elif kind == "credit_pack":
         doc = await db.credit_lots.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
     elif kind == "shop_order":

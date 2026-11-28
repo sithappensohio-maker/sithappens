@@ -7,7 +7,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from typing import Optional
+from typing import List, Optional
 
 from domains.video_sessions import around_call, clips, in_person, meet, questions, sessions, shop_line
 
@@ -21,13 +21,29 @@ class VideoSettingsIn(BaseModel):
     clip_keep_days: int = Field(default=30, ge=1, le=3650)   # one of sessions.CLIP_KEEP_CHOICES
 
 
-class VideoPayIn(BaseModel):
-    # Money taken in person (domains/video_sessions/in_person.py). Never an
-    # amount: the price is the one saved on the booking.
+class VideoTenderIn(BaseModel):
+    # One part of a payment split between ways of paying.
     method: str = Field(min_length=2, max_length=20)
+    amount: float = Field(gt=0, le=100000)
+    tendered_amount: Optional[float] = Field(default=None, ge=0)
+    provider_ref: Optional[str] = Field(default=None, max_length=200)
+
+
+class VideoPayIn(BaseModel):
+    # Money taken in person (domains/video_sessions/in_person.py). Paid one
+    # way: `method`, and never an amount (the price is the one saved on the
+    # booking). Split between ways: `tenders`, whose amounts must add up to
+    # that price.
+    method: str = Field(default="", max_length=20)
     tendered_amount: Optional[float] = Field(default=None, ge=0)   # cash only: what they handed over
     provider_ref: Optional[str] = Field(default=None, max_length=200)   # card reader only: Stripe's id for the charge
+    tenders: Optional[List[VideoTenderIn]] = Field(default=None, max_length=4)
     workstation_id: Optional[str] = Field(default=None, max_length=100)
+
+    def parts(self) -> list:
+        if self.tenders:
+            return [t.model_dump() for t in self.tenders]
+        return [{"method": self.method, "tendered_amount": self.tendered_amount, "provider_ref": self.provider_ref}]
 
 
 class VideoScheduleIn(BaseModel):
@@ -274,8 +290,7 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
             _need(user, "take_payments")
             done = await in_person.schedule_and_pay(
                 g, user, client_id=body.client_id, dog_id=body.dog_id, day=body.date, when=body.time, notes=body.notes,
-                method=body.payment.method, tendered_amount=body.payment.tendered_amount,
-                workstation_id=body.payment.workstation_id)
+                tenders=body.payment.parts(), workstation_id=body.payment.workstation_id)
             return await _paid_view(done)
         if not body.free:
             raise HTTPException(status_code=400, detail="Choose how this session is settled: take payment for it now, or "
@@ -301,16 +316,22 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
     async def _paid_view(done: dict) -> dict:
         """The session after money changed hands in person, with what the desk needs: change, and the drawer."""
         return {**await _staff_view(done["booking"]), "taken": {
-            "amount": done["amount"], "change": done.get("change"), "pos_open_drawer_token": done.get("open_drawer_token")}}
+            "amount": done["amount"], "change": done.get("change"), "pos_open_drawer_token": done.get("open_drawer_token"),
+            "pos_print_receipt_token": done.get("print_receipt_token"), "receipt_id": done.get("receipt_id")}}
 
     @api.post("/admin/video-sessions/{booking_id}/pay")
     async def admin_video_session_pay(booking_id: str, body: VideoPayIn, user: dict = Depends(staff_only)):
         """Take a session's price in person (one a client booked and hasn't paid for yet)."""
         _need(user, "booking_edit")
         _need(user, "take_payments")
-        return await _paid_view(await in_person.pay(
-            g, booking_id, user, method=body.method, tendered_amount=body.tendered_amount, provider_ref=body.provider_ref,
-            workstation_id=body.workstation_id))
+        return await _paid_view(await in_person.pay(g, booking_id, user, tenders=body.parts(), workstation_id=body.workstation_id))
+
+    @api.post("/admin/video-sessions/{booking_id}/receipt/print-token")
+    async def admin_video_session_receipt_print_token(booking_id: str, user: dict = Depends(staff_only)):
+        """A fresh token that prints the desk payment's receipt on the front-desk printer (a reprint)."""
+        _need(user, "booking_edit")
+        _need(user, "take_payments")
+        return await in_person.print_token(g, booking_id)
 
     @api.post("/admin/video-sessions/{booking_id}/money-given-back")
     async def admin_video_session_money_given_back(booking_id: str, body: VideoPayIn, user: dict = Depends(staff_only)):
@@ -423,6 +444,7 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         "admin_save_video_session_settings": admin_save_video_session_settings,
         "admin_video_session_pay": admin_video_session_pay,
         "admin_video_session_money_given_back": admin_video_session_money_given_back,
+        "admin_video_session_receipt_print_token": admin_video_session_receipt_print_token,
         "admin_video_meet_connect": admin_video_meet_connect, "admin_video_meet_disconnect": admin_video_meet_disconnect,
         "video_meet_callback": video_meet_callback,
     }

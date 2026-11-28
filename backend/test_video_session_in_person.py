@@ -383,3 +383,190 @@ def test_if_the_reader_refund_fails_on_cancel_it_becomes_money_to_give_back(regi
         assert "how you gave the money back" in _refused(lambda: give("stripe_terminal"), 400).detail   # the app's own job, not a button
         assert give("check")["refund_state"] == "sent"
         assert _income(user) == [("refund", -50.0, "check"), ("tab_payment", 50.0, "stripe_terminal")]
+
+
+# ───────────────────────────── paying more than one way (a split)
+
+def _schedule_split(user, tenders, staff=DESK, when="10:00"):
+    body = server.VideoScheduleIn(client_id=user["client_id"], dog_id=user["dog_id"], date=_wednesday(), time=when,
+                                  payment=server.VideoPayIn(tenders=tenders))
+    return run(server.admin_schedule_video_session(body, staff))
+
+
+def test_a_payment_can_be_split_and_each_part_is_counted_the_way_it_was_paid(register_open):
+    with _buyer() as user:
+        before = _expected_cash(register_open)
+        made = _schedule_split(user, [{"method": "cash", "amount": 20}, {"method": "check", "amount": 30}])
+        assert made["state"] == "confirmed" and made["paid_how"] == "split"
+        assert made["paid_parts"] == [{"method": "cash", "amount": 20.0}, {"method": "check", "amount": 30.0}]
+        assert made["taken"]["amount"] == 50.0 and made["taken"]["pos_open_drawer_token"], "there is cash, so the drawer opens"
+        # Two income rows that are together the one $50 payment; the drawer only gets the cash part.
+        assert _income(user) == [("tab_payment", 20.0, "cash"), ("tab_payment", 30.0, "check")]
+        rows = run(server.db.retail_sales.find({"client_id": user["client_id"]}, {"_id": 0}).to_list(5))
+        assert {server._finance_income_category(r) for r in rows} == {"video_sessions"}
+        assert round(_expected_cash(register_open) - before, 2) == 20.0
+        assert _row(made)["video"]["paid_amount"] == 50.0
+
+        # Cancelled: the whole $50 is owed back, and giving it back is recorded once.
+        assert run(server.cancel_booking(made["id"], False, OWNER))["refund"]["amount"] == 50.0
+        back = run(server.admin_video_session_money_given_back(made["id"], server.VideoPayIn(method="cash"), DESK))
+        assert back["refund_state"] == "sent" and back["owed_back"] == 0.0
+        assert ("refund", -50.0, "cash") in _income(user)
+
+
+def test_the_parts_of_a_split_must_add_up_to_the_price(register_open):
+    with _buyer() as user:
+        short = _refused(lambda: _schedule_split(user, [{"method": "cash", "amount": 20}, {"method": "check", "amount": 25}]), 400)
+        assert short.detail == "The ways of paying add up to $45.00, but the session is $50.00."
+        over = _refused(lambda: _schedule_split(user, [{"method": "venmo", "amount": 30}, {"method": "check", "amount": 30}]), 400)
+        assert "add up to $60.00" in over.detail
+        twice = _refused(lambda: _schedule_split(user, [{"method": "cash", "amount": 20}, {"method": "cash", "amount": 30}]), 400)
+        assert "all the cash in one part" in twice.detail
+        short_cash = [{"method": "cash", "amount": 20, "tendered_amount": 10}, {"method": "check", "amount": 30}]
+        assert "less than the amount due" in _refused(lambda: _schedule_split(user, short_cash), 400).detail
+        assert run(server.db.bookings.count_documents({"client_id": user["client_id"]})) == 0 and _income(user) == []
+
+
+def test_part_on_the_card_reader_and_part_in_cash(register_open, reader):
+    charge, stripe = reader
+    with _buyer() as user:
+        held = _hold(user)
+        # A charge for the whole price is not the charge for a $30 part.
+        wrong = [{"method": "cash", "amount": 20}, {"method": "stripe_terminal", "amount": 30, "provider_ref": charge(50.0)}]
+        _refused(lambda: run(server.admin_video_session_pay(held["id"], server.VideoPayIn(tenders=wrong), DESK)), 400)
+        assert _row(held)["video"].get("paid") is False and _income(user) == []
+
+        pi = charge(30.0)
+        parts = [{"method": "cash", "amount": 20}, {"method": "stripe_terminal", "amount": 30, "provider_ref": pi}]
+        paid = run(server.admin_video_session_pay(held["id"], server.VideoPayIn(tenders=parts), DESK))
+        assert paid["state"] == "confirmed" and paid["paid_how"] == "split"
+        assert _income(user) == [("tab_payment", 20.0, "cash"), ("tab_payment", 30.0, "stripe_terminal")]
+
+        # Cancelled: the card part goes back to the card by itself; only the cash is left for a person.
+        done = run(server.cancel_booking(held["id"], False, OWNER))
+        assert [(r["payment_intent"], r["amount"]) for r in stripe.refunds] == [(pi, 3000)]
+        assert done["refund"]["state"] == "manual" and done["refund"]["amount"] == 20.0
+        listed = next(s for s in run(server.admin_video_sessions(DESK))["sessions"] if s["id"] == held["id"])
+        assert listed["owed_back"] == 20.0
+        assert ("refund", -30.0, "stripe_terminal") in _income(user)
+        run(server.cancel_booking(held["id"], False, OWNER))            # again: the card is not refunded twice
+        assert len(stripe.refunds) == 1
+        back = run(server.admin_video_session_money_given_back(held["id"], server.VideoPayIn(method="cash"), DESK))
+        assert back["refund_state"] == "sent" and back["refund_amount"] == 50.0 and back["taken"]["amount"] == 20.0
+        assert sorted(a for k, a, _ in _income(user) if k == "refund") == [-30.0, -20.0]
+
+
+def test_a_split_that_cannot_be_used_sends_its_card_part_back(register_open, reader):
+    charge, stripe = reader
+    with _buyer() as user:
+        held = _hold(user)
+        run(server.admin_video_session_pay(held["id"], server.VideoPayIn(method="check"), DESK))   # paid another way meanwhile
+        pi = charge(30.0)
+        parts = [{"method": "cash", "amount": 20}, {"method": "stripe_terminal", "amount": 30, "provider_ref": pi}]
+        refused = _refused(lambda: run(server.admin_video_session_pay(held["id"], server.VideoPayIn(tenders=parts), DESK)), 409)
+        assert refused.detail.endswith("The card charge has been refunded.")
+        assert [(r["payment_intent"], r["amount"]) for r in stripe.refunds] == [(pi, 3000)]
+        assert _income(user) == [("tab_payment", 50.0, "check")]
+
+
+# ───────────────────────────── the receipt
+
+def test_a_desk_payment_has_a_receipt_that_can_be_viewed_printed_and_emailed(register_open, monkeypatch):
+    real = server.get_receipt_settings
+
+    async def printing_off():   # so "prints by itself" (the next test) is its own question
+        return {**await real(), "auto_print_receipts": False}
+    monkeypatch.setattr(server, "get_receipt_settings", printing_off)
+    with _buyer() as user, _buyer() as stranger:
+        made = _schedule_paid(user)                      # $50 cash, $60 handed over
+        rid = made["receipt_id"]
+        assert rid and made["taken"]["receipt_id"] == rid and made["taken"]["pos_print_receipt_token"] is None
+        receipt = run(server.view_receipt("tab_payment", rid, DESK))
+        assert receipt["kind"] == "tab_payment" and receipt["receipt_number"] == rid[:8].upper()
+        assert receipt["payment_amount"] == 50.0 and receipt["payment_method"] == "Cash"
+        assert receipt["tendered_amount"] == 60.0 and receipt["change_given"] == 10.0
+        assert [(li["amount"], "Video Help Session" in li["description"]) for li in receipt["line_items"]] == [(50.0, True)]
+        assert receipt["client_name"].endswith("Robin Vale") and receipt["staff_name"] == "Dee Desk"
+        # The client may see their own; nobody else's; and a made-up number is not a receipt.
+        assert run(server.view_receipt("tab_payment", rid, user))["payment_amount"] == 50.0
+        assert _refused(lambda: run(server.view_receipt("tab_payment", rid, stranger)), 403)
+        assert _refused(lambda: run(server.view_receipt("tab_payment", "no-such-receipt", DESK)), 404)
+
+        # Printed on the front-desk printer: a token the printer program swaps for this same receipt, once.
+        assert _refused(lambda: run(server.admin_video_session_receipt_print_token(made["id"], TRAINER)), 403)
+        token = run(server.admin_video_session_receipt_print_token(made["id"], DESK))["print_receipt_token"]
+        printed = run(server.get_pos_receipt_payload(token))
+        assert printed["kind"] == "tab_payment" and printed["payment_amount"] == 50.0 and printed["receipt_number"] == rid[:8].upper()
+        assert _refused(lambda: run(server.get_pos_receipt_payload(token)), 409)
+
+        # After the money has gone back, the receipt says so.
+        run(server.cancel_booking(made["id"], False, OWNER))
+        run(server.admin_video_session_money_given_back(made["id"], server.VideoPayIn(method="cash"), DESK))
+        after = run(server.view_receipt("tab_payment", rid, DESK))
+        assert [(li["description"], li["amount"]) for li in after["line_items"]][-1] == ("Refunded", -50.0)
+
+        # A split says each part.
+        split = _schedule_split(user, [{"method": "cash", "amount": 20}, {"method": "check", "amount": 30}], when="13:00")
+        assert run(server.view_receipt("tab_payment", split["receipt_id"], DESK))["payment_method"] == "Cash $20.00 + Check $30.00"
+
+        # A session with no desk payment has no receipt to print.
+        free = run(server.admin_schedule_video_session(server.VideoScheduleIn(
+            client_id=user["client_id"], dog_id=user["dog_id"], date=_wednesday(), time="15:00", free=True, free_reason="gift"), OWNER))
+        assert free["receipt_id"] == ""
+        assert _refused(lambda: run(server.admin_video_session_receipt_print_token(free["id"], DESK)), 404)
+
+
+def test_the_receipt_prints_by_itself_when_receipts_are_set_to_print(register_open, monkeypatch):
+    real = server.get_receipt_settings
+
+    async def printing_on():
+        return {**await real(), "auto_print_receipts": True}
+    monkeypatch.setattr(server, "get_receipt_settings", printing_on)
+    with _buyer() as user:
+        made = _schedule_paid(user, method="check", tendered_amount=None)
+        token = made["taken"]["pos_print_receipt_token"]
+        assert token and run(server.get_pos_receipt_payload(token))["payment_method"] == "Check"
+
+
+def test_an_ordinary_account_payment_receipt_is_untouched(register_open):
+    with _buyer() as user:
+        paid = run(server.apply_tab_payment(user["client_id"], server.TabPaymentIn(amount=15.0, method="check", notes="toward tab"), OWNER))
+        try:
+            receipt = run(server.view_receipt("tab_payment", paid["row"]["id"], OWNER))
+            assert receipt["payment_amount"] == 15.0 and receipt["line_items"][0]["description"] == "toward tab"
+        finally:
+            run(server.db.payment_ledger.delete_many({"client_id": user["client_id"]}))
+
+
+# ───────────────────────────── a dispute on a card-reader payment
+
+def test_a_dispute_on_a_reader_payment_is_tied_to_the_session(register_open, reader):
+    charge, _ = reader
+    with _buyer() as user:
+        held = _hold(user)
+        pi = charge()
+        _pay_on_reader(held, pi)
+        payment = run(server.db.payments.find_one({"source.stripe_payment_intent_id": pi}, {"_id": 0}))
+        assert payment and payment["amount"] == 50.0 and payment["client_id"] == user["client_id"]
+        assert payment["source"]["video_booking_id"] == held["id"]
+
+        dispute_id = "dp_" + uuid.uuid4().hex[:10]
+        try:
+            run(server._handle_stripe_dispute_event({"id": dispute_id, "payment_intent": pi, "amount": 5000, "currency": "usd",
+                                                     "status": "needs_response", "reason": "fraudulent"}))
+            saved = run(server.db.stripe_disputes.find_one({"id": dispute_id}, {"_id": 0}))
+            assert saved["payment_id"] == payment["id"] and saved["client_id"] == user["client_id"]
+            listed = next(s for s in run(server.admin_video_sessions(DESK))["sessions"] if s["id"] == held["id"])
+            assert listed["dispute_status"] == "needs_response"
+
+            # Lost: the money comes off the books, once, against this client.
+            lost = {"id": dispute_id, "payment_intent": pi, "amount": 5000, "currency": "usd", "status": "lost", "reason": "fraudulent"}
+            run(server._handle_stripe_dispute_event(lost))
+            run(server._handle_stripe_dispute_event(lost))
+            losses = run(server.db.retail_sales.find({"stripe_dispute_id": dispute_id}, {"_id": 0}).to_list(5))
+            assert [(r["source_kind"], r["amount"], r["client_id"]) for r in losses] == [("stripe_dispute_loss", -50.0, user["client_id"])]
+            listed = next(s for s in run(server.admin_video_sessions(DESK))["sessions"] if s["id"] == held["id"])
+            assert listed["dispute_status"] == "lost"
+        finally:
+            run(server.db.stripe_disputes.delete_many({"id": dispute_id}))
+            run(server.db.retail_sales.delete_many({"stripe_dispute_id": dispute_id}))
