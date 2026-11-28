@@ -276,11 +276,17 @@ async def run_appointment_reminder_job(db) -> dict:
         "$or": [
             {"service_type": {"$in": list(APPOINTMENT_REMINDER_SERVICES)}},
             {"is_meet_greet": True},
+            {"is_video_session": True},   # a video help session (domains/video_sessions)
         ],
     }, {"_id": 0})
     async for booking in cursor:
         if not (booking.get("time") or "").strip():
             continue  # nothing to remind about without a set time
+        if booking.get("is_video_session"):
+            v = booking.get("video") or {}
+            if not (v.get("free") or v.get("paid")):
+                continue  # not paid for yet: it is not happening until it is
+            booking["video_join_url"] = str((settings.get("video_sessions") or {}).get("join_url") or "")
         key = f"appointment_reminder:{booking.get('id')}"
         if await _already_notified(db, key):
             skipped += 1

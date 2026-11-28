@@ -28,6 +28,8 @@ test("Schedule and Training child destinations get nested URLs while retaining l
 
   expect(parseAdminLocation("/admin/schedule/waitlist").tab).toBe("waitlist");
   expect(parseAdminLocation("/admin/training/practice").tab).toBe("homework");
+  expect(adminPathForTab("video_sessions")).toBe("/admin/training/video");
+  expect(parseAdminLocation("/admin/training/video").tab).toBe("video_sessions");
 });
 
 test("client and dog records round-trip through direct URLs", () => {

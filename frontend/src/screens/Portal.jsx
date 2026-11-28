@@ -46,6 +46,8 @@ import { portalGreeting, portalGreetingSubtitle } from "../lib/portalGreeting";
 import NeedsPasswordCard from "../components/NeedsPasswordCard";
 import PaymentOptionsCard from "../components/PaymentOptionsCard";
 import PortalInvoices from "../components/PortalInvoices";
+import PortalVideoSessions from "../components/video/PortalVideoSessions";
+import { formatTime12 } from "../lib/videoSessions";
 import PortalShop from "../components/PortalShop";
 import { consumeFreeClaimIntent } from "../lib/freeCourseClaim";
 import GuestCartMergeReview from "../components/GuestCartMergeReview";
@@ -2426,6 +2428,11 @@ export default function Portal() {
                 </div>
               );
             })()}
+            {/* Video Help Sessions: book and pay for a call, then join it here.
+                Hides itself unless the business offers them or the client has one. */}
+            <div className="mb-6">
+              <PortalVideoSessions dogs={dogs} onChanged={loadAll} />
+            </div>
             {/* Sprint 110z — My Bookings header gets matching eyebrow + italic
                 headline so it aligns with rest of polished portal. */}
             <div className="flex items-end justify-between flex-wrap gap-3 mb-4">
@@ -2564,7 +2571,7 @@ export default function Portal() {
                   <div className="relative flex flex-col sm:flex-row sm:items-center sm:justify-between p-4 gap-3">
                     <div className="min-w-0 flex-1">
                       <p className="text-base font-black text-white uppercase italic tracking-tight">{b.dog_name}</p>
-                      <p className="text-[12px] text-gray-400 font-black uppercase tracking-widest mt-1 break-words">{b.service_type} · {humanDate(b.date)}{b.end_date && b.end_date!==b.date?` → ${humanDate(b.end_date)}`:""}</p>
+                      <p className="text-[12px] text-gray-400 font-black uppercase tracking-widest mt-1 break-words">{b.is_video_session ? "Video help session" : b.service_type} · {humanDate(b.date)}{b.end_date && b.end_date!==b.date?` → ${humanDate(b.end_date)}`:""}{b.is_video_session && b.time ? ` at ${formatTime12(b.time)}` : ""}</p>
                       {upcomingPaymentNote(b, publicServices) && (
                         <p className="text-[12px] text-gray-500 mt-1" data-testid={`booking-payment-${b.id}`}>
                           <i className="fas fa-wallet text-shPrimary mr-1.5"/>{upcomingPaymentNote(b, publicServices)}

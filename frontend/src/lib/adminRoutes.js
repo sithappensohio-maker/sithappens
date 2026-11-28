@@ -71,6 +71,8 @@ export const TRAINING_TAB_BY_SECTION = {
   rewards: "rewards_center",
   rewards_center: "rewards_center",
   trophies: "trophies",
+  video: "video_sessions",
+  video_sessions: "video_sessions",
 };
 
 export const canonicalAdminTab = (tab) => LEGACY_ADMIN_TAB_ALIASES[tab] || tab || "today";
@@ -85,13 +87,14 @@ export function adminPathForTab(tab, target = null) {
     if (rawTab === "schedule") return "/admin/schedule";
     return `/admin/schedule/${rawTab}`;
   }
-  if (["pipeline", "school_hq", "homework", "rewards_center", "trophies"].includes(rawTab)) {
+  if (["pipeline", "school_hq", "homework", "rewards_center", "trophies", "video_sessions"].includes(rawTab)) {
     const slug = {
       pipeline: "",
       school_hq: "school",
       homework: "practice",
       rewards_center: "rewards",
       trophies: "trophies",
+      video_sessions: "video",
     }[rawTab];
     // Stage 11.5 — Today deep-links into ONE queue item: ?focus=session:<booking_id>
     const focus = rawTab === "pipeline" && target?.focus ? `?focus=${enc(String(target.focus))}` : "";

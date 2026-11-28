@@ -47,7 +47,7 @@ test("legacy training destinations collapse into one Training workspace", () => 
 test("App renders legacy destination ids through the consolidated workspace components", () => {
   expect(appSrc).toMatch(/\["schedule", "bookings", "waitlist", "recurring"\]\.includes\(tab\)/);
   expect(appSrc).toMatch(/<ScheduleWorkspace[\s\S]*?initialSection=\{tab\}[\s\S]*?onSectionChange=/);
-  expect(appSrc).toMatch(/\["pipeline", "school_hq", "homework", "rewards_center", "trophies"\]\.includes\(tab\)/);
+  expect(appSrc).toMatch(/\["pipeline", "school_hq", "homework", "rewards_center", "trophies", "video_sessions"\]\.includes\(tab\)/);
   expect(appSrc).toMatch(/<TrainingWorkspace[\s\S]*?initialSection=\{tab\}/);
 });
 

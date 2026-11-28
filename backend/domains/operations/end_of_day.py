@@ -689,7 +689,7 @@ async def care_totals(day: str) -> Dict[str, int]:
     start, _end = _g("_business_day_utc_bounds")(day)
     statuses = {"$in": ["approved", "completed"]}
     rows = await db.bookings.find(
-        {"status": statuses, "$or": [
+        {"status": statuses, "is_video_session": {"$ne": True}, "$or": [   # a video call is not a visit
             {"date": day},
             {"end_date": {"$gte": day}, "date": {"$lte": day}},
             {"checked_out_at": {"$in": [None, ""]}, "checked_in_at": {"$nin": [None, ""]}},

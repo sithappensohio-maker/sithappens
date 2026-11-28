@@ -43,7 +43,11 @@ ENTITLEMENT_KINDS = ("credit_pack", "training_program")
 # visits (never taxed, never Retail). The visit's checkout then has nothing
 # to add for them, so the money is counted once.
 PAID_AHEAD_KIND = "booking_addons"
-OWN_ROW_KINDS = ENTITLEMENT_KINDS + (PAID_AHEAD_KIND,)
+# A Video Help Session paid for online (domains/video_sessions/shop_line.py) is
+# a service paid ahead too: its own row, filed the same way. The booking never
+# carries money, so "Session done" adds nothing and it is counted once.
+VIDEO_SESSION_KIND = "video_session"
+OWN_ROW_KINDS = ENTITLEMENT_KINDS + (PAID_AHEAD_KIND, VIDEO_SESSION_KIND)
 SETTLE_MINUTES = 10                # leave orders being paid right now to their own webhook
 INCOME_REF_INDEX = ("shop_income_ref", {"unique": True, "partialFilterExpression": {"shop_income_ref": {"$type": "string"}}})
 
@@ -74,6 +78,10 @@ def _unit_rows(order: dict, base: dict) -> List[dict]:
             if line["kind"] == PAID_AHEAD_KIND:
                 row.update(source_kind="tab_payment", category="Tab Payment",
                            description=f"Add-ons paid online · {tag}", notes=tag)
+            elif line["kind"] == VIDEO_SESSION_KIND:
+                row.update(source_kind="tab_payment", category="Video Help Session",
+                           description=f"Video Help Session paid online · {tag}", notes=tag,
+                           video_booking_id=line.get("video_booking_id"))
             elif line["kind"] == "credit_pack":
                 row.update(source_kind="credit_pack_sale", pack_id=line.get("ref_id"), pack_name=line.get("name"),
                            description=f"Credit Pack · {line.get('name')}", note=tag)
