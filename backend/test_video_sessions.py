@@ -186,7 +186,8 @@ def test_making_a_session_free_takes_the_pricing_permission(family):
     assert err.value.status_code == 403 and "pricing" in err.value.detail
     with pytest.raises(HTTPException) as err:
         _schedule(family, _weekday(20), free=False)
-    assert err.value.status_code == 400 and "paid" in err.value.detail.lower()
+    # Neither free nor paid for at the desk (test_video_session_in_person.py): staff must choose.
+    assert err.value.status_code == 400 and "take payment for it now, or make it free" in err.value.detail
     assert run(server.db.bookings.count_documents({"client_id": family["cid"]})) == 0
 
 
