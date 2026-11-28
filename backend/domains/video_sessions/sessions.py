@@ -352,8 +352,21 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
             "missed": list(v.get("missed") or []), "overrides": list(v.get("overrides") or []),
             "has_started": has_started(g, booking, now),
             "own_link": bool(v.get("meet_url")),   # a Meet link made for this session alone
+            # How it was paid: "online", or the way the money was taken in person.
+            "paid_how": (v.get("paid_in_person") or {}).get("method") or ("online" if v.get("paid") else ""),
+            # A cancelled session paid in person: what staff still have to hand back.
+            "owed_back": _owed_back(booking),
         })
     return out
+
+
+def _owed_back(booking: dict) -> float:
+    v = booking.get("video") or {}
+    stamp = v.get("paid_in_person") or {}
+    waiting = booking.get("status") == "cancelled" and (v.get("refund") or {}).get("state") == "manual"
+    if not stamp or v.get("refunded") or not waiting:
+        return 0.0
+    return round(float(stamp.get("amount") or 0), 2)
 
 
 def has_started(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
@@ -586,8 +599,8 @@ async def mark_done(g: dict, booking_id: str, user: dict) -> dict:
     if booking.get("status") != "approved":
         raise HTTPException(status_code=409, detail="This video session was cancelled, so it can't be marked done.")
     if not confirmed(booking):
-        raise HTTPException(status_code=409, detail="This video session hasn't been paid for yet. Ask the client to pay "
-                                                    "online first, or make it free.")
+        raise HTTPException(status_code=409, detail="This video session hasn't been paid for yet. Take payment for it, "
+                                                    "or ask the client to pay online.")
     today = g["business_today"]().isoformat()
     if str(booking.get("date") or "") > today:
         raise HTTPException(status_code=409, detail=f"This video session is on {pretty_date(booking.get('date'))}. "
@@ -638,10 +651,19 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     if (booking.get("video") or {}).get("paid"):
-        # The money goes back to the card by itself; `refund` tells the screen how that went.
-        from domains.video_sessions import shop_line   # late: shop_line imports this module
-        done["refund"] = await shop_line.refund_cancelled(g, booking, user)
+        done["refund"] = await money_back(g, booking, user)   # tells the screen how the refund went
     return done
+
+
+async def money_back(g: dict, booking: dict, user: dict, why: str = "") -> dict:
+    """A paid session was cancelled: get the money back to the client.
+    Paid online → refunded to the card by itself (shop_line). Paid in person
+    → the app can't hand cash back, so staff are shown that they must
+    (in_person). Returns {"state": sent|pending|manual|none, "amount", …}."""
+    from domains.video_sessions import in_person, shop_line   # late: both import this module
+    if (booking.get("video") or {}).get("paid_in_person"):
+        return await in_person.on_cancelled(g, booking)
+    return await shop_line.refund_cancelled(g, booking, user, why=why)
 
 
 async def _client_notice(g: dict, booking: dict) -> tuple:
@@ -789,7 +811,7 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
                   "$unset": {"video.needs_new_time": ""}}
     else:   # refund
         if not v.get("paid"):
-            raise HTTPException(status_code=409, detail="This video session wasn't paid for online, so there is nothing to refund.")
+            raise HTTPException(status_code=409, detail="This video session was free, so there is nothing to refund.")
         update = {"$set": {"status": "cancelled", "video.refund_requested": entry["at"],
                            **({} if closed else {"cancelled_at": entry["at"]})},
                   "$unset": {"video.needs_new_time": ""}}
@@ -799,8 +821,7 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     after = await get(g, booking_id)
     if action == "refund":
-        from domains.video_sessions import shop_line   # late: shop_line imports this module
-        await shop_line.refund_cancelled(g, after, user, why=f"The owner chose to refund it: {reason}")
+        await money_back(g, after, user, why=f"The owner chose to refund it: {reason}")
         after = await get(g, booking_id)   # now carries how the refund went
     return after
 
