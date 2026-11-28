@@ -1,0 +1,176 @@
+/* The client's Video Help Session card (owner request, 2026-11-28). Mounted,
+ * same harness as components/bookingPayNow.test.js.
+ *
+ * Pins: nothing is shown unless video sessions are offered or the client has
+ * one; Join only works around the session's time; a booking is saved BEFORE
+ * the card page opens and the payment names that booking, not a price.
+ */
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import PortalVideoSessions from "./PortalVideoSessions";
+
+jest.mock("../../lib/api", () => ({
+  api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
+  formatErr: (e) => (typeof e === "string" ? e : ""),
+}));
+jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn() }) }));
+jest.mock("../../lib/leavePage", () => ({ leaveTo: jest.fn() }));
+jest.mock("../../lib/date", () => ({ todayISO: () => "2031-05-01", addDaysISO: () => "2031-06-30" }));
+const mockConfirm = jest.fn();
+jest.mock("../../lib/useConfirm", () => ({ useConfirm: () => mockConfirm }));
+
+const { api } = require("../../lib/api");
+const { leaveTo } = require("../../lib/leavePage");
+
+global.IS_REACT_ACT_ENVIRONMENT = true;
+
+const INFO = { available: true, price: 50, duration_minutes: 60, max_advance_days: 60 };
+const LINK = "https://meet.example.com/room";
+const session = (id, extra = {}) => ({
+  id, state: "confirmed", paid: true, free: false, price: 50, dog_name: "Biscuit", date: "2031-05-05",
+  date_label: "Mon, May 5, 2031", time: "14:30", duration_minutes: 60, can_join: false, join_url: "", ...extra,
+});
+const GRID = { date: "2031-05-05", closed: false, duration_minutes: 60, slots: [{ time: "10:00", available: true }, { time: "10:30", available: false }] };
+const DOGS = [{ id: "d-1", name: "Biscuit" }];
+
+let info, mine, root, host, bookReply, checkoutReply;
+const q = (testid) => document.body.querySelector(`[data-testid="${testid}"]`);
+const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+const posts = (url) => api.post.mock.calls.filter((c) => c[0] === url);
+
+async function mount(dogs = DOGS) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<PortalVideoSessions dogs={dogs} />); });
+  await flush();
+}
+
+beforeEach(() => {
+  info = INFO;
+  mine = [];
+  bookReply = () => Promise.resolve({ data: { ...session("b-1", { state: "awaiting_payment", paid: false }), pay: { kind: "video_session", ref_id: "vs:b-1", amount: 50 } } });
+  checkoutReply = () => Promise.resolve({ data: { url: "https://checkout.stripe.com/pay/abc", order_id: "o-1" } });
+  mockConfirm.mockReset();
+  leaveTo.mockReset();
+  api.get.mockReset();
+  api.post.mockReset();
+  api.delete.mockReset();
+  api.get.mockImplementation((url) => {
+    if (url === "/video-sessions/info") return Promise.resolve({ data: info });
+    if (url === "/portal/video-sessions") return Promise.resolve({ data: { sessions: mine } });
+    if (url === "/video-sessions/slots") return Promise.resolve({ data: GRID });
+    return Promise.resolve({ data: {} });
+  });
+  api.post.mockImplementation((url) => {
+    if (url === "/portal/video-sessions") return bookReply();
+    if (url === "/shop/checkout") return checkoutReply();
+    return Promise.resolve({ data: {} });
+  });
+  api.delete.mockResolvedValue({ data: { ok: true } });
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+test("it stays hidden when video sessions are not offered and the client has none", async () => {
+  info = { ...INFO, available: false };
+  await mount();
+  expect(q("portal-video-sessions")).toBeNull();
+});
+
+test("a client with a session still sees it after booking is turned off, without a Book button", async () => {
+  info = { ...INFO, available: false };
+  mine = [session("s-1")];
+  await mount();
+  expect(q("portal-video-row-s-1")).not.toBeNull();
+  expect(q("portal-video-book")).toBeNull();
+});
+
+test("Join is off until the server says it is time, then opens the call link", async () => {
+  mine = [session("early"), session("now", { can_join: true, join_url: LINK })];
+  await mount();
+  expect(q("portal-video-join-early").disabled).toBe(true);
+  expect(q("portal-video-status-early").textContent).toMatch(/30 minutes before/);
+  const join = q("portal-video-join-now");
+  expect(join.tagName).toBe("A");
+  expect(join.getAttribute("href")).toBe(LINK);
+  expect(join.getAttribute("target")).toBe("_blank");
+});
+
+test("one waiting to be paid says so and its Pay button pays for THAT booking", async () => {
+  mine = [session("s-1", { state: "awaiting_payment", paid: false, pay: { kind: "video_session", ref_id: "vs:s-1", amount: 50 } })];
+  await mount();
+  expect(q("portal-video-status-s-1").textContent).toMatch(/Not confirmed yet: \$50\.00 to pay/);
+  expect(q("portal-video-join-s-1")).toBeNull();
+  await act(async () => { q("portal-video-pay-s-1").click(); });
+  await flush();
+  const sent = posts("/shop/checkout")[0][1];
+  expect(sent.items).toEqual([{ kind: "video_session", ref_id: "vs:s-1", quantity: 1 }]);
+  expect(sent.idempotency_key).toBeTruthy();
+  expect(leaveTo).toHaveBeenCalledWith("https://checkout.stripe.com/pay/abc");
+});
+
+async function fillAndSubmit() {
+  await act(async () => { q("portal-video-book").click(); });
+  await flush();
+  const date = q("video-book-slots-date");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(date, "2031-05-05");
+    date.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await flush();
+  expect(q("video-book-slots-time-10:30").disabled).toBe(true);
+  await act(async () => { q("video-book-slots-time-10:00").click(); });
+  await flush();
+  await act(async () => { q("video-book-submit").click(); });
+  await flush();
+}
+
+test("booking saves the session first, then opens the card page for that booking", async () => {
+  await mount();
+  await fillAndSubmit();
+  expect(posts("/portal/video-sessions")[0][1]).toEqual({ dog_id: "d-1", date: "2031-05-05", time: "10:00", notes: "" });
+  expect(posts("/shop/checkout")[0][1].items).toEqual([{ kind: "video_session", ref_id: "vs:b-1", quantity: 1 }]);
+  expect(leaveTo).toHaveBeenCalledWith("https://checkout.stripe.com/pay/abc");
+  // The order of the two calls is the point: never a payment without a booking to confirm.
+  const order = api.post.mock.calls.map((c) => c[0]);
+  expect(order.indexOf("/portal/video-sessions")).toBeLessThan(order.indexOf("/shop/checkout"));
+});
+
+test("if the card page can't open, a second press pays for the same booking instead of booking twice", async () => {
+  checkoutReply = () => Promise.reject({ response: { status: 502, data: { detail: "The card page is busy." } } });
+  await mount();
+  await fillAndSubmit();
+  expect(q("video-book-error").textContent).toMatch(/card page is busy/);
+  expect(leaveTo).not.toHaveBeenCalled();
+  checkoutReply = () => Promise.resolve({ data: { url: "https://checkout.stripe.com/pay/abc" } });
+  await act(async () => { q("video-book-submit").click(); });
+  await flush();
+  expect(posts("/portal/video-sessions")).toHaveLength(1);
+  const [first, second] = posts("/shop/checkout").map((c) => c[1]);
+  expect(second.items).toEqual(first.items);
+  expect(second.idempotency_key).toBe(first.idempotency_key);
+  expect(leaveTo).toHaveBeenCalledTimes(1);
+});
+
+test("a time that was just taken sends the client back to pick another", async () => {
+  bookReply = () => Promise.reject({ response: { status: 409, data: { detail: "10:00 AM has just been taken." } } });
+  await mount();
+  await fillAndSubmit();
+  expect(q("video-book-error").textContent).toMatch(/just been taken/);
+  expect(posts("/shop/checkout")).toHaveLength(0);
+  expect(q("video-book-submit").disabled).toBe(true); // no time picked any more
+});
+
+test("cancelling asks first and says a paid one is refunded", async () => {
+  mine = [session("s-1")];
+  await mount();
+  mockConfirm.mockResolvedValueOnce(false);
+  await act(async () => { q("portal-video-cancel-s-1").click(); });
+  await flush();
+  expect(api.delete).not.toHaveBeenCalled();
+  expect(mockConfirm.mock.calls[0][0].body).toMatch(/refund your payment/);
+  mockConfirm.mockResolvedValueOnce(true);
+  await act(async () => { q("portal-video-cancel-s-1").click(); });
+  await flush();
+  expect(api.delete.mock.calls).toEqual([["/bookings/s-1"]]);
+});

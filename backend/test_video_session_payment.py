@@ -292,6 +292,38 @@ def test_picking_a_new_time_lets_the_old_unpaid_one_go():
         assert _row(second)["video"]["paid"] is True and _row(third)["time"] == "14:00"
 
 
+def test_an_unpaid_hold_can_be_let_go_at_any_time_and_leaves_nothing_behind():
+    with _buyer() as user, _buyer() as stranger:
+        # Tomorrow morning: inside the 24-hour cancel notice a PAID session would be held to.
+        run(server.admin_save_video_session_settings(server.VideoSettingsIn(
+            enabled=True, join_url=LINK, min_lead_hours=0, max_advance_days=365,
+            hours={d: {"open": "00:00", "close": "23:30", "closed": False} for d in sessions.DAYS}), OWNER))
+        tomorrow = (server.business_today() + timedelta(days=1)).isoformat()
+        booked = _book(user, tomorrow, "00:30")
+        _refused(lambda: run(server.cancel_booking(booked["id"], False, stranger)), 403)
+        assert run(server.cancel_booking(booked["id"], False, user))["ok"] is True
+        assert _row(booked) is None, "never paid for: no cancelled booking is left in the client's history"
+
+
+def test_an_unpaid_hold_is_not_listed_as_a_booking_until_it_is_paid():
+    with _buyer() as user:
+        day = _wednesday()
+        booked = _book(user, day)
+
+        def listed(who):
+            rows = run(server.list_bookings(user=who, start_date=day, end_date=day))
+            return [b for b in rows if (b["id"] if isinstance(b, dict) else b.id) == booked["id"]]
+        assert listed(user) == [] and listed(OWNER) == []
+        events = run(server.calendar_events(OWNER, day, day))
+        assert next(e for e in events if e["id"] == booked["id"])["title"] == "Biscuit (video session · not paid yet)"
+        _pay(user, booked)
+        mine = listed(user)
+        assert len(mine) == 1 and len(listed(OWNER)) == 1
+        assert mine[0].is_video_session is True   # so the portal can call it a video session, not "other"
+        events = run(server.calendar_events(OWNER, day, day))
+        assert next(e for e in events if e["id"] == booked["id"])["title"] == "Biscuit (video session)"
+
+
 # ───────────────────────────── payments that land late or wrong
 
 def _needs_attention(out):

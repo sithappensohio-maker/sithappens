@@ -1195,6 +1195,7 @@ class BookingOut(BaseModel):
     photo_special_id: Optional[str] = None
     vaccine_booking_exception: Optional[str] = None
     no_show: Optional[bool] = None
+    is_video_session: Optional[bool] = None   # a Video Help Session: a call, no dog on site (domains/video_sessions)
     # Merchandise sold at this pickup, as its own Register sale — id, subtotal
     # and the tax on it. Declared here because BookingOut silently drops what
     # it does not declare, and the screen has to be able to show what was sold.
@@ -3462,6 +3463,9 @@ async def list_bookings(
         q["status"] = status_filter
     if dog_id:
         q["dog_id"] = dog_id
+    # A video session a client has not paid for yet is a short hold on a time,
+    # not a booking: it is on the Video Sessions screens until it is paid.
+    q["$nor"] = [{video_sessions_domain.FLAG: True, "status": "approved", **video_sessions_domain.UNPAID}]
     # Admins + employees see all bookings (employees need this to run the
     # facility). Clients see only their own.
     if user.get("role") == "client":
@@ -30488,7 +30492,7 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
         if b.get("is_meet_greet"):
             svc_label = "meet & greet"
         elif is_video:
-            svc_label = "video session"
+            svc_label = "video session" if video_sessions_domain.confirmed(b) or b["status"] != "approved" else "video session · not paid yet"
         elif b["service_type"] == "grooming" and b.get("grooming_type"):
             gt = "bath" if b["grooming_type"] == "bath" else "nail trim"
             svc_label = f"grooming · {gt}"

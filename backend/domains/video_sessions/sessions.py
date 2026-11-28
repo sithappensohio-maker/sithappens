@@ -509,6 +509,10 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
         return done
     if booking.get("status") != "approved":
         raise HTTPException(status_code=409, detail="This video session is already done, so it can't be cancelled.")
+    if not confirmed(booking):
+        # Never paid for: it was only a hold on a time. Let it go, no notice needed.
+        await g["db"].bookings.delete_one({"id": booking_id, FLAG: True, "status": "approved", **UNPAID})
+        return done
     if is_client:
         settings = await g["get_settings"]()
         cutoff = _int((settings.get("booking_rules") or {}).get("cancellation_cutoff_hours"), 24, 0, 24 * 60)
