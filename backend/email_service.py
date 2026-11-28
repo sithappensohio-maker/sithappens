@@ -2631,6 +2631,28 @@ async def notify_client_video_session_missed(booking: dict, client: dict) -> boo
     ))
 
 
+async def notify_client_video_session_summary(booking: dict, client: dict, summary: str) -> bool:
+    """What the trainer wrote up for the client after a video session
+    (domains/video_sessions/around_call.py). Sent once per session."""
+    to_email = client.get("email", "")
+    if not to_email or not (summary or "").strip():
+        return False
+    first_name = (client.get("name") or "there").split(" ")[0]
+    when = f"{pretty_date(booking.get('date'))} at {pretty_time(booking.get('time') or '')}"
+    return bool(await _dispatch(
+        slug="client_video_session_summary",
+        to_email=to_email,
+        ctx={"first_name": first_name, "client_name": client.get("name", ""), "dog_name": booking.get("dog_name", ""),
+             "session_when": when},
+        rows=[("Dog", booking.get("dog_name", "—")), ("Session", when), ("From your trainer", summary.strip())],
+        fallback_subject=f"Your video session notes for {booking.get('dog_name') or 'your dog'}",
+        fallback_title="Notes from your video session",
+        fallback_intro=(f"Hi {_h(first_name)}, here is what we covered with <strong>{_h(booking.get('dog_name', 'your dog'))}</strong> "
+                        f"on {_h(when)}. You can read this again any time in your portal."),
+        fallback_cta_text="Open Portal",
+    ))
+
+
 async def notify_client_booking_rejected(booking: dict, client: dict) -> None:
     """Booking rejected — approve already emails the client; reject never
     did, so a declined request could sit with no explanation from the

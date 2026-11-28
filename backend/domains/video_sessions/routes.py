@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from domains.video_sessions import sessions, shop_line
+from domains.video_sessions import around_call, sessions, shop_line
 
 
 class VideoSettingsIn(BaseModel):
@@ -33,6 +33,21 @@ class VideoBookIn(BaseModel):
     date: str
     time: str
     notes: str = Field(default="", max_length=1000)
+
+
+class VideoClipIn(BaseModel):
+    # A base64 data-URL, the way every practice video is uploaded.
+    data: str = Field(min_length=20)
+    filename: str = Field(default="clip", max_length=140)
+
+
+class VideoNotesIn(BaseModel):
+    summary: str = Field(default="", max_length=4000)      # for the client
+    staff_note: str = Field(default="", max_length=4000)   # staff only
+
+
+class VideoHomeworkIn(BaseModel):
+    homework_id: str
 
 
 class VideoMoveIn(BaseModel):
@@ -85,7 +100,25 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         for s in rows:   # one still to pay for carries the basket line that pays for it
             if s["state"] == "awaiting_payment":
                 s["pay"] = {"kind": shop_line.KIND, "ref_id": shop_line.ref_id_for(s["id"]), "amount": s["price"]}
-        return {"sessions": rows}
+        return {"sessions": rows, "past": await around_call.client_past(g, user["client_id"])}
+
+    @api.post("/portal/video-sessions/{booking_id}/clip")
+    async def portal_video_session_clip(booking_id: str, body: VideoClipIn, user: dict = Depends(get_current_user)):
+        """Attach (or replace) one short clip for the trainer to watch before the call."""
+        booking = await around_call.save_clip(g, booking_id, user, data=body.data, filename=body.filename)
+        cfg = sessions.config(await g["get_settings"]())
+        return sessions.view(g, booking, join_url=cfg["join_url"], staff=False)
+
+    @api.delete("/portal/video-sessions/{booking_id}/clip")
+    async def portal_remove_video_session_clip(booking_id: str, user: dict = Depends(get_current_user)):
+        booking = await around_call.remove_clip(g, booking_id, user)
+        cfg = sessions.config(await g["get_settings"]())
+        return sessions.view(g, booking, join_url=cfg["join_url"], staff=False)
+
+    @api.get("/video-sessions/{booking_id}/clip")
+    async def video_session_clip(booking_id: str, user: dict = Depends(get_current_user)):
+        """The clip itself: the client who sent it, or staff who run bookings."""
+        return await around_call.get_clip(g, booking_id, user)
 
     @api.post("/portal/video-sessions")
     async def portal_book_video_session(body: VideoBookIn, user: dict = Depends(get_current_user)):
@@ -141,6 +174,16 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         cfg = sessions.config(await g["get_settings"]())
         return sessions.view(g, booking, join_url=cfg["join_url"], staff=True)
 
+    @api.post("/admin/video-sessions/{booking_id}/notes")
+    async def admin_video_session_notes(booking_id: str, body: VideoNotesIn, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        return await _staff_view(await around_call.save_notes(g, booking_id, user, summary=body.summary, staff_note=body.staff_note))
+
+    @api.post("/admin/video-sessions/{booking_id}/homework")
+    async def admin_video_session_homework(booking_id: str, body: VideoHomeworkIn, user: dict = Depends(staff_only)):
+        _need(user, "booking_edit")
+        return await _staff_view(await around_call.link_homework(g, booking_id, body.homework_id))
+
     @api.post("/admin/video-sessions/{booking_id}/missed")
     async def admin_video_session_missed(booking_id: str, user: dict = Depends(staff_only)):
         _need(user, "booking_edit")
@@ -178,6 +221,9 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         "admin_video_sessions": admin_video_sessions,
         "admin_schedule_video_session": admin_schedule_video_session,
         "admin_video_session_done": admin_video_session_done,
+        "portal_video_session_clip": portal_video_session_clip,
+        "portal_remove_video_session_clip": portal_remove_video_session_clip, "video_session_clip": video_session_clip,
+        "admin_video_session_notes": admin_video_session_notes, "admin_video_session_homework": admin_video_session_homework,
         "admin_video_session_missed": admin_video_session_missed, "admin_move_video_session": admin_move_video_session,
         "admin_override_video_session": admin_override_video_session, "portal_move_video_session": portal_move_video_session,
         "admin_video_session_settings": admin_video_session_settings,
