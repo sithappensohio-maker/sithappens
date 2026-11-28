@@ -313,11 +313,14 @@ def test_a_clients_notice_is_counted_from_the_call_itself(family):
 
 # ───────────────────────────── lists and the call link
 
-def test_the_client_sees_the_call_link_only_around_the_session(family):
+def test_the_client_has_the_call_link_as_soon_as_the_session_is_confirmed(family):
+    """Owner's test, 2026-11-28: the email had the link but the portal showed
+    nothing until half an hour before. The portal now gives it once the
+    session is confirmed; `can_join` only says whether it is time yet."""
     made = _schedule(family, _weekday(20), "10:00")
     mine = run(server.portal_video_sessions(family["user"]))["sessions"]
     assert [s["id"] for s in mine] == [made["id"]]
-    assert mine[0]["can_join"] is False and mine[0]["join_url"] == "" and "client_name" not in mine[0]
+    assert mine[0]["join_url"] == LINK and mine[0]["can_join"] is False and "client_name" not in mine[0]
 
     row = _row(made["id"])
     start = sessions._start(G, row)
@@ -325,10 +328,13 @@ def test_the_client_sees_the_call_link_only_around_the_session(family):
     assert sessions.join_open(G, row, start - timedelta(minutes=29)) is True
     assert sessions.join_open(G, row, start + timedelta(minutes=119)) is True
     assert sessions.join_open(G, row, start + timedelta(minutes=121)) is False
-    assert sessions.view(G, row, join_url=LINK, staff=False, now=start)["join_url"] == LINK
-    # Not while it is unpaid, and never once cancelled.
-    assert sessions.join_open(G, {**row, "video": {**row["video"], "free": False}}, start) is False
-    assert sessions.join_open(G, {**row, "status": "cancelled"}, start) is False
+    # Never while it is unpaid, cancelled, done, or waiting for a new time after a miss.
+    for closed in ({**row, "video": {**row["video"], "free": False}}, {**row, "status": "cancelled"},
+                   {**row, "status": "completed"}, {**row, "video": {**row["video"], "needs_new_time": True}}):
+        assert sessions.joinable(closed) is False and sessions.join_open(G, closed, start) is False
+        assert sessions.view(G, closed, join_url=LINK, staff=False, now=start)["join_url"] == ""
+    # No link saved in Setup: there is nothing to give.
+    assert sessions.view(G, row, join_url="", staff=False, now=start)["join_url"] == ""
 
 
 def test_staff_see_every_live_session_and_whether_they_may_make_one_free(family):

@@ -47,6 +47,7 @@ import NeedsPasswordCard from "../components/NeedsPasswordCard";
 import PaymentOptionsCard from "../components/PaymentOptionsCard";
 import PortalInvoices from "../components/PortalInvoices";
 import PortalVideoSessions from "../components/video/PortalVideoSessions";
+import PortalVideoSessionBanner from "../components/video/PortalVideoSessionBanner";
 import { formatTime12 } from "../lib/videoSessions";
 import PortalShop from "../components/PortalShop";
 import { consumeFreeClaimIntent } from "../lib/freeCourseClaim";
@@ -918,6 +919,9 @@ export default function Portal() {
   }, [setupStatus]);
   // Sprint 110cf — Reschedule request modal for prepaid program sessions
   const [rescheduleFor, setRescheduleFor] = useState(null);
+  // The client's live video sessions, reported by the Video help card further
+  // down, so the next one can be shown at the top of Home.
+  const [videoSessions, setVideoSessions] = useState([]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -1430,6 +1434,15 @@ export default function Portal() {
         </header>
 
       <div className="app-scroll-root flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-8 max-w-6xl mx-auto w-full pb-24 md:pb-8" data-scroll-root>
+        {/* The client's next video session, FIRST on the page: when it is and
+            the button that opens the call. (It was first put below the School
+            banner and the action tiles, which is 1,300 pixels down: the owner's
+            test found nothing in the portal that looked like meeting info.)
+            The full card is further down; Details scrolls to it. */}
+        <PortalVideoSessionBanner
+          sessions={videoSessions}
+          onDetails={() => document.getElementById("portal-video-sessions-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+        />
         {/* Sit Happens School — the HERO of an enrolled client's
             portal: the very first card in the scroll, above even the quick
             actions, so the paid course is the first thing a school client
@@ -2430,8 +2443,8 @@ export default function Portal() {
             })()}
             {/* Video Help Sessions: book and pay for a call, then join it here.
                 Hides itself unless the business offers them or the client has one. */}
-            <div className="mb-6">
-              <PortalVideoSessions dogs={dogs} onChanged={loadAll} />
+            <div className="mb-6" id="portal-video-sessions-anchor">
+              <PortalVideoSessions dogs={dogs} onChanged={loadAll} onSessions={setVideoSessions} />
             </div>
             {/* Sprint 110z — My Bookings header gets matching eyebrow + italic
                 headline so it aligns with rest of polished portal. */}

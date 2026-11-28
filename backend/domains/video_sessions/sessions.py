@@ -271,10 +271,22 @@ def _start(g: dict, booking: dict) -> Optional[datetime]:
     return datetime(day.year, day.month, day.day, start // 60, start % 60, tzinfo=g["BUSINESS_TZ"])
 
 
+def joinable(booking: dict) -> bool:
+    """Whether the client is given the call link: as soon as the session is
+    confirmed and for as long as it is booked. (The confirmation email gives
+    them the same link straight away, so holding it back in the portal until
+    half an hour before only hid the one thing they came to find. The call's
+    own waiting room is what stops anyone getting in early.) Never while it
+    is unpaid, cancelled, done, or waiting for a new time after a miss."""
+    return (booking.get("status") == "approved" and confirmed(booking)
+            and not (booking.get("video") or {}).get("needs_new_time"))
+
+
 def join_open(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
-    """Whether the client is shown the call link right now: a confirmed,
-    still-booked session, from half an hour before it until an hour after."""
-    if booking.get("status") != "approved" or not confirmed(booking) or (booking.get("video") or {}).get("needs_new_time"):
+    """Whether it is TIME to join: from half an hour before the session until
+    an hour after it. The screens use this to say "it's time", not to decide
+    whether the link is shown (see `joinable`)."""
+    if not joinable(booking):
         return False
     start = _start(g, booking)
     if start is None:
@@ -286,7 +298,8 @@ def join_open(g: dict, booking: dict, now: Optional[datetime] = None) -> bool:
 
 def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[datetime] = None) -> dict:
     """One session as a screen shows it. Staff always get the call link; the
-    client gets it only while `join_open`."""
+    client gets it once the session is confirmed (`joinable`). `can_join`
+    says whether it is time yet."""
     v = booking.get("video") or {}
     can_join = join_open(g, booking, now)
     out = {
@@ -298,7 +311,7 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
         "free": bool(v.get("free")), "paid": bool(v.get("paid")), "price": round(float(v.get("price") or 0), 2),
         "notes": booking.get("notes") or "",
         "can_join": can_join,
-        "join_url": join_url if (join_url and (staff or can_join)) else "",
+        "join_url": join_url if (join_url and (staff or joinable(booking))) else "",
         "needs_new_time": bool(v.get("needs_new_time")) and booking.get("status") == "approved",
         "missed_count": int(v.get("missed_count") or 0),
         # Before and after the call (domains/video_sessions/around_call.py).

@@ -93,15 +93,33 @@ test("a client with a session still sees it after booking is turned off, without
   expect(q("portal-video-book")).toBeNull();
 });
 
-test("Join is off until the server says it is time, then opens the call link", async () => {
-  mine = [session("early"), session("now", { can_join: true, join_url: LINK })];
+test("Join opens the call link as soon as the session is confirmed, not only at its time", async () => {
+  // Owner's test, 2026-11-28: the email had the link but the portal's Join stayed
+  // greyed out until half an hour before, so the portal seemed to have no meeting info.
+  mine = [session("days-away", { join_url: LINK }), session("now", { can_join: true, join_url: LINK }), session("no-link")];
   await mount();
-  expect(q("portal-video-join-early").disabled).toBe(true);
-  expect(q("portal-video-status-early").textContent).toMatch(/30 minutes before/);
-  const join = q("portal-video-join-now");
-  expect(join.tagName).toBe("A");
-  expect(join.getAttribute("href")).toBe(LINK);
-  expect(join.getAttribute("target")).toBe("_blank");
+  for (const id of ["days-away", "now"]) {
+    const join = q(`portal-video-join-${id}`);
+    expect(join.tagName).toBe("A");
+    expect(join.getAttribute("href")).toBe(LINK);
+    expect(join.getAttribute("target")).toBe("_blank");
+  }
+  expect(q("portal-video-status-days-away").textContent).toMatch(/Tap Join at your session time/);
+  expect(q("portal-video-status-now").textContent).toMatch(/It's time/);
+  // Only when the business has no link saved is there nothing to open.
+  expect(q("portal-video-join-no-link").disabled).toBe(true);
+  expect(q("portal-video-status-no-link").textContent).toMatch(/We'll send you the call link/);
+});
+
+test("the card reports the client's live sessions, for the banner at the top of Home", async () => {
+  mine = [session("s-1", { join_url: LINK })];
+  const onSessions = jest.fn();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<PortalVideoSessions dogs={DOGS} onSessions={onSessions} />); });
+  await flush();
+  expect(onSessions).toHaveBeenCalledWith(mine);
 });
 
 test("one waiting to be paid says so and its Pay button pays for THAT booking", async () => {
