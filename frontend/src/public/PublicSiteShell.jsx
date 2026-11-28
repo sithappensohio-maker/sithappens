@@ -130,6 +130,7 @@ export default function PublicSiteShell({ children, testid = "public-site" }) {
                   : <Link key={item.key} to={item.to} className="sh-site-footer__link">{item.label}</Link>
               ))}
               <Link to={accountHref} className="sh-site-footer__link">{accountLabel}</Link>
+              <Link to="/privacy" className="sh-site-footer__link" data-testid="site-footer-privacy">Privacy Policy</Link>
             </div>
           </div>
         </div>

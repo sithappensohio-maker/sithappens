@@ -44,6 +44,7 @@ import ShareCertificate from "./screens/ShareCertificate";
 import PublicShop from "./screens/PublicShop";
 import GuestOrderStatus from "./screens/GuestOrderStatus";
 import PublicHome from "./public/PublicHome";
+import PublicPrivacy from "./public/PublicPrivacy";
 import PublicPhotoSpecial from "./public/PublicPhotoSpecial";
 import PublicTraining from "./public/PublicTraining";
 import { PublicAbout, PublicPhotography, PublicContact } from "./public/PublicPages";
@@ -991,6 +992,8 @@ export default function App() {
       <Route path="/about" element={<AppProviders><PublicAbout /></AppProviders>} />
       <Route path="/photography" element={<AppProviders><PublicPhotography /></AppProviders>} />
       <Route path="/contact" element={<AppProviders><PublicContact /></AppProviders>} />
+      {/* The Privacy Policy: the same page for a visitor and for someone signed in. */}
+      <Route path="/privacy" element={<AppProviders><PublicPrivacy /></AppProviders>} />
       <Route path="/events" element={<AppProviders><PublicEvents /></AppProviders>} />
       <Route path="/events/:slug" element={<AppProviders><PublicEvent /></AppProviders>} />
       <Route path="/photo-specials/:slug" element={<AppProviders><PublicPhotoSpecial /></AppProviders>} />

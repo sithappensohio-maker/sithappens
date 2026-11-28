@@ -7,7 +7,9 @@ import fs from "fs";
 import path from "path";
 import { rootDestination, hoursRows, fmtTime, money, formatLabel, bookingHref, PUBLIC_NAV, ONLINE_SCHOOL_HREF } from "./publicSite";
 
-const read = (...p) => fs.readFileSync(path.join(__dirname, ...p), "utf8");
+// Line endings are not what these tests are about: on Windows, git checks files out with CRLF,
+// and the patterns below (written with \n) then failed on code that had not changed at all.
+const read = (...p) => fs.readFileSync(path.join(__dirname, ...p), "utf8").replace(/\r\n/g, "\n");
 
 describe("rootDestination — the one URL whose meaning depends on who is asking", () => {
   test("auth still loading → loading; any signed-in user → the existing app", () => {
