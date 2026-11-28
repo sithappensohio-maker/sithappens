@@ -23,7 +23,10 @@ Rules:
     changed and the order goes to "needs attention" for a person to refund;
   * an automatic refund is allowed until the session is done. Refunding
     cancels the session and frees its time;
-  * cancelling a paid session puts its order in front of a person to refund.
+  * cancelling a paid session sends the money back to the card by itself
+    (`refund_cancelled`), through the Shop's one refund path. Only when that
+    can't be done (card payments switched off, Stripe unreachable) is the
+    order put in front of a person to refund, as it always used to be.
 
 Every write is safe to repeat: the Shop re-drives fulfilment on a replayed
 webhook and from "Retry Fulfillment".
@@ -181,9 +184,66 @@ async def revoke_line(order: dict, line: dict, attempt_id: str) -> None:
         {"$set": {"lines.$.fulfillment_status": "refunded"}})
 
 
+REFUND_REASON = "Video session cancelled"   # fixed wording: the Shop's refund compares it on a retry
+
+
+async def refund_cancelled(g: dict, booking: dict, user: dict, why: str = "") -> dict:
+    """A session paid for online was cancelled: send the money back to the
+    card it came from. Returns what happened, for the screen to say:
+
+      {"state": "sent",    "amount": 50.0}   Stripe has refunded it
+      {"state": "pending", "amount": 50.0}   Stripe accepted it and will finish shortly
+      {"state": "manual",  "amount": 50.0}   it couldn't be done here; the order is
+                                             flagged for a person (the old behaviour)
+      {"state": "none"}                      nothing was paid online
+
+    The refund itself is the Shop's own (`create_shop_stripe_refund`): same
+    cap, same income reversal, same "once only" key. It can only ever return
+    what this session's line cost, to the card that paid. Never raises: the
+    cancel has already happened and must stand."""
+    v = booking.get("video") or {}
+    order_id, item_id = v.get("paid_order_id"), v.get("paid_item_id")
+    if not order_id:
+        return {"state": "none"}
+    amount = round(float(v.get("paid_amount") or 0), 2)
+    db = g["db"]
+    try:
+        if v.get("refunded"):
+            return {"state": "sent", "amount": amount}
+        if not item_id:
+            raise RuntimeError("the order line that paid for it is not recorded")
+        # A refund try that failed is replayed, not retried, under the same
+        # key — so each new try after a failure gets the next key.
+        tried = await db.stripe_refund_attempts.count_documents(
+            {"shop_order_id": order_id, "status": "failed", "idempotency_key": {"$regex": f"^video_refund:{booking['id']}:"}})
+        body = g["ShopStripeRefundIn"](
+            lines=[g["ShopRefundLineIn"](item_id=item_id, quantity=1)], reason=REFUND_REASON, restock_products=False,
+            idempotency_key=f"video_refund:{booking['id']}:{tried}")
+        out = await g["create_shop_stripe_refund"](order_id, body, user)
+        attempt = out.get("refund_attempt") or {}
+        fresh = await db.stripe_refund_attempts.find_one({"id": attempt.get("id")}, {"_id": 0, "status": 1}) or attempt
+        if fresh.get("status") == "failed":
+            raise RuntimeError("Stripe did not accept the refund")
+        state = "sent" if fresh.get("status") == "succeeded" else "pending"
+        await db.bookings.update_one({"id": booking["id"]}, {"$set": {
+            "video.refund": {"state": state, "amount": amount, "attempt_id": attempt.get("id"), "at": g["now_iso"]()}}})
+        return {"state": state, "amount": amount}
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        g["logger"].warning("video session %s: automatic refund not done (%s); flagging order %s", booking.get("id"), detail, order_id)
+        try:
+            await db.bookings.update_one({"id": booking["id"]}, {"$set": {
+                "video.refund": {"state": "manual", "amount": amount, "note": str(detail)[:300], "at": g["now_iso"]()}}})
+        except Exception:
+            pass
+        await on_cancelled(g, booking, why=" ".join(x for x in (why, f"(It couldn't be refunded automatically: {detail})") if x))
+        return {"state": "manual", "amount": amount}
+
+
 async def on_cancelled(g: dict, booking: dict, why: str = "") -> None:
-    """A paid session was cancelled: the client is owed that money back, so
-    put the order in front of a person. Never blocks the cancel."""
+    """The fallback when a cancelled paid session could not be refunded
+    automatically: the client is owed that money back, so put the order in
+    front of a person. Never blocks the cancel."""
     v = booking.get("video") or {}
     order_id = v.get("paid_order_id")
     if not order_id:

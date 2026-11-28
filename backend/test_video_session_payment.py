@@ -390,7 +390,9 @@ def test_a_late_payment_confirms_only_if_the_time_is_still_free():
 
 # ───────────────────────────── cancelling and refunding a paid one
 
-def test_cancelling_a_paid_session_puts_the_order_in_front_of_a_person():
+def test_cancelling_a_paid_session_that_cannot_be_refunded_here_goes_to_a_person():
+    # No Stripe payment id on this payment, so the automatic refund has nothing to
+    # send back to (the automatic path itself: test_video_session_refund.py).
     with _buyer() as user:
         booked = _book(user, _wednesday())
         order, _, _ = _pay(user, booked)

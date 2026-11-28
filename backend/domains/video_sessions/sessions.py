@@ -337,6 +337,9 @@ def view(g: dict, booking: dict, *, join_url: str, staff: bool, now: Optional[da
         "has_clip": bool(v.get("clip_media_id")), "clip_filename": v.get("clip_filename") or "",
         "clip_size_bytes": int(v.get("clip_size_bytes") or 0),
         "summary": v.get("summary") or "",   # what the trainer wrote FOR the client
+        # Money going back after a cancel: "" · sent · pending · manual (a person must do it).
+        "refund_state": "sent" if v.get("refunded") else str((v.get("refund") or {}).get("state") or ""),
+        "refund_amount": round(float((v.get("refund") or {}).get("amount") or 0), 2),
     }
     if staff:
         out.update({
@@ -635,8 +638,9 @@ async def cancel(g: dict, booking_id: str, user: dict, *, forfeit: bool = False)
     if res.matched_count != 1:
         raise HTTPException(status_code=409, detail="This video session just changed. Refresh and try again.")
     if (booking.get("video") or {}).get("paid"):
+        # The money goes back to the card by itself; `refund` tells the screen how that went.
         from domains.video_sessions import shop_line   # late: shop_line imports this module
-        await shop_line.on_cancelled(g, booking)
+        done["refund"] = await shop_line.refund_cancelled(g, booking, user)
     return done
 
 
@@ -749,7 +753,7 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
       allow_new_time  one more free new time — also reopens a session that
                       was forfeited or closed as missed
       forfeit         close it now and keep the payment (no new time)
-      refund          close it and send its online order for a refund
+      refund          close it and send the payment back to the card
     """
     if action not in OVERRIDES:
         raise HTTPException(status_code=400, detail="Unknown override.")
@@ -796,7 +800,8 @@ async def override(g: dict, booking_id: str, user: dict, *, action: str, reason:
     after = await get(g, booking_id)
     if action == "refund":
         from domains.video_sessions import shop_line   # late: shop_line imports this module
-        await shop_line.on_cancelled(g, after, why=f"The owner chose to refund it: {reason}")
+        await shop_line.refund_cancelled(g, after, user, why=f"The owner chose to refund it: {reason}")
+        after = await get(g, booking_id)   # now carries how the refund went
     return after
 
 
