@@ -15,13 +15,13 @@ import { formatTime12 } from "../../lib/videoSessions";
  * one away). A paid session is booked and paid for by the client in their
  * portal, so there is no "charge later" option here.
  */
-export default function VideoScheduleModal({ canMakeFree, price, onClose, onCreated }) {
+export default function VideoScheduleModal({ canMakeFree, price, presetClientId = "", presetDogId = "", onClose, onCreated }) {
   const [clients, setClients] = useState([]);
   const [dogs, setDogs] = useState([]);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [clientId, setClientId] = useState("");
-  const [dogId, setDogId] = useState("");
+  const [clientId, setClientId] = useState(presetClientId);
+  const [dogId, setDogId] = useState(presetDogId);
   const [when, setWhen] = useState({ date: "", time: "" });
   const [reason, setReason] = useState("");
   const [notes, setNotes] = useState("");
@@ -45,8 +45,8 @@ export default function VideoScheduleModal({ canMakeFree, price, onClose, onCrea
 
   // One dog: pick it for them. A different client: start the dog over.
   useEffect(() => {
-    setDogId(clientDogs.length === 1 ? clientDogs[0].id : "");
-  }, [clientId, clientDogs]);
+    setDogId(clientDogs.some((d) => d.id === presetDogId) ? presetDogId : (clientDogs.length === 1 ? clientDogs[0].id : ""));
+  }, [clientId, clientDogs, presetDogId]);
 
   const ready = canMakeFree && clientId && dogId && when.date && when.time && !saving;
 

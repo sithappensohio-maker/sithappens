@@ -13,23 +13,28 @@ import ModalSurface from "../premium/ModalSurface";
  * straight from that. A <video> tag can't send a login, which is why the
  * link itself carries the permission.
  */
-export default function VideoClipModal({ session, onClose }) {
+export default function VideoClipModal({ session, question, onClose }) {
+  // The video belongs to a session, or to a question a client asked.
+  const about = question || session;
+  const clipUrl = question ? `/video-questions/${question.id}/clip` : `/video-sessions/${session.id}/clip`;
   const [clip, setClip] = useState(null);
   const [error, setError] = useState("");
   const [playError, setPlayError] = useState(false);
 
   useEffect(() => {
     let live = true;
-    api.get(`/video-sessions/${session.id}/clip`)
+    api.get(clipUrl)
       .then((r) => { if (live) setClip(r.data); })
       .catch((e) => { if (live) setError(formatErr(e?.response?.data?.detail) || "Couldn't load the video. Please try again."); });
     return () => { live = false; };
-  }, [session.id]);
+  }, [clipUrl]);
 
   return (
-    <ModalSurface title={`Video from ${session.client_name || session.dog_name}`} onClose={onClose} maxWidth="max-w-2xl" testId="video-clip-modal">
+    <ModalSurface title={`Video from ${about.client_name || about.dog_name}`} onClose={onClose} maxWidth="max-w-2xl" testId="video-clip-modal">
       <p className="text-[14px] text-shTextMuted mb-3">
-        {session.dog_name} · session on {session.date_label} at {formatTime12(session.time)}
+        {question
+          ? `${question.dog_name} · sent with their question`
+          : `${session.dog_name} · session on ${session.date_label} at ${formatTime12(session.time)}`}
         {clip?.size_bytes ? ` · ${formatBytes(clip.size_bytes)}` : ""}
       </p>
       {error && <p className="text-[14px] text-red-400" role="alert" data-testid="video-clip-error">{error}</p>}

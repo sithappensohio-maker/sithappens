@@ -9,6 +9,7 @@ import { accentRgb } from "../premium/tokens";
 import VideoBookModal, { payForVideoSession } from "./VideoBookModal";
 import VideoMoveModal from "./VideoMoveModal";
 import VideoClipModal from "./VideoClipModal";
+import VideoQuestionModal from "./VideoQuestionModal";
 import { addDaysISO, todayISO } from "../../lib/date";
 import { clipProblem, formatBytes, uploadClip } from "../../lib/videoClipUpload";
 
@@ -28,6 +29,9 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
   const [info, setInfo] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [past, setPast] = useState([]);
+  const [questions, setQuestions] = useState([]);   // "I need help" questions this client has sent
+  const [asking, setAsking] = useState(false);
+  const [watchingQuestion, setWatchingQuestion] = useState(null);
   const [watching, setWatching] = useState(null);
   const [uploadingId, setUploadingId] = useState("");
   const [uploadPct, setUploadPct] = useState(0);   // how much of the clip has gone up, 0-100
@@ -41,7 +45,7 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
   const load = useCallback(() => {
     api.get("/video-sessions/info").then((r) => setInfo(r.data)).catch(() => setInfo(null));
     api.get("/portal/video-sessions")
-      .then((r) => { setSessions(r.data?.sessions || []); setPast(r.data?.past || []); })
+      .then((r) => { setSessions(r.data?.sessions || []); setPast(r.data?.past || []); setQuestions(r.data?.questions || []); })
       .catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -132,7 +136,7 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
   };
 
   if (!info) return null;
-  if (!info.available && sessions.length === 0 && past.length === 0) return null;
+  if (!info.available && sessions.length === 0 && past.length === 0 && questions.length === 0) return null;
   const orange = accentRgb("orange");
 
   return (
@@ -146,11 +150,21 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
           </p>
         </div>
         {info.available && (
-          <PremiumButton variant="cyan" type="button" onClick={() => setBooking({ dogId: "" })} data-testid="portal-video-book">
-            <i className="fas fa-plus" />Book a session
-          </PremiumButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <PremiumButton variant="cyan" type="button" onClick={() => setBooking({ dogId: "" })} data-testid="portal-video-book">
+              <i className="fas fa-plus" />Book a session
+            </PremiumButton>
+            <PremiumButton variant="secondary" type="button" onClick={() => setAsking(true)} data-testid="portal-video-ask">
+              <i className="fas fa-circle-question" />I need help
+            </PremiumButton>
+          </div>
         )}
       </div>
+      {info.available && (
+        <p className="text-[13px] text-shTextMuted mt-2">
+          Not sure you need a full session? Tap "I need help", tell us what's going on, and your trainer will answer.
+        </p>
+      )}
 
       {sessions.length > 0 && (
         <div className="mt-4 space-y-2" data-testid="portal-video-list">
@@ -268,6 +282,47 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
         </div>
       )}
 
+      {questions.length > 0 && (
+        <div className="mt-5" data-testid="portal-video-questions">
+          <p className="text-[13px] font-black uppercase tracking-widest text-shTextMuted">Your questions</p>
+          <div className="mt-2 space-y-2">
+            {questions.map((q) => (
+              <div key={q.id} data-testid={`portal-video-question-${q.id}`} className="rounded-xl border border-shBorder p-3">
+                <p className="text-[14px] text-shTextMuted">{q.dog_name} · asked {String(q.created_at || "").slice(0, 10)}</p>
+                <p className="text-[15px] text-shText mt-1 whitespace-pre-wrap">{q.message}</p>
+                {q.has_clip && (
+                  <p className="text-[14px] text-shTextMuted mt-2">
+                    <i className="fas fa-film mr-2" />Video sent: {q.clip_filename}
+                    <button type="button" onClick={() => setWatchingQuestion(q)} data-testid={`portal-video-question-watch-${q.id}`}
+                            className="ml-3 underline text-shText">Watch</button>
+                  </p>
+                )}
+                <div className="mt-2" data-testid={`portal-video-question-status-${q.id}`}>
+                  {q.reply ? (
+                    <p className="text-[15px] text-shText whitespace-pre-wrap"><span className="text-shTextMuted">Our answer: </span>{q.reply}</p>
+                  ) : q.session ? null : q.open ? (
+                    <p className="text-[14px]" style={{ color: `rgb(${orange})` }}>We've got it. Your trainer will answer here and by email.</p>
+                  ) : (
+                    <p className="text-[14px] text-shTextMuted">We followed up with you about this one directly.</p>
+                  )}
+                  {q.session && (
+                    <p className="text-[15px] text-shText mt-1">
+                      <i className="fas fa-video text-shSecondary mr-2" />We booked you a video session for {q.session.date_label} at {q.session.time_label}.
+                    </p>
+                  )}
+                  {q.reply && q.suggest_session && !q.session && info.available && (
+                    <PremiumButton variant="cyan" type="button" className="mt-2" onClick={() => setBooking({ dogId: q.dog_id })}
+                                   data-testid={`portal-video-question-book-${q.id}`}>
+                      <i className="fas fa-plus" />Book a session
+                    </PremiumButton>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {past.length > 0 && (
         <div className="mt-5" data-testid="portal-video-past">
           <p className="text-[13px] font-black uppercase tracking-widest text-shTextMuted">Past sessions</p>
@@ -309,6 +364,19 @@ export default function PortalVideoSessions({ dogs = [], onChanged }) {
         />
       )}
       {watching && <VideoClipModal session={watching} onClose={() => setWatching(null)} />}
+      {watchingQuestion && <VideoClipModal question={watchingQuestion} onClose={() => setWatchingQuestion(null)} />}
+      {asking && (
+        <VideoQuestionModal
+          info={info}
+          dogs={dogs}
+          onSent={() => load()}
+          onClose={(result) => {
+            setAsking(false);
+            if (result === "sent") toast.success("Sent. Your trainer will answer here and by email.");
+            load();
+          }}
+        />
+      )}
       {booking && (
         <VideoBookModal
           info={info}

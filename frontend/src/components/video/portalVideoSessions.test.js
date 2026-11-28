@@ -34,7 +34,7 @@ const session = (id, extra = {}) => ({
 const GRID = { date: "2031-05-05", closed: false, duration_minutes: 60, slots: [{ time: "10:00", available: true }, { time: "10:30", available: false }] };
 const DOGS = [{ id: "d-1", name: "Biscuit" }];
 
-let info, mine, past, root, host, bookReply, checkoutReply;
+let info, mine, past, asked, root, host, bookReply, checkoutReply;
 const q = (testid) => document.body.querySelector(`[data-testid="${testid}"]`);
 const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
 const posts = (url) => api.post.mock.calls.filter((c) => c[0] === url);
@@ -51,6 +51,7 @@ beforeEach(() => {
   info = INFO;
   mine = [];
   past = [];
+  asked = [];
   bookReply = () => Promise.resolve({ data: { ...session("b-1", { state: "awaiting_payment", paid: false }), pay: { kind: "video_session", ref_id: "vs:b-1", amount: 50 } } });
   checkoutReply = () => Promise.resolve({ data: { url: "https://checkout.stripe.com/pay/abc", order_id: "o-1" } });
   mockConfirm.mockReset();
@@ -62,7 +63,7 @@ beforeEach(() => {
   api.delete.mockReset();
   api.get.mockImplementation((url) => {
     if (url === "/video-sessions/info") return Promise.resolve({ data: info });
-    if (url === "/portal/video-sessions") return Promise.resolve({ data: { sessions: mine, past } });
+    if (url === "/portal/video-sessions") return Promise.resolve({ data: { sessions: mine, past, questions: asked } });
     if (url === "/video-sessions/slots") return Promise.resolve({ data: GRID });
     return Promise.resolve({ data: {} });
   });
@@ -70,6 +71,8 @@ beforeEach(() => {
     if (url === "/portal/video-sessions") return bookReply();
     if (url === "/shop/checkout") return checkoutReply();
     if (url === "/portal/video-sessions/s-1/clip/uploads") return Promise.resolve({ data: { upload_id: "up1", chunk_bytes: 8 * 1024 * 1024 } });
+    if (url === "/portal/video-questions") return Promise.resolve({ data: { id: "q-1", dog_name: "Biscuit", open: true } });
+    if (url === "/portal/video-questions/q-1/clip/uploads") return Promise.resolve({ data: { upload_id: "upq", chunk_bytes: 8 * 1024 * 1024 } });
     return Promise.resolve({ data: {} });
   });
   api.delete.mockResolvedValue({ data: { ok: true } });
@@ -301,4 +304,106 @@ test("with booking turned off, past sessions still show but offer no Book anothe
   await mount();
   expect(q("portal-video-past-p-1")).not.toBeNull();
   expect(q("portal-video-again-p-1")).toBeNull();
+});
+
+const typeInto = async (testid, text) => {
+  const el = q(testid);
+  const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const PROBLEM = "He barks and lunges at the door every time the bell rings.";
+const aQuestion = (id, extra = {}) => ({
+  id, dog_id: "d-1", dog_name: "Biscuit", message: PROBLEM, open: true, answered: false, reply: "", suggest_session: false,
+  session: null, has_clip: false, created_at: "2031-05-01T10:00:00+00:00", ...extra,
+});
+
+test("I need help sends a question about the dog, and needs more than a word or two", async () => {
+  await mount();
+  await act(async () => { q("portal-video-ask").click(); });
+  await flush();
+  await typeInto("video-question-message", "help");
+  expect(q("video-question-send").disabled).toBe(true);
+  await typeInto("video-question-message", `  ${PROBLEM}  `);
+  await act(async () => { q("video-question-send").click(); });
+  await flush();
+  expect(posts("/portal/video-questions")).toEqual([["/portal/video-questions", { dog_id: "d-1", message: PROBLEM }]]);
+  expect(api.put).not.toHaveBeenCalled();          // no video picked: nothing uploaded
+  expect(q("video-question-modal")).toBeNull();    // sent: the form closes
+});
+
+test("a video picked with the question goes up after the question is saved, to that question", async () => {
+  await mount();
+  await act(async () => { q("portal-video-ask").click(); });
+  await flush();
+  await typeInto("video-question-message", PROBLEM);
+  await pickFile("video-question-file-input", video(10, "video/quicktime", "doorbell.mov"));
+  expect(q("video-question-file").textContent).toMatch(/doorbell.mov \(10 MB\)/);
+  await act(async () => { q("video-question-send").click(); });
+  for (let i = 0; i < 6; i++) await flush();
+  const order = api.post.mock.calls.map((c) => c[0]);
+  expect(order.indexOf("/portal/video-questions")).toBeLessThan(order.indexOf("/portal/video-questions/q-1/clip/uploads"));
+  expect(api.put.mock.calls.map((c) => c[0])).toEqual([
+    "/portal/video-questions/q-1/clip/uploads/upq/chunks/0",
+    `/portal/video-questions/q-1/clip/uploads/upq/chunks/${8 * MB}`,
+  ]);
+  expect(posts("/portal/video-questions/q-1/clip/uploads/upq/finish")).toHaveLength(1);
+  expect(q("video-question-modal")).toBeNull();
+});
+
+test("if the video fails, the question is still sent and the video can be tried again without asking twice", async () => {
+  api.put.mockRejectedValue({ response: { status: 409, data: { detail: "This changed while the video was uploading." } } });
+  await mount();
+  await act(async () => { q("portal-video-ask").click(); });
+  await flush();
+  await typeInto("video-question-message", PROBLEM);
+  await pickFile("video-question-file-input", video(10));
+  await act(async () => { q("video-question-send").click(); });
+  for (let i = 0; i < 6; i++) await flush();
+  expect(q("video-question-sent")).not.toBeNull();
+  expect(q("video-question-error").textContent).toMatch(/Your question was sent, but the video didn't finish/);
+  expect(q("video-question-send").textContent).toMatch(/Try the video again/);
+  api.put.mockResolvedValue({ data: { ok: true } });
+  await act(async () => { q("video-question-send").click(); });
+  for (let i = 0; i < 6; i++) await flush();
+  expect(posts("/portal/video-questions")).toHaveLength(1);    // asked once
+  expect(q("video-question-modal")).toBeNull();
+});
+
+test("a file over the limit is refused in the question form before anything is sent", async () => {
+  await mount();
+  await act(async () => { q("portal-video-ask").click(); });
+  await flush();
+  await pickFile("video-question-file-input", video(1500));
+  expect(q("video-question-file-error").textContent).toMatch(/most we can take is 1\.0 GB/);
+  expect(q("video-question-file")).toBeNull();
+});
+
+test("the client sees where each question stands", async () => {
+  asked = [
+    aQuestion("waiting"),
+    aQuestion("answered", { open: false, answered: true, reply: "Teach a mat routine.", suggest_session: true }),
+    aQuestion("booked", { open: false, answered: true, session: { id: "b-9", date_label: "Mon, May 5, 2031", time_label: "2:30 PM" } }),
+    aQuestion("closed", { open: false }),
+  ];
+  await mount();
+  expect(q("portal-video-question-status-waiting").textContent).toMatch(/We've got it/);
+  expect(q("portal-video-question-status-answered").textContent).toMatch(/Our answer: Teach a mat routine\./);
+  expect(q("portal-video-question-status-booked").textContent).toMatch(/We booked you a video session for Mon, May 5, 2031 at 2:30 PM/);
+  expect(q("portal-video-question-status-closed").textContent).toMatch(/followed up with you about this one directly/);
+  expect(q("portal-video-question-book-waiting")).toBeNull();
+  await act(async () => { q("portal-video-question-book-answered").click(); });   // the answer suggested a session
+  await flush();
+  expect(q("video-book-dog").value).toBe("d-1");
+});
+
+test("questions still show after booking is turned off, but nothing new can be asked", async () => {
+  info = { ...INFO, available: false };
+  asked = [aQuestion("answered", { open: false, answered: true, reply: "Teach a mat routine.", suggest_session: true })];
+  await mount();
+  expect(q("portal-video-question-answered")).not.toBeNull();
+  expect(q("portal-video-ask")).toBeNull();
+  expect(q("portal-video-question-book-answered")).toBeNull();
 });
