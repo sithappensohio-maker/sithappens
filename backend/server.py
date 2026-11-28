@@ -89,6 +89,7 @@ from domains.school import ownership as school_ownership, curriculum_moves, stru
 from domains.school import removal as training_removal
 from domains.video_sessions import sessions as video_sessions_domain   # video calls: a booking with no dog on site
 from domains.video_sessions import shop_line as video_session_shop     # ...and its online payment, a Shop basket line
+from domains.video_sessions import clips as video_session_clips        # ...and the videos clients send with one
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -30954,6 +30955,9 @@ def _scheduler_jobs() -> List[job_scheduler.Job]:
         ("school_enrollment_mirror_sync", lambda: _run_once_per_business_day(school_mirror.SYNC_JOB, lambda: school_mirror.sync(db))),  # School HQ's copy (audit #54)
         # Queued Printify production orders — a no-op whenever PRINTIFY_API_KEY isn't set.
         ("printify_outbox", lambda: printify_client.process_outbox(db)),
+        # Clients' session videos past their keep time, and uploads nobody finished. It used to
+        # run only when someone opened Video Sessions, so an unvisited screen meant a filling disk.
+        ("video_clip_prune", lambda: _run_once_per_business_day("video_clip_prune", lambda: video_session_clips.prune(globals()))),
     ]
 
 

@@ -87,6 +87,11 @@ JOIN_LATE_MINUTES = 60         # ...and this long after the session's end
 HOLD_MINUTES = 15              # an unpaid client booking keeps its time this long to reach the card page
 HOLD_PAST_CARD_PAGE_SECONDS = 600   # ...and, once there, this long past the card page's own expiry
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+# How long a client's video is kept after its session is over (or its
+# question answered) — the owner's choice in Setup. Videos are big files and
+# are not in the nightly backup (clips.py says why), so this is also how
+# much disk they are allowed to take.
+CLIP_KEEP_CHOICES = (30, 90, 180, 365)
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _log = logging.getLogger(__name__)
@@ -126,7 +131,17 @@ def default_hours() -> dict:
 def default_settings() -> dict:
     """Settings → video_sessions. No join link yet, so nothing is offered to
     clients until the owner saves one."""
-    return {"enabled": True, "join_url": "", "min_lead_hours": 12, "max_advance_days": 60, "hours": default_hours()}
+    return {"enabled": True, "join_url": "", "min_lead_hours": 12, "max_advance_days": 60, "hours": default_hours(),
+            "clip_keep_days": CLIP_KEEP_CHOICES[0]}
+
+
+def clean_keep_days(raw: Any) -> int:
+    """One of the offered choices; anything else is the shortest."""
+    try:
+        days = int(raw)
+    except (TypeError, ValueError):
+        return CLIP_KEEP_CHOICES[0]
+    return days if days in CLIP_KEEP_CHOICES else CLIP_KEEP_CHOICES[0]
 
 
 def config(settings: Optional[dict]) -> dict:
@@ -139,6 +154,7 @@ def config(settings: Optional[dict]) -> dict:
         "min_lead_hours": _int(saved.get("min_lead_hours"), 12, 0, 24 * 30),
         "max_advance_days": _int(saved.get("max_advance_days"), 60, 1, 365),
         "hours": hours,
+        "clip_keep_days": clean_keep_days(saved.get("clip_keep_days")),
         # Whether each session gets a Meet link of its own (Google connected:
         # meet.py). Not a saved setting; `live_config` fills it in.
         "own_links": False,
@@ -191,6 +207,7 @@ async def save_settings(g: dict, body: dict) -> dict:
         "min_lead_hours": _int(body.get("min_lead_hours"), 12, 0, 24 * 30),
         "max_advance_days": _int(body.get("max_advance_days"), 60, 1, 365),
         "hours": clean_hours(body.get("hours")),
+        "clip_keep_days": clean_keep_days(body.get("clip_keep_days")),
     }
     await g["db"].settings.update_one({"id": "global"}, {"$set": {"video_sessions": cfg}})
     return cfg

@@ -18,6 +18,7 @@ class VideoSettingsIn(BaseModel):
     min_lead_hours: int = Field(default=12, ge=0, le=720)
     max_advance_days: int = Field(default=60, ge=1, le=365)
     hours: dict = Field(default_factory=dict)
+    clip_keep_days: int = Field(default=30, ge=1, le=3650)   # one of sessions.CLIP_KEEP_CHOICES
 
 
 class VideoPayIn(BaseModel):
@@ -341,6 +342,7 @@ def register_video_session_routes(*, api, server_globals: dict) -> dict:
         return {**cfg, "price": sessions.price_of(svc), "duration_minutes": sessions.minutes_of(svc),
                 "service_active": svc.get("active") is not False,
                 "open_to_clients": sessions.open_to_clients(cfg, svc),
+                "clip_keep_choices": list(sessions.CLIP_KEEP_CHOICES),
                 "meet": await meet.status(g)}   # Google connection: facts only, never the key
 
     @api.get("/admin/video-sessions/settings")
