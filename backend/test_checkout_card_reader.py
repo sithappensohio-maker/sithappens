@@ -599,3 +599,29 @@ def test_a_charge_used_on_a_register_sale_cannot_pay_for_a_checkout():
         assert run(server.db.booking_checkout_stripe_terminal_claims.find_one({"payment_intent_id": "pi_test1"})) is None
     finally:
         run(server.db.stripe_terminal_payment_claims.delete_many({"payment_intent_id": "pi_test1"}))
+
+
+def test_a_short_daycare_visit_is_shown_the_half_day_price_the_server_charges():
+    """Sweep finding 9 (2026-11-29): a daycare dog here five hours or less is
+    charged the half-day rate, but the checkout screen showed the full day — so
+    the reader was charged the full day and the checkout refused."""
+    svc = _daycare_service(40.0)
+    cid, did = _family()
+    _made["clients"].append(cid)
+    _made["dogs"].append(did)
+    bid = _visit(svc, did, hours=3)
+    preview = run(server.checkout_group_preview(bid, OWNER))
+    [row] = preview["bookings"]
+    assert row["daycare_half_day"] is True
+    shown = float(row["checkout_preview_total"]) + float(row["checkout_preview_modifier"])
+    assert shown == 20.0, "half of the $40 day"
+    fake = _FakeStripe({"pi_test1": {"status": "succeeded", "amount_received": int(round(shown * 100))}})
+    with _terminal_enabled(), patch.object(server, "stripe", fake):
+        run(server.check_out(bid, _reader_checkout(), OWNER))
+    assert _row(bid)["actual_price"] == shown
+
+
+def test_a_full_daycare_day_is_not_marked_half():
+    bid, _ = _setup_visit(40.0)   # checked in eight hours ago
+    [row] = run(server.checkout_group_preview(bid, OWNER))["bookings"]
+    assert row["daycare_half_day"] is False and float(row["checkout_preview_total"]) == 40.0

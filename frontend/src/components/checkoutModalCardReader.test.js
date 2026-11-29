@@ -404,6 +404,20 @@ test("with a card already charged, the payment method can't be switched away fro
   expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
 });
 
+// Sweep finding 9 (2026-11-29): a short daycare visit is charged the half-day
+// rate by the server; the screen showed (and charged the reader) the full day.
+test("a short daycare visit shows and charges the half-day price", async () => {
+  mockTerminal();
+  api.get.mockImplementation((url) => (String(url).includes("checkout-group-preview")
+    ? Promise.resolve({ data: { bookings: [{ ...BOOKING, checked_in_at: "2026-09-19T12:00:00Z",
+        checkout_preview_total: 20, checkout_preview_discount: 0, checkout_preview_modifier: 0, daycare_half_day: true }] } })
+    : GET()(url)));
+  await mount();
+  expect(q("checkout-half-day")).toBeTruthy();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  expect(q("checkout-terminal-charge-stay").textContent).toContain("20.00");
+});
+
 // Sweep findings 7 and 8 (2026-11-29): a household's other dogs.
 test("a household leaving early tells the server to charge the other dogs their early prices", async () => {
   mockTerminal();

@@ -21,6 +21,26 @@ def _g(name: str):
     return _server_globals[name]
 
 
+def _half_day_base(row: dict, base: float, settings: dict, left_at: str) -> float:
+    """A daycare visit's base at the half-day rate when the dog was here no longer
+    than the half-day limit — the same rule check_out applies to the booked
+    estimate when no price is typed, so the screen shows what is charged."""
+    if row.get("service_type") != "daycare" or not row.get("checked_in_at") or base <= 0:
+        return base
+    rules = settings.get("booking_rules") or {}
+    if not bool(rules.get("stay_pricing_enabled", True)):
+        return base
+    try:
+        dt = _g("datetime")
+        hours = (dt.fromisoformat(str(left_at).replace("Z", "+00:00"))
+                 - dt.fromisoformat(str(row["checked_in_at"]).replace("Z", "+00:00"))).total_seconds() / 3600.0
+    except Exception:
+        return base
+    if max(0.0, hours) <= float(rules.get("daycare_half_day_max_hours", 5)):
+        return round(base * float(rules.get("half_day_pct", 50)) / 100.0, 2)
+    return base
+
+
 def build(server_globals: dict) -> dict:
     """Define the four preview handlers against the server globals and return them."""
     configure(server_globals=server_globals)
@@ -182,6 +202,7 @@ def build(server_globals: dict) -> dict:
             base_preview = await _g("discount_preview")(booking_id, {})
             base_amount = float(base_preview.get("preview_base_price") or 0)
         checkout_ts = _g("booking_reopen").pricing_ts(booking, _g("now_iso")())
+        base_amount = _half_day_base(booking, base_amount, settings, checkout_ts)   # a short daycare visit is surcharged on its half-day price
         result = _g("_money_modifier_breakdown")(booking, base_amount, settings, checkout_ts)
         # An early checkout's own surcharge, on the nights stayed, for the screen
         # to show when the early price is the one charged.
@@ -255,7 +276,13 @@ def build(server_globals: dict) -> dict:
                 )
                 total = round(float(quote.get("unit_price") or 0) * float(quote.get("units") or 1) + addons, 2)
             base = max(0.0, round(total - addons, 2))
-            pre_applied = bool((row.get("multi_dog_discount") or {}).get("pre_applied")) or _g("group_rank").group_priced(row)
+            # A daycare dog here no longer than the half-day limit is charged the
+            # half-day rate (check_out does this when no price is typed).
+            full_day_base = base
+            base = _half_day_base(row, base, settings, _g("booking_reopen").pricing_ts(row, _g("now_iso")()))
+            if base != full_day_base:
+                total = round(base + addons, 2)
+            pre_applied =bool((row.get("multi_dog_discount") or {}).get("pre_applied")) or _g("group_rank").group_priced(row)
             predicted_discount = 0.0
             if (prior_completed + idx) > 0 and not pre_applied:
                 predicted_discount = _g("_discount_amount_for_extra_dogs")(base, cfg, additional_dogs=1)
@@ -263,6 +290,7 @@ def build(server_globals: dict) -> dict:
             out = dict(row)
             out["checkout_preview_total"] = row_total
             out["checkout_preview_discount"] = round(predicted_discount, 2)
+            out["daycare_half_day"] = base != full_day_base
             # A dog leaving early in a household that leaves together: its total at the
             # early price (the same quote a single dog gets), None when it is not leaving early.
             early = await early_stay_quote(row)
@@ -293,6 +321,7 @@ def build(server_globals: dict) -> dict:
                 boarding_auto = await _g("_boarding_auto_base")(row, settings)
                 if boarding_auto > 0:
                     modifier_base = boarding_auto
+                modifier_base = _half_day_base(row, modifier_base, settings, checkout_ts)
                 if modifier_base <= 0:
                     modifier_base = base
                 discounted_here = (prior_completed + idx) > 0 and not pre_applied

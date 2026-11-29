@@ -2382,6 +2382,11 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
                 Extra stay · ${extraNightsCharge.toFixed(2)}
               </p>
             )}
+            {!useCredits && basePrice === "" && checkoutBookings.some((row) => row.daycare_half_day) && (
+              <p className="text-[12px] uppercase tracking-widest text-shBlue font-black" data-testid="checkout-half-day">
+                Half day · short visit, charged at the half-day rate
+              </p>
+            )}
             {Math.abs(moneyModifierTotal + groupOtherModifierTotal) > 0.001 && (
               <p className="text-[12px] uppercase tracking-widest text-purple-300 font-black" data-testid="checkout-money-modifiers">
                 {modifierPreview?.seasonal_label || (modifierLateFee > 0 ? "Late pickup / pricing rule" : "Pricing rule")}{Math.abs(groupOtherModifierTotal) > 0.001 ? " (all dogs)" : ""} · {moneyModifierTotal + groupOtherModifierTotal >= 0 ? "+" : "−"}${Math.abs(moneyModifierTotal + groupOtherModifierTotal).toFixed(2)}
