@@ -352,3 +352,54 @@ test("a household on a holiday charges the reader every dog's holiday rate", asy
   expect(q("checkout-terminal-charge-stay").textContent).toContain("75.00");
   expect(q("checkout-money-modifiers").textContent).toContain("15.00");
 });
+
+// Sweep finding 4 (2026-11-29): the total changing after the card was charged
+// used to throw the charge away and ask for the card again (a double charge).
+const setInput = async (id, value) => {
+  const el = q(id);
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+  await act(async () => { setter.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); });
+  await settle();
+};
+const refusingCheckout = () => {
+  let n = 0;
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path) === "/pos/terminal/charges") { n += 1; return Promise.resolve({ data: { payment_intent_id: n === 1 ? "pi_test123" : "pi_second", status: "processing" } }); }
+    if (String(path).includes("/check-out")) return Promise.reject({ response: { status: 400, data: { detail: "Open the register first." } } });
+    return Promise.resolve({ data: {} });
+  });
+};
+
+test("a total that changes after the card was charged keeps the charge and offers refund-then-recharge", async () => {
+  refusingCheckout();
+  await mount();
+  await payOnReader();                               // $40 charged; the checkout itself is refused
+  expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
+
+  await setInput("checkout-base-price", "45");       // the amount due is now $45
+  expect(q("checkout-terminal-mismatch-stay").textContent).toContain("40.00");
+  expect(q("checkout-terminal-mismatch-stay").textContent).toContain("45.00");
+  expect(q("checkout-terminal-charge-stay")).toBeFalsy();   // never a plain "charge again" over a card already charged
+  expect(q("confirm-checkout").disabled).toBe(true);
+  expect(q("confirm-checkout").textContent).toContain("Sort out the card payment");
+
+  await setInput("checkout-base-price", "40");       // put back: the same charge is good again
+  expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
+  expect(q("confirm-checkout").disabled).toBe(false);
+
+  await setInput("checkout-base-price", "45");
+  await click("checkout-terminal-swap-stay");
+  expect(posted.some((p) => p.path === "/pos/terminal/charges/pi_test123/refund-unused")).toBe(true);
+  const charges = posted.filter((p) => p.path === "/pos/terminal/charges");
+  expect(charges.map((p) => p.body.amount)).toEqual([40, 45]);   // the old one refunded first, then the right amount
+});
+
+test("with a card already charged, the payment method can't be switched away from the reader", async () => {
+  refusingCheckout();
+  await mount();
+  await payOnReader();
+  await setSelect("checkout-pay-method", "cash");
+  expect(q("checkout-pay-method").value).toBe("stripe_terminal");
+  expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
+});

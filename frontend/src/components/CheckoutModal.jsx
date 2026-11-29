@@ -68,6 +68,20 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix }) {
     } catch { setFound("error"); }
   };
   useEffect(() => { setFound(null); }, [amount]);
+  const [swapping, setSwapping] = useState(false);
+  const [swapErr, setSwapErr] = useState("");
+  const swap = async () => {
+    if (swapping || !c?.paymentIntentId) return;
+    setSwapping(true); setSwapErr("");
+    try {
+      await api.post(`/pos/terminal/charges/${c.paymentIntentId}/refund-unused`);
+      charge.reset();
+      if (amount > 0) charge.start(amount);
+    } catch (e) {
+      setSwapErr(e?.response?.data?.detail || "Could not refund the card. Try again in a moment.");
+    }
+    setSwapping(false);
+  };
   if (!c) {
     return (
       <div className="space-y-1.5">
@@ -101,6 +115,29 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix }) {
             </button>
           </div>
         ))}
+      </div>
+    );
+  }
+  if (c.phase === "succeeded" && Math.abs(c.amount - amount) > 0.005) {
+    // The total changed after the card was charged. The charge is the
+    // customer's money: it is given back before the right amount is charged.
+    const was = `$${c.amount.toFixed(2)}`;
+    const now = `$${amount.toFixed(2)}`;
+    return (
+      <div className="rounded-lg border border-shOrange/50 bg-shOrange/5 p-2.5 space-y-1.5" data-testid={`checkout-terminal-mismatch-${testIdSuffix}`}>
+        <p className="text-[13px] text-shOrange font-black">
+          The card was charged {was}, but {amount > 0 ? `the amount due is now ${now}` : "nothing is due on the card now"}.
+        </p>
+        <p className="text-[12px] text-gray-300">
+          {amount > 0
+            ? `Refund the ${was} to the card, then charge ${now}. Or change the checkout back so ${was} is due.`
+            : `Refund the ${was} to the card, or change the checkout back so it is due.`}
+        </p>
+        {swapErr && <p className="text-[12px] text-red-400 font-black">{swapErr}</p>}
+        <button type="button" onClick={swap} disabled={swapping} data-testid={`checkout-terminal-swap-${testIdSuffix}`}
+                className="text-[11px] font-black uppercase tracking-widest text-shGreen disabled:opacity-50">
+          {swapping ? "Refunding…" : amount > 0 ? `Refund ${was} and charge ${now}` : `Refund ${was} to the card`}
+        </button>
       </div>
     );
   }
@@ -900,9 +937,19 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // between "paid now" and "on the tab").
   const stayChargeAmount = (payPickerShown && !goodsOnlyPayment && chargedToday > 0.005) ? chargedToday : 0;
   const goodsChargeAmount = (shopLines.length > 0 && shopTotal > 0.005) ? shopTotal : 0;
-  const stayChargeOk = stayChargeAmount <= 0 || stayCharge.charge?.phase === "succeeded";
-  const goodsChargeOk = goodsChargeAmount <= 0 || goodsCharge.charge?.phase === "succeeded";
-  const terminalReady = payMethod !== "stripe_terminal" || (stayChargeOk && goodsChargeOk);
+  // A charge counts only when it went through for exactly what is due now. A
+  // card charged for a different amount (the total changed afterwards) is real
+  // money that is neither dropped nor used: it holds the checkout until staff
+  // refund it and charge the right amount (see TerminalChargeControl).
+  const chargeFits = (c, amount) => c?.phase === "succeeded" && Math.abs(c.amount - amount) <= 0.005;
+  const stayChargeOk = stayChargeAmount <= 0 ? stayCharge.charge?.phase !== "succeeded" : chargeFits(stayCharge.charge, stayChargeAmount);
+  const goodsChargeOk = goodsChargeAmount <= 0 ? goodsCharge.charge?.phase !== "succeeded" : chargeFits(goodsCharge.charge, goodsChargeAmount);
+  const cardHeld = stayCharge.charge?.phase === "succeeded" || goodsCharge.charge?.phase === "succeeded";
+  const cardHeldAmount = (stayCharge.charge?.phase === "succeeded" ? stayCharge.charge.amount : 0)
+    + (goodsCharge.charge?.phase === "succeeded" ? goodsCharge.charge.amount : 0);
+  const terminalReady = payMethod !== "stripe_terminal" ? !cardHeld : (stayChargeOk && goodsChargeOk);
+  const cardNeedsSorting = (stayCharge.charge?.phase === "succeeded" && !chargeFits(stayCharge.charge, stayChargeAmount))
+    || (goodsCharge.charge?.phase === "succeeded" && !chargeFits(goodsCharge.charge, goodsChargeAmount));
 
   // If something changes the amount due AFTER a reader charge already
   // succeeded (an add-on removed, a price edited), that charge no longer
@@ -912,16 +959,16 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // amount_received), but resetting here gives a clear reason immediately
   // instead of a refusal after tapping Complete.
   useEffect(() => {
+    // (The charge is kept: it is the customer's money. The payment section
+    // says what to do — refund it and charge the right amount.)
     if (stayCharge.charge?.phase === "succeeded" && Math.abs(stayCharge.charge.amount - stayChargeAmount) > 0.005) {
-      stayCharge.reset();
-      toast("The amount due changed — charge the card again.");
+      toast("The amount due changed after the card was charged. See the payment section.");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stayChargeAmount]);
   useEffect(() => {
     if (goodsCharge.charge?.phase === "succeeded" && Math.abs(goodsCharge.charge.amount - goodsChargeAmount) > 0.005) {
-      goodsCharge.reset();
-      toast("The amount due for the goods changed — charge the card again.");
+      toast("The amount due for the goods changed after the card was charged. See the payment section.");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [goodsChargeAmount]);
@@ -1906,7 +1953,15 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
             </p>
           )}
           {payPickerShown && (
-            <select value={payMethod} onChange={(e)=>setPayMethod(e.target.value)} data-testid="checkout-pay-method"
+            <select value={payMethod} data-testid="checkout-pay-method"
+                    onChange={(e)=>{
+                      // A card already charged on the reader is never left behind by switching method.
+                      if (cardHeld && e.target.value !== "stripe_terminal") {
+                        toast.error(`A card was already charged $${cardHeldAmount.toFixed(2)}. Refund it below before paying another way.`);
+                        return;
+                      }
+                      setPayMethod(e.target.value);
+                    }}
                     className="w-full bg-bgPanel border border-bgHover rounded p-2 text-white text-sm mb-3">
               <option value="cash">Cash</option><option value="card">Card</option>
               {/* Partial/tab mode can't be split against one real card
@@ -1915,12 +1970,12 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
               <option value="venmo">Venmo</option><option value="paypal">PayPal</option><option value="check">Check</option><option value="other">Other</option><option value="gift_card">Gift Card</option>
             </select>
           )}
-          {payMethod === "stripe_terminal" && payPickerShown && (
+          {((payMethod === "stripe_terminal" && payPickerShown) || cardHeld) && (
             <div className="mb-3 space-y-2" data-testid="checkout-terminal-tender">
-              {stayChargeAmount > 0 && (
+              {(stayChargeAmount > 0 || stayCharge.charge?.phase === "succeeded") && (
                 <TerminalChargeControl label="Charge the stay" amount={stayChargeAmount} charge={stayCharge} testIdSuffix="stay" />
               )}
-              {goodsChargeAmount > 0 && (
+              {(goodsChargeAmount > 0 || goodsCharge.charge?.phase === "succeeded") && (
                 <TerminalChargeControl label="Charge the merchandise" amount={goodsChargeAmount} charge={goodsCharge} testIdSuffix="goods" />
               )}
             </div>
@@ -2024,6 +2079,10 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
                 </button>
                 <button type="button"
                         onClick={()=>{
+                          if (cardHeld) {   // real money already taken: never dropped by switching to a tab
+                            toast.error(`A card was already charged $${cardHeldAmount.toFixed(2)}. Refund it in the payment section before using a tab.`);
+                            return;
+                          }
                           setPayMode("partial");
                           if (!amountPaid) setAmountPaid("");
                           // The reader collects the full amount, never a split —
@@ -2370,7 +2429,7 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
         <div className="flex flex-col gap-3">
           <button onClick={submit} disabled={anchorGone || busy || groupLoading || balanceLoading || checkoutDiscountTooHigh || checkoutDiscountReasonMissing || btUnanswered > 0 || !terminalReady} data-testid="confirm-checkout"
                   className="w-full bg-shBlue text-white px-8 py-3 rounded font-black text-[14px] uppercase tracking-widest shadow-lg disabled:opacity-50">
-            {busy ? "Checking out…" : !terminalReady ? "Charge the card on the reader first" : (groupLoading ? "Loading household…" : (balanceLoading ? "Checking credit balance…" : (isFF ? (isGroupCheckout ? `Check Out All ${groupDogNames.length} · one bill` : `Check Out · on ${payerName}'s account`) : (isGroupCheckout ? `Check Out All ${groupDogNames.length} Dogs` : (shopTotal > 0 ? `Complete Check-out · $${dueToday.toFixed(2)}` : "Complete Check-out")))))}
+            {busy ? "Checking out…" : cardNeedsSorting ? "Sort out the card payment first" : !terminalReady ? "Charge the card on the reader first" : (groupLoading ? "Loading household…" : (balanceLoading ? "Checking credit balance…" : (isFF ? (isGroupCheckout ? `Check Out All ${groupDogNames.length} · one bill` : `Check Out · on ${payerName}'s account`) : (isGroupCheckout ? `Check Out All ${groupDogNames.length} Dogs` : (shopTotal > 0 ? `Complete Check-out · $${dueToday.toFixed(2)}` : "Complete Check-out")))))}
           </button>
           <div className="flex items-center justify-between gap-3">
             <button onClick={onClose} className="text-gray-500 font-black uppercase text-[14px] tracking-widest">Close</button>
