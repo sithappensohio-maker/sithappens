@@ -55121,9 +55121,39 @@ async def sell_credit_pack(client_id: str, body: SellCreditPackIn, user: dict = 
 @_recorded_once("sell-packs")
 async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, user: dict = Depends(require_admin_and_permission("sell_credits"))):
     """Sell multiple credit packs to a client in a single transaction.
-    Each {pack_id, quantity} pair mints `quantity` separate FIFO lots so
-    accounting + redemption logic stays unchanged. Returns the list of new
-    lots plus a per-pool totals summary (qty + price)."""
+
+    All or nothing: if any step fails, the ones already done are taken back,
+    so a failed sale leaves nothing behind (it used to leave the lots without
+    the credits, or the tab charged with no packs) and can simply be sent again."""
+    undo: Dict[str, Any] = {"lots": [], "retail": [], "credits": {}, "balance": 0.0}
+    sale_op_id = str(uuid.uuid4())
+    op_token = _checkout_operation_id_ctx.set(sale_op_id)   # stamps this sale's ledger rows, so they can be found again
+    try:
+        return await _sell_credit_packs_bulk_steps(client_id, body, user, undo)
+    except BaseException:
+        try:
+            if undo["credits"]:
+                await db.clients.update_one({"id": client_id}, {"$inc": {k: -v for k, v in undo["credits"].items()}})
+            if abs(float(undo["balance"] or 0)) > 0.005:
+                await _adjust_client_balance(client_id, -float(undo["balance"]))
+            await deletion_log.delete_many(db, "payment_ledger", {"operation_id": sale_op_id})
+            if undo["retail"]:
+                await deletion_log.delete_many(db, "retail_sales", {"id": {"$in": undo["retail"]}})
+            if undo["lots"]:
+                await deletion_log.delete_many(db, "credit_lots", {"id": {"$in": undo["lots"]}})
+        except Exception as undo_exc:
+            logger.critical("pack sale for client %s failed and could not be fully undone (operation %s): %s",
+                            client_id, sale_op_id, undo_exc)
+        raise
+    finally:
+        _checkout_operation_id_ctx.reset(op_token)
+
+
+async def _sell_credit_packs_bulk_steps(client_id: str, body: SellCreditPacksBulkIn, user: dict, undo: Dict[str, Any]):
+    """The sale itself. Each {pack_id, quantity} pair mints `quantity` separate
+    FIFO lots so accounting + redemption logic stays unchanged. Returns the
+    list of new lots plus a per-pool totals summary (qty + price). Every write
+    is noted in `undo` as it lands (see sell_credit_packs_bulk)."""
     await _require_register_day_open(business_today().isoformat())
     # Register-path parity: a CASH pack sale is physical drawer money, so it
     # follows the exact same open-drawer rule as the Front Desk POS cart and
@@ -55187,6 +55217,7 @@ async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, us
             totals_by_pool[pool_key]["qty"] += qty
             totals_by_pool[pool_key]["price"] += effective_price
 
+    undo["lots"] = [lot["id"] for lot in new_lots]   # (noted first: a partly-written batch is taken back too)
     await db.credit_lots.insert_many(new_lots)
     # Sprint 110di-61 — Partial-pay across the bulk cart. The cart's
     # `body.amount_paid` represents what the client handed over for the
@@ -55209,7 +55240,7 @@ async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, us
             p = packs[it.pack_id]
             label_parts.append(f"{it.quantity}× {p['name']}")
         order_label = "Credit packs · " + ", ".join(label_parts)
-        await _apply_sale_partial_payment(
+        tab_change = await _apply_sale_partial_payment(
             client_id=client_id,
             total=grand_total_full,
             paid=float(body.amount_paid),
@@ -55218,6 +55249,7 @@ async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, us
             label=order_label,
             method=_normalize_payment_method(body.payment_method, store=True),
         )
+        undo["balance"] = float((tab_change or {}).get("delta") or 0)
     # Sprint 110cs — Bulk-sell mirrors the singular path: log every lot as a
     # `retail_sales` row on today's business date so the operator sees the
     # money land in Income / P&L immediately. One row per lot keeps audit
@@ -55245,6 +55277,7 @@ async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, us
         for lot in new_lots if float(lot.get("price_paid") or 0) > 0 and payment_ratio > 0
     ]
     if retail_rows:
+        undo["retail"] = [r["id"] for r in retail_rows]
         await db.retail_sales.insert_many(retail_rows)
     inc_doc: Dict[str, int] = {}
     if pool_increments["daycare"]:
@@ -55255,6 +55288,7 @@ async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, us
         inc_doc["boarding_credits"] = pool_increments["boarding"]
     if inc_doc:
         await db.clients.update_one({"id": client_id}, {"$inc": inc_doc})
+        undo["credits"] = dict(inc_doc)
 
     # Strip mongo _id from response payload defensively (insert_many mutates).
     for lot in new_lots:

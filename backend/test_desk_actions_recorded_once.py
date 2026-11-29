@@ -113,3 +113,38 @@ def test_every_desk_money_form_takes_the_key():
     for fn in (server.apply_tab_payment, server.sell_credit_packs_bulk, server.sell_training_program,
                server.admin_register_refund, server.admin_register_cash_payout):
         assert hasattr(fn, "__wrapped__"), f"{fn.__name__} is recorded once"
+
+
+# Sweep finding 16 (2026-11-29): a pack sale that failed part-way left the lots
+# without the credits (or the tab charged with no packs). It is all or nothing now.
+
+def test_a_pack_sale_that_fails_part_way_leaves_nothing_behind(monkeypatch):
+    with _client() as client, _pack(qty=10, price=300.0) as pack, _OpenRegisterDay(TAG):
+        cid = client["id"]
+        before_credits, before_balance = _credits(cid), _balance(cid)
+        real, calls = server.resolve_client_price, {"n": 0}
+
+        async def fails_late(*a, **kw):
+            calls["n"] += 1
+            if calls["n"] == 2:   # the receipt step: every money step has already been written
+                raise RuntimeError("database hiccup")
+            return await real(*a, **kw)
+
+        monkeypatch.setattr(server, "resolve_client_price", fails_late)
+        partial = server.SellCreditPacksBulkIn(
+            items=[server.SellCreditPackItem(pack_id=pack["id"], quantity=1)], payment_method="check", amount_paid=100.0)
+        with pytest.raises(RuntimeError):
+            run(server.sell_credit_packs_bulk(cid, partial, _admin_user()))
+        assert calls["n"] == 2
+        assert _lots(cid) == [], "no packs left behind"
+        assert _credits(cid) == before_credits, "no credits given"
+        assert _balance(cid) == before_balance, "the tab is as it was"
+        assert run(server.db.payment_ledger.count_documents({"client_id": cid})) == 0
+        assert run(server.db.retail_sales.count_documents({"client_id": cid})) == 0
+
+        monkeypatch.setattr(server, "resolve_client_price", real)
+        run(server.sell_credit_packs_bulk(cid, partial, _admin_user()))   # sent again: one clean sale
+        assert _credits(cid) - before_credits == 10 and len(_lots(cid)) == 1
+        assert _balance(cid) - before_balance == 200.0, "the unpaid $200 is on the tab once"
+        run(server.db.payment_ledger.delete_many({"client_id": cid}))
+        run(server.db.retail_sales.delete_many({"client_id": cid}))
