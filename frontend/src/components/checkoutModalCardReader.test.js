@@ -418,6 +418,29 @@ test("a short daycare visit shows and charges the half-day price", async () => {
   expect(q("checkout-terminal-charge-stay").textContent).toContain("20.00");
 });
 
+// Sweep finding 21 (2026-11-29): a typed boarding price on a holiday. The server
+// adds the surcharge worked out from the BOOKED price; the screen used to work
+// it out from the typed price.
+test("a typed boarding price on a holiday adds the surcharge on the booked price", async () => {
+  mockTerminal();
+  const STAY = { ...BOOKING, service_type: "boarding", date: "2026-09-17", end_date: "2026-09-19",
+                 checked_in_at: "2026-09-17T12:00:00Z", estimated_price: 100, unit_price: 50 };
+  api.get.mockImplementation((url) => {
+    const u = String(url);
+    if (u.includes("checkout-group-preview")) return Promise.resolve({ data: { bookings: [{ ...STAY, checkout_preview_total: 100, checkout_preview_modifier: 50 }] } });
+    if (u.includes("money-modifier-preview")) return Promise.resolve({ data: {
+      base_before: 100, seasonal_multiplier: 1.5, seasonal_label: "Holiday", late_pickup_fee: 0, round_to_dollar: false, modifier_total: 50,
+      sales_tax: { enabled: false, rate_pct: 0, applies: false } } });
+    if (u.includes("discount-preview")) return Promise.resolve({ data: { eligible: false, preview_base_price: 100, discount: null } });
+    return GET()(u);
+  });
+  await mount(STAY);
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  expect(q("checkout-terminal-charge-stay").textContent).toContain("150.00");   // $100 booked + $50 holiday
+  await setInput("checkout-base-price", "80");
+  expect(q("checkout-terminal-charge-stay").textContent).toContain("130.00");   // $80 typed + the same $50, not $80 × 1.5
+});
+
 // Sweep findings 7 and 8 (2026-11-29): a household's other dogs.
 test("a household leaving early tells the server to charge the other dogs their early prices", async () => {
   mockTerminal();

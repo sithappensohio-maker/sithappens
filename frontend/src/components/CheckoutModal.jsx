@@ -819,7 +819,12 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // stayed: the preview carries that breakdown next to the booked-span one.
   const earlyPriceCharged = earlyStayActive && !useCredits && basePrice === "";
   const modifierPreview = (earlyPriceCharged && moneyModifierPreview?.early) || moneyModifierPreview;
-  const modifierBase = (!useCredits && basePrice !== "")
+  // A typed price is surcharged as typed — except a boarding stay, where the
+  // server works the surcharge out from the BOOKED price and adds it to what
+  // was typed (pinned by test_a_typed_boarding_price_on_a_holiday...).
+  const typedPriceSurcharged = !useCredits && basePrice !== ""
+    && !(isBoarding && Number(moneyModifierPreview?.base_before || 0) > 0);
+  const modifierBase = typedPriceSurcharged
     ? basePreview
     : Number(modifierPreview?.base_before || basePreview || 0);
   const modifierMultiplier = Number(modifierPreview?.seasonal_multiplier || 1);

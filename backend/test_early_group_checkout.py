@@ -181,3 +181,42 @@ def test_the_group_preview_carries_each_dogs_own_late_pickup_fee():
         finally:
             run(server.db.services.delete_many({"id": day_id}))
             run(server.db.services.update_many({"id": {"$in": [p["id"] for p in parked]}}, {"$set": {"is_default": True}}))
+
+
+def test_a_typed_boarding_price_on_a_holiday_is_surcharged_the_way_the_preview_says():
+    """Sweep finding 21 (2026-11-29): with a price typed for a boarding stay, the
+    server works the holiday surcharge out from the BOOKED price (not the typed
+    one). The screen now does the same, using the preview's own figure — this
+    pins that the preview figure is the one the server adds."""
+    today = server.business_today()
+    start, night = (today - timedelta(days=2)).isoformat(), (today - timedelta(days=1)).isoformat()
+    cid, did, bid = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    holiday = {"day_to_day.seasonal.holiday_surcharges": [{"date": night, "multiplier": 1.5, "label": f"{TAG} holiday"}],
+               "day_to_day.seasonal.peak_season_ranges": [], "day_to_day.money.round_to_dollar": False,
+               "day_to_day.money.late_pickup_fee_per_15min": 0, "booking_rules.stay_pricing_enabled": False}
+    with _settings(**{k.replace(".", "__"): v for k, v in holiday.items()}), _boarding_service(50.0):
+        run(server.db.clients.insert_one({"id": cid, "name": f"{TAG} one dog", "email": f"{cid}@example.com",
+                                          "credits": 0, "boarding_credits": 0, "account_balance": 0.0}))
+        run(server.db.dogs.insert_one({"id": did, "owner_id": cid, "name": "Fern", "vaccines": {"rabies": "2099-01-01"}}))
+        run(server.db.bookings.insert_one({
+            "id": bid, "client_id": cid, "client_name": f"{TAG} one dog", "dog_id": did, "dog_name": "Fern",
+            "service_type": "boarding", "date": start, "end_date": today.isoformat(), "status": "approved",
+            "dropoff_time": "08:00", "pickup_time": "09:00", "time": "",
+            "estimated_price": 100.0, "unit_price": 50.0, "pricing_snapshot": {"unit_price": 50.0},
+            "credit_units_required": 2, "checked_in_at": _et(start, "08:00"), "checked_in_by": "test",
+            "checked_out_at": None, "created_at": server.now_iso()}))
+        try:
+            preview = run(server.money_modifier_preview(bid, ADMIN))
+            assert preview["base_before"] == 100.0 and preview["modifier_total"] == 50.0
+            run(server.check_out(bid, server.CheckoutIn(
+                use_credits=False, payment_method="card", payment_status="paid",
+                base_price=80.0, base_price_reason="agreed price"), ADMIN))
+            assert _row(bid)["actual_price"] == 80.0 + preview["modifier_total"], \
+                "the typed price plus the surcharge on the booked price"
+        finally:
+            async def go():
+                for c in ("bookings", "invoices", "payments", "payment_ledger", "booking_financial_events"):
+                    await server.db[c].delete_many({"client_id": cid})
+                await server.db.dogs.delete_many({"owner_id": cid})
+                await server.db.clients.delete_many({"id": cid})
+            run(go())
