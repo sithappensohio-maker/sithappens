@@ -9,6 +9,10 @@ import { accentRgb } from "../premium/tokens";
 import VideoPayFields, { READER, afterDeskMoney, emptyPay, payBody, payReady, payWord, readerAmount } from "./VideoPayFields";
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
+// The two endings the server gives a refusal AFTER it took hold of the card
+// (domains/video_sessions/in_person.py, undo_cards): only then is the card
+// dealt with. Any other failure leaves the card charged.
+const CARD_SETTLED = /card charge has been refunded|could not be refunded automatically/i;
 
 /**
  * Money at the desk for ONE video session, in either direction:
@@ -43,6 +47,7 @@ export default function VideoTakePaymentModal({
   const [pay, setPay] = useState(() => (givingBack ? emptyPay({ method: paidHow }) : emptyPay({ method: presetMethod, ...(presetPay || {}) })));
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState("");       // the server's word after a card went through but couldn't be used
+  const [held, setHeld] = useState("");             // why a card that went through is not saved yet (it is still charged)
   const sending = useRef(false);   // a double tap must not take (or give back) twice
   const sentCharge = useRef("");   // the reader charge already sent to the server
   const reader = useStripeTerminalCharge();
@@ -66,13 +71,39 @@ export default function VideoTakePaymentModal({
       }
       onDone?.(data);
     } catch (e) {
-      const said = formatErr(e.response?.data?.detail) || "That couldn't be recorded. Please try again.";
-      if (providerRef) { setRefused(said); reader.reset(); }   // a card was charged: keep what happened to it on screen
-      else toast.error(said);
+      const said = e.response ? (formatErr(e.response.data?.detail) || "That couldn't be recorded. Please try again.")
+        : "The connection dropped before the answer came back.";
+      if (!providerRef) toast.error(said);
+      else if (e.response && CARD_SETTLED.test(said)) {
+        // The server dealt with the card itself (refunded it, or says to refund it in Stripe).
+        setHeld(""); setRefused(said); reader.reset();
+      } else {
+        // Anything else — no answer at all, or a refusal that never touched the
+        // card — leaves the card CHARGED and NOT refunded. Keep the charge:
+        // saving it again is safe (the server takes the same charge once), and
+        // it can be refunded from here. Never offer the reader a second time.
+        setRefused(""); setHeld(said);
+      }
     } finally {
       sending.current = false;
       setSaving(false);
     }
+  };
+
+  // A card that went through but isn't saved yet: save it again, or give it back.
+  const saveAgain = () => { if (reader.charge?.paymentIntentId) { setHeld(""); submit(reader.charge.paymentIntentId); } };
+  const [refunding, setRefunding] = useState(false);
+  const refundHeld = async () => {
+    const id = reader.charge?.paymentIntentId;
+    if (!id || refunding) return;
+    setRefunding(true);
+    try {
+      await api.post(`/pos/terminal/charges/${id}/refund-unused`);
+      toast.success(`${money(toReader)} refunded to the card.`);
+      setHeld(""); reader.reset();
+    } catch (e) {
+      setHeld(formatErr(e.response?.data?.detail) || "Could not refund the card. Try again in a moment.");
+    } finally { setRefunding(false); }
   };
 
   // The card went through: hand the charge to the server, once.
@@ -122,7 +153,7 @@ export default function VideoTakePaymentModal({
           {onReader ? (
             <PremiumButton type="button" disabled={busyOnReader || !ready} onClick={startReader} data-testid="video-take-payment-charge">
               <i className="fas fa-credit-card" />
-              {phase === "waiting" ? "Waiting for the card…" : phase === "succeeded" || saving ? "Saving…"
+              {phase === "waiting" ? "Waiting for the card…" : held && !saving ? "Card charged" : phase === "succeeded" || saving ? "Saving…"
                 : phase === "error" || refused ? `Try the reader again (${money(toReader)})` : `Charge ${money(toReader)} on the reader`}
             </PremiumButton>
           ) : (
@@ -149,7 +180,21 @@ export default function VideoTakePaymentModal({
           <i className="fas fa-circle-notch fa-spin mr-2" />Waiting for the card on the reader… {money(toReader)}
         </p>
       )}
-      {onReader && (phase === "succeeded" || (saving && !refused)) && (
+      {held && phase === "succeeded" && !saving && (
+        <div className="rounded-md p-3 mt-4 text-[14px] text-shText space-y-2" role="alert" data-testid="video-take-payment-held"
+             style={{ border: `1px solid rgba(${orange},0.5)`, background: `rgba(${orange},0.12)` }}>
+          <p className="font-bold">The card was charged {money(toReader)}, but the payment isn't saved yet.</p>
+          <p>{held}</p>
+          <p>The card has not been refunded. Don't charge it again: save the payment, or refund the card.</p>
+          <div className="flex flex-wrap gap-2">
+            <PremiumButton type="button" onClick={saveAgain} disabled={refunding} data-testid="video-take-payment-save-again">Save the payment again</PremiumButton>
+            <PremiumButton variant="ghost" type="button" onClick={refundHeld} disabled={refunding} data-testid="video-take-payment-refund-held">
+              {refunding ? "Refunding…" : `Refund ${money(toReader)} to the card`}
+            </PremiumButton>
+          </div>
+        </div>
+      )}
+      {onReader && !held && (phase === "succeeded" || (saving && !refused)) && (
         <p className="text-[15px] font-bold text-shPrimary mt-4" data-testid="video-take-payment-reader-status">
           <i className="fas fa-circle-check mr-2" />Card approved. Confirming the session…
         </p>

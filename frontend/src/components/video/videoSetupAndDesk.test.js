@@ -331,6 +331,43 @@ test("if the session can't take a card that went through, what happened to the c
   expect(toast.error).not.toHaveBeenCalled();                // a toast would vanish; this must not
 });
 
+// Sweep finding 10 (2026-11-29): any failure used to drop the charge and offer
+// the reader again, though the server only refunds a card it took hold of.
+test("a lost connection after the card went through keeps the charge: save again, never charge again", async () => {
+  resetReader();
+  const onDone = jest.fn();
+  await mount(<VideoTakePaymentModal session={OWES} presetMethod="stripe_terminal" autoCharge onDone={onDone} onClose={() => {}} />);
+  api.post.mockRejectedValueOnce(new Error("Network Error"));       // no answer at all
+  await readerSays({ paymentIntentId: "pi_5", phase: "succeeded", amount: 50 });
+  expect(q("video-take-payment-held").textContent).toMatch(/card was charged \$50\.00, but the payment isn't saved yet/);
+  expect(q("video-take-payment-held").textContent).toMatch(/has not been refunded/);
+  expect(mockReader.reset).not.toHaveBeenCalled();                  // the charge is kept
+  expect(q("video-take-payment-charge").disabled).toBe(true);       // the reader is not offered again
+  expect(q("video-take-payment-refused")).toBeNull();
+
+  api.post.mockResolvedValueOnce({ data: { taken: { amount: 50, change: null } } });
+  await act(async () => { q("video-take-payment-save-again").click(); });
+  await flush();
+  const pays = api.post.mock.calls.filter(([path]) => path === "/admin/video-sessions/s-9/pay");
+  expect(pays.map(([, body]) => body.provider_ref)).toEqual(["pi_5", "pi_5"]);   // the SAME charge, sent again
+  expect(onDone).toHaveBeenCalledTimes(1);
+});
+
+test("a refusal that never touched the card keeps it, and it can be refunded from here", async () => {
+  resetReader();
+  await mount(<VideoTakePaymentModal session={OWES} presetMethod="stripe_terminal" autoCharge onClose={() => {}} />);
+  api.post.mockRejectedValueOnce({ response: { data: { detail: "Could not verify the card payment: Stripe error." } } });
+  await readerSays({ paymentIntentId: "pi_6", phase: "succeeded", amount: 50 });
+  expect(q("video-take-payment-held").textContent).toMatch(/Could not verify the card payment/);
+  expect(mockReader.reset).not.toHaveBeenCalled();
+
+  api.post.mockResolvedValueOnce({ data: { ok: true, refunded: true } });
+  await act(async () => { q("video-take-payment-refund-held").click(); });
+  await flush();
+  expect(api.post.mock.calls.some(([path]) => path === "/pos/terminal/charges/pi_6/refund-unused")).toBe(true);
+  expect(mockReader.reset).toHaveBeenCalledTimes(1);
+});
+
 test("closing while the reader is waiting cancels the charge, unless the card had already gone through", async () => {
   resetReader();
   const onClose = jest.fn();
