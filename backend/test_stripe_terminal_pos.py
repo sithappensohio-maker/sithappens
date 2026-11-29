@@ -450,9 +450,22 @@ def test_voiding_a_terminal_sale_surfaces_a_failed_stripe_refund_instead_of_hidi
             sale = run(server.create_pos_sale(_sale_body(product, pi_id), FAKE_USER))
             sale_id = sale["pos_sale_id"]
             # The refund call specifically fails on this second fake — the void itself must still commit.
+            void_body = server.PosSaleVoidIn(reason="test void", idempotency_key=f"test-{uuid.uuid4()}")
             with patch.object(server, "stripe", _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}}, fail={"refund"})):
-                result = run(server.void_pos_sale(sale_id, server.PosSaleVoidIn(
-                    reason="test void", idempotency_key=f"test-{uuid.uuid4()}"), FAKE_USER))
+                result = run(server.void_pos_sale(sale_id, void_body, FAKE_USER))
+                # Sweep finding 13 (2026-11-29): the failure used to live only in that one
+                # answer. It is kept on the sale, and a repeat of the same void says it too.
+                kept = run(server.db.pos_sales.find_one({"id": sale_id}, {"_id": 0}))
+                assert kept["card_refund_failed"] == [pi_id]
+                again = run(server.void_pos_sale(sale_id, void_body, FAKE_USER))
+                assert again["stripe_refund_failed"] == [pi_id]
+                still = run(server.retry_voided_sale_card_refund(sale_id, FAKE_USER))
+                assert still["ok"] is False and still["stripe_refund_failed"] == [pi_id]
+            working = _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}})
+            with patch.object(server, "stripe", working):
+                retried = run(server.retry_voided_sale_card_refund(sale_id, FAKE_USER))
+            assert retried["ok"] is True and "card_refund_failed" not in retried["sale"]
+            assert working.refunds == [{"payment_intent": pi_id, "amount": 2500, "idempotency_key": f"pos-void-{sale_id}-{pi_id}"}]
         assert result["stripe_refund_failed"] == [pi_id]
         assert result["sale"]["status"] == "voided"  # the books still reflect the void
     finally:

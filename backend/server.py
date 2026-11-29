@@ -49259,6 +49259,50 @@ async def void_pos_sale(sale_id: str, body: PosSaleVoidIn, user: dict = Depends(
         return await _void_pos_sale_held(sale_id, body, user)
 
 
+async def _refund_voided_sale_cards(sale: dict) -> List[str]:
+    """Refund every card-reader payment on a voided sale back to its card, and
+    record on the sale which ones did NOT go through (card_refund_failed; the
+    field is removed once they all have). Safe to run again: each refund has a
+    fixed key at Stripe, so a card already refunded is not refunded twice.
+    Returns the payments still not refunded."""
+    sale_id = sale.get("id")
+    failed: List[str] = []
+    for t in sale.get("tenders") or []:
+        if t.get("method") != "stripe_terminal" or not t.get("provider_ref"):
+            continue
+        try:
+            stripe.Refund.create(
+                payment_intent=t["provider_ref"], amount=_stripe_amount_cents(float(t.get("amount") or 0)),
+                idempotency_key=f"pos-void-{sale_id}-{t['provider_ref']}",
+            )
+        except Exception as exc:
+            logger.error("Stripe refund failed for voided pos_sale %s, PaymentIntent %s: %s", sale_id, t["provider_ref"], exc)
+            failed.append(t["provider_ref"])
+    try:
+        if failed:
+            await db.pos_sales.update_one({"id": sale_id}, {"$set": {"card_refund_failed": failed, "card_refund_checked_at": now_iso()}})
+        else:
+            await db.pos_sales.update_one({"id": sale_id, "card_refund_failed": {"$exists": True}},
+                                          {"$unset": {"card_refund_failed": ""}, "$set": {"card_refund_checked_at": now_iso()}})
+    except Exception as exc:
+        logger.error("Could not record the card refund outcome on voided pos_sale %s: %s", sale_id, exc)
+    return failed
+
+
+@api.post("/pos/sales/{sale_id}/retry-card-refund")
+async def retry_voided_sale_card_refund(sale_id: str, user: dict = Depends(require_admin)):
+    """A voided sale whose card refund didn't go through: try it again."""
+    _require_stripe_terminal_enabled()
+    sale = await db.pos_sales.find_one({"id": sale_id}, {"_id": 0})
+    if not sale:
+        raise HTTPException(status_code=404, detail="POS sale not found")
+    if sale.get("status") != "voided":
+        raise HTTPException(status_code=409, detail="Only a voided sale's card refund can be tried again.")
+    failed = await _refund_voided_sale_cards(sale)
+    return {"ok": not failed, "stripe_refund_failed": failed,
+            "sale": await db.pos_sales.find_one({"id": sale_id}, {"_id": 0})}
+
+
 async def _void_pos_sale_held(sale_id: str, body: PosSaleVoidIn, user: dict):
     """The void itself, run while the sale's money claim is held (see void_pos_sale)."""
     original = await db.pos_sales.find_one({"id": sale_id}, {"_id": 0})
@@ -49290,7 +49334,10 @@ async def _void_pos_sale_held(sale_id: str, body: PosSaleVoidIn, user: dict):
         if by_key and by_key.get("pos_sale_id") == sale_id and by_key.get("request_fingerprint") == fingerprint:
             if by_key.get("status") == "completed":
                 sale_now = await db.pos_sales.find_one({"id": sale_id}, {"_id": 0})
-                return {"ok": True, "sale": sale_now}
+                again = {"ok": True, "sale": sale_now}
+                if (sale_now or {}).get("card_refund_failed"):   # the first answer said so; this one must too
+                    again["stripe_refund_failed"] = sale_now["card_refund_failed"]
+                return again
             raise HTTPException(status_code=409, detail="This void is already being processed. Wait a moment and try again.")
         raise HTTPException(status_code=409, detail="This sale has already been voided, or this idempotency key was already used for a different request.")
 
@@ -49486,18 +49533,10 @@ async def _void_pos_sale_held(sale_id: str, body: PosSaleVoidIn, user: dict):
     # committed and is never undone by a failure here. Any failure is
     # surfaced in the response so staff know to refund it by hand in Stripe
     # instead of assuming the customer was already credited back.
-    stripe_refund_failures: List[str] = []
-    for t in original.get("tenders") or []:
-        if t.get("method") != "stripe_terminal" or not t.get("provider_ref"):
-            continue
-        try:
-            stripe.Refund.create(
-                payment_intent=t["provider_ref"], amount=_stripe_amount_cents(float(t.get("amount") or 0)),
-                idempotency_key=f"pos-void-{sale_id}-{t['provider_ref']}",
-            )
-        except stripe.error.StripeError as exc:
-            logger.error("Stripe refund failed for voided pos_sale %s, PaymentIntent %s: %s", sale_id, t["provider_ref"], exc)
-            stripe_refund_failures.append(t["provider_ref"])
+    # What happened to each card is KEPT on the sale (card_refund_failed), so a
+    # refund that didn't go through is still known after this answer is gone —
+    # the Register shows it and offers to try again (retry_voided_sale_card_refund).
+    stripe_refund_failures = await _refund_voided_sale_cards(original)
 
     pos_open_drawer_token = None
     try:

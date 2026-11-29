@@ -1423,6 +1423,22 @@ export default function Pos({ onOpenShopManager } = {}) {
   const [voidingSaleId, setVoidingSaleId] = useState(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidBusy, setVoidBusy] = useState(false);
+  // A voided sale whose card refund didn't go through stays marked on the sale
+  // (it used to be a toast that vanished): try it again from the list.
+  const [retryingRefund, setRetryingRefund] = useState(null);
+  const retryCardRefund = async (saleId) => {
+    if (retryingRefund) return;
+    setRetryingRefund(saleId);
+    try {
+      const { data } = await api.post(`/pos/sales/${saleId}/retry-card-refund`);
+      if (data.stripe_refund_failed?.length) toast.error("The card refund failed again. Refund it in Stripe, or try later.");
+      else toast.success("Refunded to the card.");
+      loadRecent();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Could not refund the card");
+    }
+    setRetryingRefund(null);
+  };
   const submitVoid = async (saleId) => {
     if (voidReason.trim().length < 3) { toast.error("Enter a reason (3+ characters)"); return; }
     setVoidBusy(true);
@@ -1441,7 +1457,7 @@ export default function Pos({ onOpenShopManager } = {}) {
       // can fail independently of that. Surfaced so staff know to refund it
       // by hand in Stripe rather than assuming the customer was credited.
       if (data.stripe_refund_failed?.length) {
-        toast.error("Sale voided, but the card refund failed — refund it manually in Stripe.");
+        toast.error("Sale voided, but the card was NOT refunded. It is marked on the sale below: try the refund again there.");
       }
       setVoidingSaleId(null); setVoidReason("");
       loadRecent();
@@ -1978,6 +1994,18 @@ export default function Pos({ onOpenShopManager } = {}) {
                     )}
                   </div>
                 </div>
+                {s.status === "voided" && s.card_refund_failed?.length > 0 && (
+                  <div className="mt-2 rounded border border-shDanger/50 bg-shDanger/10 p-2 text-[12.5px] text-shText" data-testid={`pos-card-refund-failed-${s.id}`}>
+                    <p className="font-black">This sale is voided, but the card was NOT refunded.</p>
+                    <p className="text-shTextMuted">The customer still needs their money back on the card.</p>
+                    {canVoid && (
+                      <button onClick={() => retryCardRefund(s.id)} disabled={retryingRefund === s.id} data-testid={`pos-card-refund-retry-${s.id}`}
+                              className="mt-1 text-shPrimary text-[11px] font-black uppercase tracking-widest disabled:opacity-50">
+                        {retryingRefund === s.id ? "Refunding…" : "Try the card refund again"}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {voidingSaleId === s.id && (
                   <div className="mt-2 flex items-center gap-2">
                     <input value={voidReason} onChange={(e) => setVoidReason(e.target.value)} placeholder="Reason for void (required)"
