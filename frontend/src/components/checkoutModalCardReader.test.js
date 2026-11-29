@@ -222,18 +222,64 @@ test("stay AND merchandise together need two separate reader charges, each with 
   expect(checkoutBody().retail_payment_provider_ref).toBe("pi_goods");
 });
 
-test("the reader is never offered while paying partial/on a tab, and choosing partial drops an in-progress charge", async () => {
+test("while the reader is waiting, paying partial/on a tab is refused until that charge is cancelled", async () => {
   mockTerminal();
   await mount();
   await setSelect("checkout-pay-method", "stripe_terminal");
   await click("checkout-terminal-charge-stay");
   expect(q("checkout-terminal-status-stay")).toBeTruthy();
 
+  // The reader is live: it is never just forgotten (sweep finding 11).
   await click("checkout-pay-mode-partial");
-  // Switching to partial silently falls back off the reader — there's no
-  // tender screen left to show, since payMethod was reset to "cash".
+  expect(q("checkout-pay-method").value).toBe("stripe_terminal");
+  await setSelect("checkout-pay-method", "cash");
+  expect(q("checkout-pay-method").value).toBe("stripe_terminal");
+
+  await click("checkout-terminal-cancel-stay");
+  await click("checkout-pay-mode-partial");
+  // The reader can't be split against a tab, so partial falls back to cash.
   expect(q("checkout-terminal-tender")).toBeFalsy();
   expect(q("checkout-pay-method").value).toBe("cash");
+});
+
+// Sweep finding 11 (2026-11-29): leaving the checkout never walks away from the reader.
+const mountWithClose = async () => {
+  const onClose = jest.fn();
+  await act(async () => {
+    root = createRoot(container);
+    root.render(<CheckoutModal booking={BOOKING} services={SERVICES} onClose={onClose} />);
+  });
+  await settle();
+  return onClose;
+};
+
+test("closing while the reader is waiting cancels the charge on the reader, then closes", async () => {
+  mockTerminal();
+  const onClose = await mountWithClose();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-charge-stay");
+  await click("checkout-close");
+  expect(posted.some((p) => p.path === "/pos/terminal/charges/pi_test123/cancel")).toBe(true);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("the checkout can't be closed with a card charged, until that card is refunded", async () => {
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path).includes("/check-out")) return Promise.reject({ response: { status: 400, data: { detail: "Open the register first." } } });
+    return Promise.resolve({ data: {} });
+  });
+  const onClose = await mountWithClose();
+  await payOnReader();                                 // charged; the checkout itself is refused
+  await click("checkout-close");
+  expect(onClose).not.toHaveBeenCalled();
+
+  await click("checkout-terminal-refund-stay");
+  expect(posted.some((p) => p.path === "/pos/terminal/charges/pi_test123/refund-unused")).toBe(true);
+  expect(q("checkout-terminal-charge-stay")).toBeTruthy();   // back to nothing charged
+  await click("checkout-close");
+  expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 // Owner, 2026-11-29: "the reader worked took the payment but didnt check the
@@ -484,4 +530,61 @@ test("charges and the payment search carry the checkout, and a found payment say
 
   await click("checkout-terminal-charge-stay");
   expect(posted.find((p) => p.path === "/pos/terminal/charges").body.booking_id).toBe("bk-1");
+});
+
+// Sweep finding 12 (2026-11-29): two minutes with no answer used to say the
+// charge failed without cancelling the reader or asking whether the card went through.
+const waitOutTheReader = async () => {
+  await act(async () => { jest.advanceTimersByTime(125000); });
+  await settle();
+};
+const neverAnswers = () => api.get.mockImplementation((url) =>
+  String(url) === "/pos/terminal/charges/pi_test123"
+    ? Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } })
+    : GET()(url));
+
+test("a reader that times out is cancelled, and a card that had gone through is kept", async () => {
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path) === "/pos/terminal/charges/pi_test123/cancel") return Promise.resolve({ data: { ok: true, already_succeeded: true } });
+    if (String(path).includes("/check-out")) return Promise.reject({ response: { status: 400, data: { detail: "Open the register first." } } });
+    return Promise.resolve({ data: {} });
+  });
+  neverAnswers();
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-charge-stay");
+  await waitOutTheReader();
+  expect(posted.some((p) => p.path === "/pos/terminal/charges/pi_test123/cancel")).toBe(true);
+  expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
+});
+
+test("a reader that times out with nothing charged is cancelled and says so", async () => {
+  mockTerminal();   // the cancel answers plain ok
+  neverAnswers();
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-charge-stay");
+  await waitOutTheReader();
+  expect(posted.some((p) => p.path === "/pos/terminal/charges/pi_test123/cancel")).toBe(true);
+  expect(q("checkout-terminal-status-stay").textContent).toContain("didn't respond in time");
+  expect(q("checkout-terminal-check-stay")).toBeFalsy();
+});
+
+test("if the reader can't be reached at all, it says to check for the payment before charging again", async () => {
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path) === "/pos/terminal/charges/pi_test123/cancel") return Promise.reject(new Error("Network Error"));
+    return Promise.resolve({ data: {} });
+  });
+  api.get.mockImplementation((url) =>
+    String(url) === "/pos/terminal/charges/pi_test123" ? Promise.reject(new Error("Network Error")) : GET()(url));
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-charge-stay");
+  await waitOutTheReader();
+  expect(q("checkout-terminal-status-stay").textContent).toContain("Couldn't reach the card reader");
+  expect(q("checkout-terminal-check-stay")).toBeTruthy();
 });

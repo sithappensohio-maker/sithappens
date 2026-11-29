@@ -19,7 +19,8 @@ import { api } from "./api";
  * ready, send it to the server, and reset() when they're done with it.
  *
  * Returns { charge, start(amount), cancel(), reset(), adopt(paymentIntentId, amount) }.
- * charge is null, or { paymentIntentId, phase: "waiting"|"succeeded"|"error", amount, error? }.
+ * charge is null, or { paymentIntentId, phase: "waiting"|"succeeded"|"error", amount, error?, uncertain? }
+ * (uncertain: it could not be confirmed that nothing was charged).
  */
 export function useStripeTerminalCharge({ bookingId = null } = {}) {   // bookingId: the dog's checkout the charge is for (the server tags the charge with that family)
   const [charge, setCharge] = useState(null);
@@ -32,6 +33,27 @@ export function useStripeTerminalCharge({ bookingId = null } = {}) {   // bookin
     pollBusyRef.current = false;
   };
   useEffect(() => () => stopPolling(), []); // stop polling if the component unmounts mid-charge
+
+  // Two minutes with no answer. The reader may still be showing the charge, and
+  // the card may even have gone through while the connection was down — so the
+  // reader is cancelled and asked, never just assumed to have taken nothing.
+  const settleTimedOut = async (piId, amount) => {
+    const went = () => setCharge({ paymentIntentId: piId, phase: "succeeded", amount });
+    try {
+      const { data } = await api.post(`/pos/terminal/charges/${piId}/cancel`);
+      if (data?.already_succeeded) { went(); return; }
+      setCharge({ paymentIntentId: piId, phase: "error", amount, error: "The reader didn't respond in time. Try again." });
+    } catch {
+      try {
+        const { data: status } = await api.get(`/pos/terminal/charges/${piId}`);
+        if (status.status === "succeeded") { went(); return; }
+      } catch { /* still can't reach it */ }
+      setCharge({
+        paymentIntentId: piId, phase: "error", amount, uncertain: true,
+        error: "Couldn't reach the card reader to check whether the card was charged. Check before charging again.",
+      });
+    }
+  };
 
   const start = async (amount) => {
     if (startingRef.current) return; // a second click/tap before the "waiting" state has rendered
@@ -47,13 +69,14 @@ export function useStripeTerminalCharge({ bookingId = null } = {}) {   // bookin
       setCharge({ paymentIntentId: piId, phase: "waiting", amount });
       const startedAt = Date.now();
       pollRef.current = setInterval(async () => {
-        if (pollBusyRef.current) return; // previous tick's request hasn't resolved yet — never run two at once
+        // (Checked before the busy guard: a poll request that never returns must not hold the timeout off forever.)
         if (Date.now() - startedAt > 120000) { // ~2 minutes — the reader itself times out well before this
           stopPolling();
           startingRef.current = false;
-          setCharge({ paymentIntentId: piId, phase: "error", amount, error: "The reader didn't respond in time. Try again." });
+          settleTimedOut(piId, amount);
           return;
         }
+        if (pollBusyRef.current) return; // previous tick's request hasn't resolved yet — never run two at once
         pollBusyRef.current = true;
         try {
           const { data: status } = await api.get(`/pos/terminal/charges/${piId}`);

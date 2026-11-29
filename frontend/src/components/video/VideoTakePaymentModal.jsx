@@ -201,7 +201,7 @@ export default function VideoTakePaymentModal({
       )}
       {onReader && phase === "error" && (
         <p className="text-[14px] text-red-400 mt-4" role="alert" data-testid="video-take-payment-reader-status">
-          {reader.charge?.error || "The card didn't go through."} Nothing was charged.
+          {reader.charge?.error || "The card didn't go through."}{reader.charge?.uncertain ? "" : " Nothing was charged."}
         </p>
       )}
       {refused && (

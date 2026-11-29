@@ -995,10 +995,28 @@ export default function Pos({ onOpenShopManager } = {}) {
 
   const addTerminalTender = (amount, piId) => {
     const row = { method: "stripe_terminal", amount: Math.round(amount * 100) / 100, provider_ref: piId };
-    setTenders((t) => [...t, row]);
+    setTenders((t) => (t.some((x) => x.provider_ref === piId) ? t : [...t, row]));   // one charge is one line, however it was learned of
     const left = Math.max(0, Math.round((remaining - amount) * 100) / 100);
     setTenderAmount(String(left));
     setTerminalCharge(null);
+  };
+
+  // Two minutes with no answer: cancel the charge on the reader and ask whether
+  // the card went through, rather than assume nothing was taken.
+  const settleTimedOutTerminal = async (piId, amount) => {
+    const went = () => { toast.success("The card had gone through — added to the sale."); addTerminalTender(amount, piId); };
+    try {
+      const { data } = await api.post(`/pos/terminal/charges/${piId}/cancel`);
+      if (data?.already_succeeded) { went(); return; }
+      setTerminalCharge({ paymentIntentId: piId, phase: "error", amount, error: "The reader didn't respond in time. Try again." });
+    } catch {
+      try {
+        const { data: status } = await api.get(`/pos/terminal/charges/${piId}`);
+        if (status.status === "succeeded") { went(); return; }
+      } catch { /* still can't reach it */ }
+      setTerminalCharge({ paymentIntentId: piId, phase: "error", amount,
+        error: "Couldn't reach the card reader to check whether the card was charged. Check in Stripe before charging again." });
+    }
   };
 
   const chargeTerminal = async () => {
@@ -1016,13 +1034,14 @@ export default function Pos({ onOpenShopManager } = {}) {
       setTerminalCharge({ paymentIntentId: piId, phase: "waiting", amount });
       const startedAt = Date.now();
       terminalPollRef.current = setInterval(async () => {
-        if (terminalPollBusyRef.current) return; // previous tick's request hasn't resolved yet — never run two at once
+        // (Checked before the busy guard: a poll request that never returns must not hold the timeout off forever.)
         if (Date.now() - startedAt > 120000) { // ~2 minutes — the reader itself times out well before this
           stopTerminalPolling();
           terminalStartingRef.current = false;
-          setTerminalCharge({ paymentIntentId: piId, phase: "error", amount, error: "The reader didn't respond in time. Try again." });
+          settleTimedOutTerminal(piId, amount);
           return;
         }
+        if (terminalPollBusyRef.current) return; // previous tick's request hasn't resolved yet — never run two at once
         terminalPollBusyRef.current = true;
         try {
           const { data: status } = await api.get(`/pos/terminal/charges/${piId}`);

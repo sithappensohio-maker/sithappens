@@ -70,13 +70,13 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix, bookingId 
   useEffect(() => { setFound(null); }, [amount]);
   const [swapping, setSwapping] = useState(false);
   const [swapErr, setSwapErr] = useState("");
-  const swap = async () => {
+  const swap = async (thenCharge = true) => {
     if (swapping || !c?.paymentIntentId) return;
     setSwapping(true); setSwapErr("");
     try {
       await api.post(`/pos/terminal/charges/${c.paymentIntentId}/refund-unused`);
       charge.reset();
-      if (amount > 0) charge.start(amount);
+      if (thenCharge !== false && amount > 0) charge.start(amount);
     } catch (e) {
       setSwapErr(e?.response?.data?.detail || "Could not refund the card. Try again in a moment.");
     }
@@ -140,7 +140,7 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix, bookingId 
             : `Refund the ${was} to the card, or change the checkout back so it is due.`}
         </p>
         {swapErr && <p className="text-[12px] text-red-400 font-black">{swapErr}</p>}
-        <button type="button" onClick={swap} disabled={swapping} data-testid={`checkout-terminal-swap-${testIdSuffix}`}
+        <button type="button" onClick={() => swap(true)} disabled={swapping} data-testid={`checkout-terminal-swap-${testIdSuffix}`}
                 className="text-[11px] font-black uppercase tracking-widest text-shGreen disabled:opacity-50">
           {swapping ? "Refunding…" : amount > 0 ? `Refund ${was} and charge ${now}` : `Refund ${was} to the card`}
         </button>
@@ -149,9 +149,17 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix, bookingId 
   }
   if (c.phase === "succeeded") {
     return (
-      <p className="text-[13px] font-black text-shGreen" data-testid={`checkout-terminal-status-${testIdSuffix}`}>
-        <i className="fas fa-check-circle mr-1.5"/>{label} — ${c.amount.toFixed(2)} charged
-      </p>
+      <div>
+        <p className="text-[13px] font-black text-shGreen" data-testid={`checkout-terminal-status-${testIdSuffix}`}>
+          <i className="fas fa-check-circle mr-1.5"/>{label} — ${c.amount.toFixed(2)} charged
+        </p>
+        {/* Not going ahead after all: the money goes back to the card, never just dropped. */}
+        <button type="button" onClick={() => swap(false)} disabled={swapping} data-testid={`checkout-terminal-refund-${testIdSuffix}`}
+                className="text-[12px] text-gray-400 underline hover:text-white disabled:opacity-50">
+          {swapping ? "Refunding…" : "Not checking out? Refund this to the card"}
+        </button>
+        {swapErr && <p className="text-[12px] text-red-400 font-black">{swapErr}</p>}
+      </div>
     );
   }
   if (c.phase === "error") {
@@ -162,6 +170,12 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix, bookingId 
                 className="mt-1.5 text-[11px] font-black uppercase tracking-widest text-shGreen">
           Try again
         </button>
+        {c.uncertain && (
+          <button type="button" onClick={() => { charge.reset(); findPaid(); }} data-testid={`checkout-terminal-check-${testIdSuffix}`}
+                  className="mt-1.5 ml-4 text-[11px] font-black uppercase tracking-widest text-shOrange">
+            Check for the payment first
+          </button>
+        )}
       </div>
     );
   }
@@ -993,6 +1007,21 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // press (owner, 2026-11-29). Once per payment — if the checkout is refused,
   // or something on the form still needs an answer, the button is there to
   // press again and this never loops.
+  // Leaving the checkout never walks away from the card reader: a charge still
+  // waiting is cancelled on the reader first (and kept if the card went through
+  // in that instant), and a card already charged has to be used or refunded.
+  const cardWaiting = stayCharge.charge?.phase === "waiting" || goodsCharge.charge?.phase === "waiting";
+  const requestClose = async () => {
+    if (busy) return;
+    let wentThrough = false;
+    if (stayCharge.charge?.phase === "waiting" && (await stayCharge.cancel()) === "already_succeeded") wentThrough = true;
+    if (goodsCharge.charge?.phase === "waiting" && (await goodsCharge.cancel()) === "already_succeeded") wentThrough = true;
+    if (cardHeld || wentThrough) {
+      toast.error("A card was already charged for this checkout. Complete it, or refund the card in the payment section first.");
+      return;
+    }
+    onClose();
+  };
   const submitRef = useRef(null);
   const autoFinishedFor = useRef("");
   const readerPaidKey = (payMethod === "stripe_terminal" && terminalReady && (stayChargeAmount > 0 || goodsChargeAmount > 0))
@@ -1526,7 +1555,7 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
           <h4 className="text-xl font-black text-white uppercase italic tracking-tight">
             <i className="fas fa-sign-out-alt text-shBlue mr-2"/>{isGroupCheckout ? `${isFF ? "Friends & Family" : "Household"} Check Out · ${groupDogNames.length} Dogs` : `Check Out · ${booking.dog_name}`}
           </h4>
-          <button onClick={onClose} className="text-gray-500 hover:text-white"><i className="fas fa-times" /></button>
+          <button onClick={requestClose} data-testid="checkout-close-x" className="text-gray-500 hover:text-white"><i className="fas fa-times" /></button>
         </div>
         <p className="text-[14px] text-gray-400 mb-4">
           {booking.client_name} · {booking.service_type}
@@ -1975,6 +2004,10 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
             <select value={payMethod} data-testid="checkout-pay-method"
                     onChange={(e)=>{
                       // A card already charged on the reader is never left behind by switching method.
+                      if (cardWaiting && e.target.value !== "stripe_terminal") {
+                        toast.error("The card reader is waiting for a card. Cancel that charge first.");
+                        return;
+                      }
                       if (cardHeld && e.target.value !== "stripe_terminal") {
                         toast.error(`A card was already charged $${cardHeldAmount.toFixed(2)}. Refund it below before paying another way.`);
                         return;
@@ -2098,6 +2131,10 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
                 </button>
                 <button type="button"
                         onClick={()=>{
+                          if (cardWaiting) {   // the reader is live: cancel it there, never just forget it
+                            toast.error("The card reader is waiting for a card. Cancel that charge first.");
+                            return;
+                          }
                           if (cardHeld) {   // real money already taken: never dropped by switching to a tab
                             toast.error(`A card was already charged $${cardHeldAmount.toFixed(2)}. Refund it in the payment section before using a tab.`);
                             return;
@@ -2456,7 +2493,7 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
             {busy ? "Checking out…" : cardNeedsSorting ? "Sort out the card payment first" : !terminalReady ? "Charge the card on the reader first" : (groupLoading ? "Loading household…" : (balanceLoading ? "Checking credit balance…" : (isFF ? (isGroupCheckout ? `Check Out All ${groupDogNames.length} · one bill` : `Check Out · on ${payerName}'s account`) : (isGroupCheckout ? `Check Out All ${groupDogNames.length} Dogs` : (shopTotal > 0 ? `Complete Check-out · $${dueToday.toFixed(2)}` : "Complete Check-out")))))}
           </button>
           <div className="flex items-center justify-between gap-3">
-            <button onClick={onClose} className="text-gray-500 font-black uppercase text-[14px] tracking-widest">Close</button>
+            <button onClick={requestClose} data-testid="checkout-close" className="text-gray-500 font-black uppercase text-[14px] tracking-widest">Close</button>
             {onRequestCancel && (
               <button onClick={() => onRequestCancel(booking)} disabled={busy} data-testid="checkout-cancel-booking"
                       className="text-red-400 font-black uppercase text-[14px] tracking-widest hover:text-red-300 disabled:opacity-50">
