@@ -752,8 +752,13 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // nights (audit #3). A converted late-day stay already shows its own fee above,
   // so it is counted once.
   // An early credit checkout charges the fee for the pickup now (the early quote).
+  // In a household every dog owes its own fee (the server charges each one), so
+  // the other dogs' fees — carried on the household preview — are added in.
+  const otherDogsLateFeeCash = checkoutBookings
+    .filter(row => row.id !== booking.id)
+    .reduce((sum, row) => sum + Number(row.late_pickup_fee_cash || 0), 0);
   const boardingLateFeeCash = useCredits && lateDayPickupCash === 0
-    ? Number((earlyCreditOn ? earlyQuote?.late_pickup_cash : discountPreview?.late_pickup_fee_cash) || 0) : 0;
+    ? Number((earlyCreditOn ? earlyQuote?.late_pickup_cash : discountPreview?.late_pickup_fee_cash) || 0) + otherDogsLateFeeCash : 0;
   const baseCashDueOnCredits = useCredits
     ? baseCreditShortfallCash + Math.max(0, extraCashOnCredits) + lateDayPickupCash + boardingLateFeeCash
     : 0;
@@ -1133,6 +1138,9 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
         })).filter((s) => s.outcome);
       }
       if (lateStay?.resolution) body.late_stay_resolution = lateStay.resolution;
+      // The other dogs are shown at their early prices: tell the server to charge
+      // those, whatever is typed for this dog.
+      if (isGroupCheckout && earlyStayActive && !useCredits) body.household_early_prices = true;
       if (isBoarding && extraNights > 0) {
         body.extra_nights = Number(extraNights);
         body.extra_nights_use_credits = extraNightsUseCredits;

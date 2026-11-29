@@ -140,3 +140,44 @@ def test_the_group_preview_shows_each_dog_its_early_price_beside_the_booked_one(
         assert row_b["early_checkout_total"] is not None
         assert row_b["early_checkout_total"] <= round(float(qb["base_price"]), 2) + 0.005
         assert row_b["early_checkout_total"] < row_b["checkout_preview_total"]
+
+
+# Sweep findings 7 and 8 (2026-11-29).
+
+def test_a_price_typed_for_the_pressed_dog_keeps_the_other_dog_on_its_early_price():
+    """The screen shows the other dog at its early price whatever is typed for the
+    pressed dog; the server used to put it back on the full booked stay."""
+    with _settings(**_PEAK_SETTINGS), _boarding_service(50.0), _two_dogs_boarded_five_nights_checked_in_two_nights_ago(50.0) as (a, b):
+        qb = run(server.early_checkout_quote(b, ADMIN))
+        assert qb["applicable"] is True
+        run(server.check_out_group(a, server.CheckoutIn(
+            payment_method="card", payment_status="paid", base_price=77.0, base_price_reason="agreed price",
+            household_early_prices=True), user=ADMIN))
+        row_b = _row(b)
+        disc = row_b.get("multi_dog_discount") or {}
+        assert round(row_b["actual_price"] + float(disc.get("amount") or 0), 2) == round(float(qb["base_price"]), 2), \
+            "the other dog was charged its booked five nights, not its early price"
+
+
+def test_the_group_preview_carries_each_dogs_own_late_pickup_fee():
+    fee_rule = {"booking_rules__boarding_late_pickup_mode": "flat_fee", "booking_rules__boarding_late_pickup_flat_fee": 20.0}
+    """On credits the late-pickup fee is cash and the server charges it for every
+    dog; the screen only knew the pressed dog's. The preview now carries each one."""
+    with _settings(**_PEAK_SETTINGS, **fee_rule), _boarding_service(50.0), _two_dogs_boarded_five_nights_checked_in_two_nights_ago(50.0) as (a, b):
+        day_id = f"{TAG}-daycare-{uuid.uuid4().hex[:5]}"
+        parked = run(server.db.services.find({"service_type": "daycare", "is_default": True}, {"_id": 0, "id": 1}).to_list(50))
+        run(server.db.services.update_many({"id": {"$in": [p["id"] for p in parked]}}, {"$set": {"is_default": False}}))
+        run(server.db.services.insert_one({"id": day_id, "name": f"{TAG} daycare", "service_type": "daycare",
+                                           "base_price": 30.0, "active": True, "is_default": True}))
+        try:
+            run(server.db.bookings.update_many({"id": {"$in": [a, b]}}, {"$set": {
+                "pickup_time": "15:00"}}))   # after the free noon checkout, before the full-day cutoff
+            preview = run(server.checkout_group_preview(a, ADMIN))
+            fees = {r["id"]: r["late_pickup_fee_cash"] for r in preview["bookings"]}
+            for bid in (a, b):
+                assert fees[bid] == run(server.discount_preview(bid, ADMIN))["late_pickup_fee_cash"], \
+                    "the same figure a single dog's checkout is shown (and the server charges)"
+            assert all(f > 0 for f in fees.values()), f"both dogs owe a late-pickup fee here: {fees}"
+        finally:
+            run(server.db.services.delete_many({"id": day_id}))
+            run(server.db.services.update_many({"id": {"$in": [p["id"] for p in parked]}}, {"$set": {"is_default": True}}))

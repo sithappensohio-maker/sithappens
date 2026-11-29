@@ -1338,6 +1338,9 @@ class CheckoutIn(BaseModel):
     # bought at pickup in the same request, and those are two separate
     # real charges — one PaymentIntent cannot cover both (each is
     # re-verified against Stripe for an EXACT amount match).
+    # A household leaving before its booked end date: every other dog is charged
+    # its own early price (the server's quote), whatever was typed for the pressed dog.
+    household_early_prices: bool = False
     payment_provider_ref: Optional[str] = Field(default=None, max_length=200)          # payment_method == "stripe_terminal"
     retail_payment_provider_ref: Optional[str] = Field(default=None, max_length=200)   # retail_payment_method == "stripe_terminal"
     # "paid_partial" is an explicit CALLER-asserted tab/partial intent (e.g.

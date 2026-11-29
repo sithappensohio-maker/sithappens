@@ -273,6 +273,13 @@ def build(server_globals: dict) -> dict:
                 if (prior_completed + idx) > 0 and not pre_applied:
                     early_discount = _g("_discount_amount_for_extra_dogs")(early_base, cfg, additional_dogs=1)
                 out["early_checkout_total"] = max(0.0, round(early_base + addons - early_discount, 2))
+            # The late-pickup daycare fee this dog's own checkout charges in cash when
+            # credits cover its nights (check_out charges it for EVERY dog; audit #3).
+            out["late_pickup_fee_cash"] = 0.0
+            if row.get("service_type") == "boarding" and row.get("end_date"):
+                fee_cutoff = (row.get("pricing_snapshot") or {}).get("pickup_cutoff_time") or _g("_boarding_full_day_cutoff_from_rules")(settings.get("booking_rules") or {})
+                fee = await _g("_boarding_late_pickup_daycare_fee")(_g("friends_family").payer_id(row), row.get("pickup_time") or fee_cutoff, fee_cutoff)
+                out["late_pickup_fee_cash"] = round(float(fee.get("amount") or 0) * _g("_group_row_price_factor")(row), 2)
             # The holiday / peak rate, late-pickup rule and rounding this dog's own
             # checkout will add (check_out adds them to EVERY dog, not only the one
             # whose button was pressed) — so the screen's household total is the

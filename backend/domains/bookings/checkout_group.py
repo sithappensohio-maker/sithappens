@@ -187,7 +187,11 @@ def build(server_globals: dict) -> dict:
             # early price for the dog whose button was pressed. Then every other
             # dog that is leaving early is charged its own early price too, as a
             # single dog would be (not its booked stay).
-            early_group = bool(body.base_price is not None and await _g("_is_early_checkout_price")(booking_id, body, user))
+            # ... or when the screen says the household is leaving at early prices: a
+            # price typed for the pressed dog must not put the OTHER dogs back on
+            # their full booked stay (the screen shows, and charges, their early prices).
+            early_group = bool(body.household_early_prices) or bool(
+                body.base_price is not None and await _g("_is_early_checkout_price")(booking_id, body, user))
             for target in targets:
                 payload = body.model_dump()
                 # The early credit checkout is for the one dog the screen checks out. A

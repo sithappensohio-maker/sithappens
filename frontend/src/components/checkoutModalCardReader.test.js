@@ -404,6 +404,27 @@ test("with a card already charged, the payment method can't be switched away fro
   expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
 });
 
+// Sweep findings 7 and 8 (2026-11-29): a household's other dogs.
+test("a household leaving early tells the server to charge the other dogs their early prices", async () => {
+  mockTerminal();
+  const STAY = { ...BOOKING, service_type: "boarding", date: "2026-09-17", end_date: "2026-09-22",
+                 checked_in_at: "2026-09-17T12:00:00Z", estimated_price: 250, unit_price: 50 };
+  const ME = { ...STAY, checkout_preview_total: 250, early_checkout_total: 100 };
+  const SIS = { ...STAY, id: "bk-2", dog_id: "d-2", dog_name: "Nova", checkout_preview_total: 125, early_checkout_total: 50 };
+  api.get.mockImplementation((url) => {
+    const u = String(url);
+    if (u.includes("checkout-group-preview")) return Promise.resolve({ data: { bookings: [ME, SIS] } });
+    if (u.includes("early-checkout-quote")) return Promise.resolve({ data: { applicable: true, base_price: 100, units: 2, unit_price: 50, actual_end_date: "2026-09-19", original_end_date: "2026-09-22" } });
+    if (u.includes("discount-preview")) return Promise.resolve({ data: { eligible: false, preview_base_price: 250, discount: null } });
+    return GET()(u);
+  });
+  await mount(STAY);
+  await setInput("checkout-base-price", "77");   // a price typed for the pressed dog
+  await click("confirm-checkout");
+  expect(checkoutBody().household_early_prices).toBe(true);
+  expect(checkoutBody().base_price).toBe(77);
+});
+
 // Sweep finding 5 (2026-11-29): the server is told which checkout a charge and
 // a "find that payment" are for, and the screen says where a payment came from.
 test("charges and the payment search carry the checkout, and a found payment says where it was taken", async () => {
