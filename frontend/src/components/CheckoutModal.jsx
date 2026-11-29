@@ -1130,7 +1130,8 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
       // A daycare visit's half-day price depends on the clock: a checkout left
       // open across the half-day limit would show half while the server charges
       // the full day. Ask again, so what is charged is what the screen shows.
-      if (booking.service_type === "daycare" && !useCredits && basePrice === "") {
+      // (Not on a friends & family pickup: nothing is paid there, the visit goes on the payer's bill.)
+      if (booking.service_type === "daycare" && !useCredits && basePrice === "" && !isFF) {
         const { data: fresh } = await api.get(`/bookings/${booking.id}/checkout-group-preview`);
         const now = new Map((fresh?.bookings || []).map((r) => [r.id, r]));
         const changed = checkoutBookings.find((row) => {
