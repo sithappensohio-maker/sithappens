@@ -1007,3 +1007,79 @@ test("topping up a card offers no email — there is nothing to deliver", async 
   await blurCode();
   expect(q("pos-gift-email")).toBeFalsy();
 });
+
+// ------------------------- a card that was really charged is never dropped
+// (sweep finding 3, 2026-11-29)
+
+const chargeCardOnReader = async (amount = "13.87") => {
+  let pollStatus = "processing";
+  api.get.mockImplementation((path) =>
+    String(path) === "/pos/terminal/charges/pi_test123"
+      ? Promise.resolve({ data: { payment_intent_id: "pi_test123", status: pollStatus } })
+      : Promise.resolve({ data: path in GET ? GET[path] : {} }));
+  await click("pos-tender-method-stripe_terminal");
+  await type("pos-tender-amount", amount);
+  await click("pos-tender-add");
+  pollStatus = "succeeded";
+  await act(async () => { jest.advanceTimersByTime(1600); });
+  await settle();
+};
+
+test("Cancel pressed just as the card goes through keeps the payment on the sale", async () => {
+  await openTender();
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path).includes("preview")) return Promise.resolve({ data: priceCart(body?.lines || []) });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path) === "/pos/terminal/charges/pi_test123/cancel") return Promise.resolve({ data: { ok: true, already_succeeded: true } });
+    return Promise.resolve({ data: {} });
+  });
+  api.get.mockImplementation((path) =>
+    String(path) === "/pos/terminal/charges/pi_test123"
+      ? Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } })
+      : Promise.resolve({ data: path in GET ? GET[path] : {} }));
+  await click("pos-tender-method-stripe_terminal");
+  await type("pos-tender-amount", "13.87");
+  await click("pos-tender-add");
+  await click("pos-terminal-cancel");
+  await settle();
+  expect(all("pos-tender-row")).toHaveLength(1);
+});
+
+test("taking a charged card off the sale refunds it to the card first", async () => {
+  await openTender();
+  mockTerminalCreateAndCancel();
+  await chargeCardOnReader();
+  expect(all("pos-tender-row")).toHaveLength(1);
+
+  await click("pos-tender-remove-0");   // (the confirm is mocked to "yes")
+  await settle();
+  expect(posted.some((p) => p.path === "/pos/terminal/charges/pi_test123/refund-unused")).toBe(true);
+  expect(all("pos-tender-row")).toHaveLength(0);
+});
+
+test("if the refund fails the charged card stays on the sale", async () => {
+  await openTender();
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path).includes("preview")) return Promise.resolve({ data: priceCart(body?.lines || []) });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path).endsWith("/refund-unused")) return Promise.reject({ response: { data: { detail: "Could not refund the card." } } });
+    return Promise.resolve({ data: {} });
+  });
+  await chargeCardOnReader();
+  await click("pos-tender-remove-0");
+  await settle();
+  expect(all("pos-tender-row")).toHaveLength(1);
+});
+
+test("the payment screen can't be left while a charged card is on the sale", async () => {
+  await openTender();
+  mockTerminalCreateAndCancel();
+  await chargeCardOnReader("5.00");   // part of the total: the sale is not complete yet
+  expect(all("pos-tender-row")).toHaveLength(1);
+
+  await click("pos-tender-cancel");
+  expect(q("pos-tender-cancel")).toBeTruthy();          // still on the payment screen
+  expect(all("pos-tender-row")).toHaveLength(1);        // the card is still there
+});

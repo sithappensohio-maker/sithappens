@@ -40800,6 +40800,42 @@ async def cancel_stripe_terminal_charge(payment_intent_id: str, user: dict = Dep
     return {"ok": True, "already_succeeded": intent.status == "succeeded"}
 
 
+@api.post("/pos/terminal/charges/{payment_intent_id}/refund-unused")
+async def refund_unused_stripe_terminal_charge(payment_intent_id: str, user: dict = Depends(require_employee_or_admin)):
+    """Give back a card-reader payment that went through but is not going to
+    be used (staff take the card line off a sale before completing it). Only
+    for a charge no sale or checkout has used: it is marked used here FIRST
+    (the same unique claim a sale makes), so it can never also pay for
+    something while it is being refunded."""
+    _require_take_payments(user)
+    _require_stripe_terminal_enabled()
+    if await db.booking_checkout_stripe_terminal_claims.find_one({"payment_intent_id": payment_intent_id}, {"_id": 0, "id": 1}):
+        raise HTTPException(status_code=409, detail="That card payment was already used on a checkout. Refund the visit instead.")
+    try:
+        await db.stripe_terminal_payment_claims.insert_one({
+            "id": str(uuid.uuid4()), "payment_intent_id": payment_intent_id, "pos_sale_id": None,
+            "refunded_unused": True, "refunded_by": user.get("id"), "created_at": now_iso(),
+        })
+    except DuplicateKeyError:
+        already = await db.stripe_terminal_payment_claims.find_one({"payment_intent_id": payment_intent_id}, {"_id": 0, "refunded_unused": 1})
+        if (already or {}).get("refunded_unused"):
+            return {"ok": True, "refunded": True}   # a second press: already given back
+        raise HTTPException(status_code=409, detail="That card payment was already used on a sale. Refund the sale instead.")
+    try:
+        intent = stripe.PaymentIntent.retrieve(payment_intent_id)
+        if intent.status != "succeeded":
+            # Nothing was taken, so there is nothing to give back.
+            await deletion_log.delete_many(db, "stripe_terminal_payment_claims", {"payment_intent_id": payment_intent_id, "refunded_unused": True})
+            return {"ok": True, "refunded": False}
+        stripe.Refund.create(payment_intent=payment_intent_id, idempotency_key=f"refund-unused-{payment_intent_id}")
+    except Exception as exc:
+        await deletion_log.delete_many(db, "stripe_terminal_payment_claims", {"payment_intent_id": payment_intent_id, "refunded_unused": True})
+        logger.warning("Refund of unused reader charge %s failed: %s", payment_intent_id, exc)
+        raise HTTPException(status_code=400, detail="Could not refund the card. Try again, or refund it in Stripe.") from exc
+    logger.info("Unused reader charge %s refunded by %s", payment_intent_id, user.get("id"))
+    return {"ok": True, "refunded": True}
+
+
 @api.get("/pos/terminal/unapplied-charges")
 async def list_unapplied_stripe_terminal_charges(amount: float, user: dict = Depends(require_employee_or_admin)):
     """Card-reader payments that went through but were never used on a sale

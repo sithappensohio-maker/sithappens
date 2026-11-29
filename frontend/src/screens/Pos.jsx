@@ -1057,7 +1057,13 @@ export default function Pos({ onOpenShopManager } = {}) {
     setTerminalCharge(null);
     if (!piId) return;
     try {
-      await api.post(`/pos/terminal/charges/${piId}/cancel`);
+      const { data } = await api.post(`/pos/terminal/charges/${piId}/cancel`);
+      // The server doesn't fail a cancel that came too late: it says the card
+      // already went through. Keep that payment on the sale, never drop it.
+      if (data?.already_succeeded && amount > 0) {
+        toast.success("The card was charged right as you canceled — added to the sale.");
+        addTerminalTender(amount, piId);
+      }
     } catch {
       // The cancel can fail for a reason that matters: the charge already
       // succeeded the instant before Cancel was clicked. One last status
@@ -1086,7 +1092,12 @@ export default function Pos({ onOpenShopManager } = {}) {
   const openTender = () => {
     if (!priced || cartLines.length === 0) { toast.error("Add something to the cart first"); return; }
     if (hasPrintifyLine && !printifyFulfillment) { setPrintifyModalOpen(true); return; }
-    setTenders([]); setTenderAmount(String(total)); setCashReceived(""); setTenderNotes(""); setTenderMethod("cash");
+    // A card already charged on the reader is real money: it stays on the sale
+    // (see removeTender for giving it back). Everything else starts fresh.
+    const charged = tenders.filter((t) => t.method === "stripe_terminal" && t.provider_ref);
+    const chargedTotal = charged.reduce((s, t) => s + t.amount, 0);
+    setTenders(charged); setTenderAmount(String(Math.max(0, Math.round((total - chargedTotal) * 100) / 100)));
+    setCashReceived(""); setTenderNotes(""); setTenderMethod("cash");
     setTerminalCharge(null); // a declined/errored charge from a prior sale must never carry over
     setTenderOpen(true);
   };
@@ -1100,7 +1111,10 @@ export default function Pos({ onOpenShopManager } = {}) {
   const confirmPrintifyFulfillment = async (choice) => {
     setPrintifyFulfillment(choice);
     setPrintifyModalOpen(false);
-    setTenders([]); setCashReceived(""); setTenderNotes(""); setTenderMethod("cash");
+    const charged = tenders.filter((t) => t.method === "stripe_terminal" && t.provider_ref);   // a charged card stays (see openTender)
+    const chargedTotal = charged.reduce((s, t) => s + t.amount, 0);
+    const lessCharged = (n) => String(Math.max(0, Math.round((Number(n || 0) - chargedTotal) * 100) / 100));
+    setTenders(charged); setCashReceived(""); setTenderNotes(""); setTenderMethod("cash");
     setTerminalCharge(null);
     try {
       const { data } = await api.post("/pos/checkout/preview", {
@@ -1108,10 +1122,10 @@ export default function Pos({ onOpenShopManager } = {}) {
         printify_fulfillment: choice,
       });
       setPriced(data);
-      setTenderAmount(String(data.total ?? 0));
+      setTenderAmount(lessCharged(data.total));
     } catch (e) {
       toast.error(e?.response?.data?.detail || "Could not price the cart with that shipping choice");
-      setTenderAmount(String(total));
+      setTenderAmount(lessCharged(total));
     }
     setTenderOpen(true);
   };
@@ -1139,7 +1153,36 @@ export default function Pos({ onOpenShopManager } = {}) {
     setTenderAmount(String(left));
     setCashReceived(""); setTenderNotes("");
   };
-  const removeTender = (i) => setTenders((t) => t.filter((_, idx) => idx !== i));
+  // Taking a line off. A card already charged on the reader is real money, so
+  // it only comes off by being refunded to that card first (asked, never silent).
+  const [refundingTender, setRefundingTender] = useState(false);
+  const removeTender = async (i) => {
+    const row = tenders[i];
+    if (row?.method === "stripe_terminal" && row.provider_ref) {
+      if (refundingTender) return;
+      const ok = await confirm({
+        title: `Refund ${money(row.amount)} to the card?`,
+        body: "This card was already charged on the reader. Taking it off the sale sends the money back to the customer's card.",
+        confirmText: "Refund the card",
+        cancelText: "Keep it on the sale",
+      });
+      if (!ok) return;
+      setRefundingTender(true);
+      try {
+        await api.post(`/pos/terminal/charges/${row.provider_ref}/refund-unused`);
+        toast.success(`${money(row.amount)} refunded to the card.`);
+      } catch (e) {
+        toast.error(e?.response?.data?.detail || "Could not refund the card. It is still on the sale.");
+        setRefundingTender(false);
+        return;
+      }
+      setRefundingTender(false);
+      setTenders((t) => t.filter((x) => x.provider_ref !== row.provider_ref));
+      return;
+    }
+    setTenders((t) => t.filter((_, idx) => idx !== i));
+  };
+  const chargedCardOnSale = tenders.filter((t) => t.method === "stripe_terminal" && t.provider_ref).reduce((s, t) => s + t.amount, 0);
 
   const completeSale = async (stockChoicesOverride) => {
     if (remaining > 0.005) { toast.error("Tenders must add up to the full total before completing the sale"); return; }
@@ -1162,6 +1205,7 @@ export default function Pos({ onOpenShopManager } = {}) {
       });
       setSaleResult(data);
       setTenderOpen(false);
+      setTenders([]); // this sale's payments are used up: none may ride onto the next sale (openTender keeps charged cards)
       emitRegisterChanged(); // sale committed — refresh register displays
       // Post-commit, best-effort hardware — never affects the sale that already succeeded.
       // The receipt is not printed here: the Sale Complete screen asks first.
@@ -1735,7 +1779,16 @@ export default function Pos({ onOpenShopManager } = {}) {
         )}
 
         <div className="flex gap-3">
-          <button onClick={() => { if (terminalCharge) cancelTerminalCharge(); setTenderOpen(false); }}
+          <button onClick={() => {
+                    // Never walk away from a card that was really charged.
+                    if (chargedCardOnSale > 0.005) {
+                      toast.error(`A card was already charged ${money(chargedCardOnSale)}. Complete the sale, or take that card line off to refund it first.`);
+                      return;
+                    }
+                    if (terminalCharge) cancelTerminalCharge();
+                    setTenderOpen(false);
+                  }}
+                  data-testid="pos-tender-cancel"
                   className="flex-1 text-shTextMuted font-black uppercase text-sm tracking-widest py-3">
             Cancel
           </button>

@@ -482,3 +482,70 @@ def test_partial_return_of_a_terminal_sale_is_refused_not_silently_wrong():
 
 def _open_register_day():
     return _OpenRegisterDay(TAG)
+
+
+from fastapi import HTTPException  # noqa: E402
+
+# ───────────── giving back a card payment that was taken but not used ─────
+# (sweep finding 3, 2026-11-29: the Register's X on a charged card line used
+# to drop it with no refund.)
+
+def _forget_claim(pi_id):
+    run(server.db.stripe_terminal_payment_claims.delete_many({"payment_intent_id": pi_id}))
+    run(server.db.booking_checkout_stripe_terminal_claims.delete_many({"payment_intent_id": pi_id}))
+
+
+def test_an_unused_reader_charge_is_refunded_once_and_can_never_pay_for_a_sale():
+    pi_id = f"pi_{uuid.uuid4().hex[:10]}"
+    fake = _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}})
+    try:
+        with _terminal_enabled(), patch.object(server, "stripe", fake):
+            first = run(server.refund_unused_stripe_terminal_charge(pi_id, FAKE_USER))
+            again = run(server.refund_unused_stripe_terminal_charge(pi_id, FAKE_USER))   # a second press
+        assert first == {"ok": True, "refunded": True} and again == {"ok": True, "refunded": True}
+        assert len(fake.refunds) == 1 and fake.refunds[0]["payment_intent"] == pi_id
+        claim = run(server.db.stripe_terminal_payment_claims.find_one({"payment_intent_id": pi_id}, {"_id": 0}))
+        assert claim and claim["refunded_unused"] is True, "marked used, so no sale can take it"
+    finally:
+        _forget_claim(pi_id)
+
+
+def test_a_charge_a_checkout_already_used_is_not_refunded_this_way():
+    pi_id = f"pi_{uuid.uuid4().hex[:10]}"
+    fake = _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}})
+    run(server.db.booking_checkout_stripe_terminal_claims.insert_one(
+        {"id": str(uuid.uuid4()), "payment_intent_id": pi_id, "booking_id": "bk-x", "amount": 25.0}))
+    try:
+        with _terminal_enabled(), patch.object(server, "stripe", fake):
+            with pytest.raises(HTTPException) as e:
+                run(server.refund_unused_stripe_terminal_charge(pi_id, FAKE_USER))
+        assert e.value.status_code == 409 and fake.refunds == []
+    finally:
+        _forget_claim(pi_id)
+
+
+def test_a_charge_a_sale_already_used_is_not_refunded_this_way():
+    pi_id = f"pi_{uuid.uuid4().hex[:10]}"
+    fake = _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}})
+    run(server.db.stripe_terminal_payment_claims.insert_one(
+        {"id": str(uuid.uuid4()), "payment_intent_id": pi_id, "pos_sale_id": "sale-x", "amount": 25.0}))
+    try:
+        with _terminal_enabled(), patch.object(server, "stripe", fake):
+            with pytest.raises(HTTPException) as e:
+                run(server.refund_unused_stripe_terminal_charge(pi_id, FAKE_USER))
+        assert e.value.status_code == 409 and fake.refunds == []
+    finally:
+        _forget_claim(pi_id)
+
+
+def test_if_stripe_refuses_the_refund_the_charge_is_left_usable():
+    pi_id = f"pi_{uuid.uuid4().hex[:10]}"
+    fake = _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}}, fail={"refund"})
+    try:
+        with _terminal_enabled(), patch.object(server, "stripe", fake):
+            with pytest.raises(HTTPException) as e:
+                run(server.refund_unused_stripe_terminal_charge(pi_id, FAKE_USER))
+        assert e.value.status_code == 400
+        assert run(server.db.stripe_terminal_payment_claims.find_one({"payment_intent_id": pi_id})) is None
+    finally:
+        _forget_claim(pi_id)
