@@ -256,3 +256,44 @@ def test_retry_never_records_a_late_payment_a_refund_just_took_back(monkeypatch)
     bill = _inv(inv["id"])
     assert not bill.get("amount_paid") and not bill.get("stripe_active_attempt_id")
     assert _att(aid)["status"] == "refunded"
+
+
+# Sweep finding 17 (2026-11-29): a bill paid online was only ever recorded by
+# Stripe's notice, or by the customer's own page asking again. With neither, the
+# bill stayed "payment under way" for good and no staff screen showed it.
+
+def test_a_paid_bill_nobody_heard_about_is_recorded_by_the_sweep(monkeypatch):
+    monkeypatch.setattr(server, "stripe", _FakeStripe(session={"status": "complete", "payment_status": "paid"}))
+    monkeypatch.setattr(server, "STRIPE_ONLINE_ENABLED", True)
+    monkeypatch.setattr(server, "STRIPE_SECRET_KEY", "sk_test_fake")
+    cid = _client()
+    inv = _bill(cid)
+    aid, _sid = _attempt(cid, inv, 60.0, "pending", held=True)   # its card page ran out long ago; no notice came
+    run(server.sweep_unsettled_bill_payments(limit=500))
+    assert _att(aid)["status"] not in ("pending", "expired"), "the payment was looked up and dealt with"
+    bill = _inv(inv["id"])
+    assert float(bill.get("balance") or 0) == 0.0 and not bill.get("stripe_active_attempt_id"), "the bill is paid and free"
+
+
+def test_an_unpaid_bill_page_that_ran_out_is_freed_by_the_sweep(monkeypatch):
+    monkeypatch.setattr(server, "stripe", _FakeStripe(session={"status": "expired", "payment_status": "unpaid"}))
+    monkeypatch.setattr(server, "STRIPE_ONLINE_ENABLED", True)
+    monkeypatch.setattr(server, "STRIPE_SECRET_KEY", "sk_test_fake")
+    cid = _client()
+    inv = _bill(cid)
+    aid, _sid = _attempt(cid, inv, 60.0, "pending", held=True)
+    run(server.sweep_unsettled_bill_payments(limit=500))
+    assert _att(aid)["status"] == "expired" and not _inv(inv["id"]).get("stripe_active_attempt_id"), \
+        "the desk can take payment on this bill again"
+
+
+def test_the_sweep_leaves_a_card_page_that_is_still_open(monkeypatch):
+    monkeypatch.setattr(server, "stripe", _FakeStripe(session={"status": "expired", "payment_status": "unpaid"}))
+    monkeypatch.setattr(server, "STRIPE_ONLINE_ENABLED", True)
+    monkeypatch.setattr(server, "STRIPE_SECRET_KEY", "sk_test_fake")
+    cid = _client()
+    inv = _bill(cid)
+    aid, _sid = _attempt(cid, inv, 60.0, "pending", held=True)
+    run(server.db.stripe_payment_attempts.update_one({"id": aid}, {"$set": {"expires_at": "2999-01-01T00:00:00+00:00"}}))
+    run(server.sweep_unsettled_bill_payments(limit=500))
+    assert _att(aid)["status"] == "pending" and _inv(inv["id"])["stripe_active_attempt_id"] == aid

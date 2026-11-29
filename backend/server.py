@@ -31029,6 +31029,8 @@ def _scheduler_jobs() -> List[job_scheduler.Job]:
         ("announcement_broadcast_resume", lambda: email_service.resume_stalled_broadcasts()),
         # Stock held by Shop checkouts nobody will pay for (audit #57).
         ("shop_abandoned_checkouts", lambda: shop_abandon.sweep()),
+        # A bill's card page that ran out without the app hearing how it ended (sweep finding 17).
+        ("bill_payments_unsettled", lambda: sweep_unsettled_bill_payments()),
         # Blank PINs/codes in Audit Log entries saved before audit #7 (once; marker-gated).
         ("audit_log_secret_scrub", lambda: audit_redact.scrub_existing(db)),
         # Bills still showing a checkout that was reopened and done again (audit #14).
@@ -41202,6 +41204,34 @@ async def _verify_and_reconcile_stripe_session(attempt: dict) -> dict:
         if result is not None:
             await _release_stripe_reservation_if_owned(attempt["invoice_id"], attempt["id"])
     return await db.stripe_payment_attempts.find_one({"id": attempt["id"]}, {"_id": 0})
+
+
+async def sweep_unsettled_bill_payments(limit: int = 25) -> int:
+    """A bill's card page that ran out without the app hearing how it ended.
+
+    Stripe's notice is the usual way a bill payment gets recorded; the only
+    other check was the customer's own page asking again. If the notice never
+    arrived and the customer closed the page, the payment was never recorded
+    and the bill stayed "payment under way" for good — the desk couldn't take
+    money on it and no staff screen showed it. This asks Stripe about each one
+    (the same check that page makes): paid is recorded (or put in Online
+    payments if it can't be), unpaid frees the bill. Returns how many it looked at."""
+    if not (STRIPE_ONLINE_ENABLED and STRIPE_SECRET_KEY):
+        return 0
+    now_s = datetime.now(timezone.utc).isoformat()
+    rows = await db.stripe_payment_attempts.find(
+        {"status": "pending", "expires_at": {"$lt": now_s}, "stripe_checkout_session_id": {"$nin": [None, ""]}},
+        {"_id": 0}).sort("created_at", 1).to_list(limit)
+    looked = 0
+    for attempt in rows:
+        try:
+            if datetime.now(timezone.utc) <= datetime.fromisoformat(attempt["expires_at"]):
+                continue   # (the string compare above is only a first cut)
+            await _verify_and_reconcile_stripe_session(attempt)
+            looked += 1
+        except Exception as exc:   # one bad row, or Stripe being down, never stops the rest: it is asked again next time
+            logger.warning("Could not settle bill payment attempt %s: %s", attempt.get("id"), exc)
+    return looked
 
 
 # ── Client portal endpoints ─────────────────────────────────────────────────
