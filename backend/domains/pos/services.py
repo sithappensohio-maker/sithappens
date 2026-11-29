@@ -221,6 +221,15 @@ async def _settle(sale: dict, sale_id: str, body, user: dict, redeemed: list, se
             sale["gift_cards"] = minted
     except Exception:
         _logger.exception("Gift card settlement failed for sale %s", sale_id)
+        if selling:
+            # The customer has paid for a card (or a top-up) that may not have
+            # been loaded. That must never look like an ordinary success: the
+            # answer says so, and it is kept on the sale for whoever looks later.
+            sale["gift_card_problem"] = True
+            try:
+                await _db.pos_sales.update_one({"id": sale_id}, {"$set": {"gift_card_problem": True}})
+            except Exception:
+                _logger.exception("Could not mark the gift card problem on sale %s", sale_id)
 
 
 def _money(v) -> float:

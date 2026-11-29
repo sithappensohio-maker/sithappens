@@ -1559,6 +1559,16 @@ export default function Pos({ onOpenShopManager } = {}) {
             </div>
           )}
         </div>
+        {saleResult.gift_card_problem && (
+          /* The money was taken but the card may not have been loaded. This
+             must never look like an ordinary sale (it used to). */
+          <div className="bg-shDanger/10 border-2 border-shDanger rounded-2xl p-4 space-y-1" role="alert" data-testid="pos-gift-card-problem">
+            <p className="text-shText font-black">The sale went through, but the gift card may NOT have been loaded.</p>
+            <p className="text-shTextMuted text-sm">
+              Don't hand the card over yet. Look it up to check its balance. If the money isn't on it, void this sale and ring it up again.
+            </p>
+          </div>
+        )}
         {(saleResult.gift_cards || []).length > 0 && (
           /* A gift card is the thing the customer walks out with, so it is
              offered before the receipt — and the code is on screen in case

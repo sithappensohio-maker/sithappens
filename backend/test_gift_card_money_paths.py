@@ -529,3 +529,17 @@ def test_a_refund_that_arrives_before_the_purchase_is_recorded_is_applied_when_i
     card = run(server.db.gift_cards.find_one({"id": a["card_id"]}, {"_id": 0}))
     assert card["status"] == "voided" and card["balance"] == 0.0, "not a refund AND a live card"
     assert not card.get("code_emailed_at"), "a dead card is never emailed"
+
+
+def test_a_card_that_could_not_be_loaded_is_never_reported_as_an_ordinary_sale(monkeypatch):
+    """Sweep finding 20 (2026-11-29): the money is taken first; if loading the
+    card then failed, the sale answered as a normal success."""
+    async def cannot_load(**kw):
+        raise RuntimeError("database hiccup")
+    monkeypatch.setattr(gift, "settle_sale", cannot_load)
+    out = run(pos.create_sale(_body([{"kind": "gift_card", "gift_card_amount": 50.00}],
+                                    [{"method": "cash", "amount": 50.00, "tendered_amount": 50.00}]), ADMIN))
+    assert out.get("gift_card_problem") is True
+    assert not out.get("gift_cards")
+    sale = run(server.db.pos_sales.find_one({"id": _sale_id(out)}, {"_id": 0}))
+    assert sale["gift_card_problem"] is True, "kept on the sale, not only in the answer"
