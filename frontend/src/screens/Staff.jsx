@@ -1,5 +1,6 @@
 // Admin → Staff screen.
 // Manage employees (CRUD), view all timecards, override clock entries.
+import { useOnceKeys } from "../lib/onceKey";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -2189,6 +2190,7 @@ export function RegisterTab({ excludeTabs = [] } = {}) {
   // Every successful register mutation lands here — one emit point keeps the
   // Front Desk hub (and any other subscriber) in sync without per-form wiring.
   const showDone = (text) => { setMsg(text); setErr(""); load(); emitRegisterChanged(); setTimeout(()=>setMsg(""), 5000); };
+  const once = useOnceKeys();   // each money action is recorded once, however many times it is sent
   const submit = async (fn) => {
     if (busy) return;
     setBusy(true); setErr(""); setMsg("");
@@ -2244,7 +2246,9 @@ export function RegisterTab({ excludeTabs = [] } = {}) {
       note: packSale.note,
     };
     if (packSale.amount_paid !== "") body.amount_paid = Number(packSale.amount_paid || 0);
+    body.idempotency_key = once.key("sell-packs");
     await api.post(`/clients/${packSale.client_id}/sell-packs`, body);
+    once.done("sell-packs");
     setPackSale({ client_id: packSale.client_id, pack_id: "", quantity: "1", payment_method: packSale.payment_method, amount_paid: "", note: "" });
     showDone("Credit pack(s) sold and added to the Register.");
     loadChoices();
@@ -2255,7 +2259,9 @@ export function RegisterTab({ excludeTabs = [] } = {}) {
     // ("Cash received (tendered_amount) is required for cash payments.") so
     // change due is recorded, matching the POS cart and Take Payment modal.
     if (payment.method === "cash") body.tendered_amount = Number(payment.tendered_amount || 0);
+    body.idempotency_key = once.key("tab-payment");
     await api.post(`/clients/${payment.client_id}/payment`, body);
+    once.done("tab-payment");
     setPayment({ client_id: payment.client_id, amount: "", method: payment.method, notes: "", tendered_amount: "" });
     showDone("Client payment recorded.");
     loadChoices();
@@ -2273,12 +2279,15 @@ export function RegisterTab({ excludeTabs = [] } = {}) {
       not_against_sale: !refundSaleRef && Boolean(refund.not_against_sale),
       // Against a receipt, an empty tax box means "work it out from the sale".
       tax_amount: refundSaleRef && String(refund.tax_amount).trim() === "" ? null : Number(refund.tax_amount || 0),
+      idempotency_key: once.key("refund"),
     });
+    once.done("refund");
     setRefund({ client_id: refund.client_id, amount: "", payment_method: refund.payment_method, reason: "", notes: "", sale_id: "", tax_amount: "", not_against_sale: false });
     showDone("Refund recorded and deducted from Register totals.");
   });
   const submitPayout = () => submit(async () => {
-    await api.post("/admin/register/cash-payout", { date, amount: Number(payout.amount || 0), description: payout.description, category: payout.category, vendor: payout.vendor, notes: payout.notes, tax_deductible: !!payout.tax_deductible });
+    await api.post("/admin/register/cash-payout", { date, amount: Number(payout.amount || 0), description: payout.description, category: payout.category, vendor: payout.vendor, notes: payout.notes, tax_deductible: !!payout.tax_deductible, idempotency_key: once.key("payout") });
+    once.done("payout");
     setPayout({ amount: "", description: "", category: payout.category, vendor: "", notes: "", tax_deductible: true });
     showDone("Cash payout logged as an expense and removed from expected drawer.");
     loadExpenses();

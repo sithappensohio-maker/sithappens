@@ -236,6 +236,7 @@ export default function TakePaymentModal({ onClose, onSuccess, presetClientId })
         const { data } = await api.post(`/clients/${clientId}/payment`, {
           amount: amountNum, method, notes,
           tendered_amount: method === "cash" ? tenderedNum : null,
+          idempotency_key: idempotencyKey,   // a second press, or a retry after a lost answer, records it once
         });
         // Already fully committed by this point — hardware is best-effort
         // and strictly post-hoc, exactly like the invoice top-up path above.

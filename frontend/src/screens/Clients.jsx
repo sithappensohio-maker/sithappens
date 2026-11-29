@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useMemo, useRef } from "react";
+import { useOnceKeys } from "../lib/onceKey";
 import { createPortal } from "react-dom";
 import { api, formatErr } from "../lib/api";
 import { useFeature } from "../lib/theme";
@@ -1122,13 +1123,15 @@ function SellPackModal({ client, packs, onClose, onSold }) {
   const totalBoarding = cartItems.filter(it => it.pack.service_type === "boarding").reduce((s, it) => s + it.pack.qty * it.qty, 0);
   const totalCharge = cartItems.reduce((sum, it) => sum + (effectivePrice(it.pack) * it.qty), 0);
 
+  const once = useOnceKeys();   // a second press, or a retry after a lost answer, sells the packs once
   const sell = async () => {
     setBusy(true); setErr("");
     try {
       const items = cartItems.map(it => ({ pack_id: it.pack.id, quantity: it.qty }));
-      const body = { items, payment_method: method, note };
+      const body = { items, payment_method: method, note, idempotency_key: once.key() };
       if (payMode === "partial" && amountPaid !== "") body.amount_paid = Number(amountPaid);
       const r = await api.post(`/clients/${client.id}/sell-packs`, body);
+      once.done();
       emitRegisterChanged(); // pack sale committed — refresh register displays
       onSold?.(r.data);
     } catch (e) {
@@ -1305,6 +1308,7 @@ function SellPackModal({ client, packs, onClose, onSold }) {
 
 // ─── Sprint 110bw — Sell Training Program modal ─────────────────────────
 export function SellProgramModal({ client, onClose, onSold }) {
+  const programOnce = useOnceKeys();
   const onlineSchool = useFeature("online_school");
   const [programs, setPrograms] = useState([]);
   const [dogs, setDogs] = useState([]);
@@ -1382,7 +1386,9 @@ export function SellProgramModal({ client, onClose, onSold }) {
         if (overrideClosures) body.schedule_override_closures = true;
       }
       if (allowAdditional) body.allow_additional_sessions = true;
+      body.idempotency_key = programOnce.key();   // a second press, or a retry after a lost answer, sells it once
       const r = await api.post(`/clients/${client.id}/sell-program`, body);
+      programOnce.done();
       setAlreadyEnrolled(null);
       const sb = r.data.scheduled_bookings || [];
       const warns = r.data.schedule_warnings || [];

@@ -805,3 +805,4 @@ async def ensure_indexes() -> None:
     db = _g("db")
     await db.financial_adjustment_claims.create_index("idempotency_key", unique=True)
     await db.tab_adjustment_claims.create_index("idempotency_key", unique=True)
+    await db.desk_action_claims.create_index("idempotency_key", unique=True)   # server._recorded_once

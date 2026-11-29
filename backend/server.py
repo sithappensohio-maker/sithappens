@@ -219,6 +219,50 @@ _capacity_lock_ctx = contextvars.ContextVar("capacity_lock_context", default=Non
 _group_reader_charge_ctx = contextvars.ContextVar("group_reader_charge", default=None)
 
 
+def _recorded_once(kind: str):
+    """A desk money action (sell a pack, take a tab payment, a Register refund
+    or payout) is recorded ONCE per `idempotency_key`, however many times the
+    request arrives: a second press, or a retry after a slow or lost answer,
+    gets the first answer back instead of a second sale. The same key sent with
+    different values is refused; a request that failed frees its key. No key
+    (an old screen) behaves exactly as before. Claims: desk_action_claims."""
+    import functools
+    import inspect
+    from fastapi.encoders import jsonable_encoder
+
+    def deco(fn):
+        sig = inspect.signature(fn)
+
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            bound = sig.bind(*args, **kwargs).arguments
+            body = bound.get("body")
+            key = getattr(body, "idempotency_key", None)
+            if not key:
+                return await fn(*args, **kwargs)
+            scope = {
+                "kind": kind, "client_id": bound.get("client_id"),
+                "fingerprint": jsonable_encoder(body.model_dump(exclude={"idempotency_key"})),
+            }
+            claim_id, done = await billing_tab_sync._claim(db.desk_action_claims, f"{kind}:{key}", scope)
+            if done:
+                return {**(done.get("result") or {"ok": True}), "replayed": True}
+            try:
+                out = await fn(*args, **kwargs)
+            except BaseException:
+                await billing_tab_sync._finish_claim(db, "desk_action_claims", claim_id, ok=False)
+                raise
+            try:
+                saved = jsonable_encoder(out)
+            except Exception:
+                saved = None
+            await db.desk_action_claims.update_one(
+                {"id": claim_id}, {"$set": {"status": "completed", "result": saved, "updated_at": now_iso()}})
+            return out
+        return wrapper
+    return deco
+
+
 # -------- Register / payment method normalization --------
 # Canonical methods for the new POS-style register. Legacy values are still
 # accepted so old clients, old frontend builds, and historical records do not
@@ -8607,6 +8651,7 @@ class TabPaymentIn(BaseModel):
     notes: Optional[str] = ""
     tendered_amount: Optional[float] = Field(default=None, ge=0)  # cash only
     workstation_id: Optional[str] = Field(default=None, max_length=100)
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128)  # see _recorded_once
 
 
 @api.get("/clients/{client_id}/ledger")
@@ -8629,6 +8674,7 @@ async def get_client_ledger(client_id: str, _: dict = Depends(require_admin_and_
 
 
 @api.post("/clients/{client_id}/payment")
+@_recorded_once("tab-payment")
 async def apply_tab_payment(
     client_id: str,
     body: TabPaymentIn,
@@ -30714,7 +30760,7 @@ BACKUP_COLLECTIONS = [
     "payment_topup_claims", "payment_void_claims", "refund_idempotency_claims",
     "shop_checkout_claims", "auto_receipt_email_claims",
     "financial_adjustment_claims", "tab_adjustment_claims", "stripe_terminal_payment_claims",
-    "booking_checkout_stripe_terminal_claims",
+    "booking_checkout_stripe_terminal_claims", "desk_action_claims",
     # The hard-delete log (domains/backup/deletion_log.py). A merge restore reads it so it does not bring back a
     # row removed after the backup was taken; a replace restores it with the rest.
     "deleted_records",
@@ -40076,6 +40122,7 @@ class RegisterRefundIn(BaseModel):
     # sale (a service, an overcharge). Ticked, it is saved as such and no later
     # void or return can take the same money again.
     not_against_sale: bool = False
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128)  # see _recorded_once
 
 
 class RegisterCashPayoutIn(BaseModel):
@@ -40086,14 +40133,17 @@ class RegisterCashPayoutIn(BaseModel):
     vendor: Optional[str] = ""
     notes: Optional[str] = ""
     tax_deductible: Optional[bool] = True
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128)  # see _recorded_once
 
 
+@_recorded_once("register-refund")
 async def admin_register_refund(body: RegisterRefundIn, user: dict = Depends(require_admin_and_permission("delete_records"))):
     """Manual money-back correction. See domains.register.services."""
     doc = await register_domain_services.record_register_refund(body, user)
     return {"ok": True, "refund": doc, "register": await _register_day_summary(doc["date"])}
 
 
+@_recorded_once("register-payout")
 async def admin_register_cash_payout(body: RegisterCashPayoutIn, user: dict = Depends(require_admin_and_permission("finance_reports"))):
     d = body.date or business_today().isoformat()
     await _require_register_day_open(d)
@@ -53685,6 +53735,7 @@ class SellCreditPacksBulkIn(BaseModel):
     note: Optional[str] = ""
     # Sprint 110di-61 — Partial pay across the whole bulk-sale cart.
     amount_paid: Optional[float] = Field(default=None, ge=0)
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128)  # see _recorded_once
 
 
 @api.get("/credit-packs")
@@ -54199,9 +54250,11 @@ class SellProgramIn(BaseModel):
     # deliberately sell another block of sessions on top of the existing enrollment by
     # setting this; no second enrollment is ever created either way.
     allow_additional_sessions: bool = False
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128)  # see _recorded_once
 
 
 @api.post("/clients/{client_id}/sell-program")
+@_recorded_once("sell-program")
 async def sell_training_program(
     client_id: str,
     body: SellProgramIn,
@@ -55023,6 +55076,7 @@ async def sell_credit_pack(client_id: str, body: SellCreditPackIn, user: dict = 
 
 
 @api.post("/clients/{client_id}/sell-packs")
+@_recorded_once("sell-packs")
 async def sell_credit_packs_bulk(client_id: str, body: SellCreditPacksBulkIn, user: dict = Depends(require_admin_and_permission("sell_credits"))):
     """Sell multiple credit packs to a client in a single transaction.
     Each {pack_id, quantity} pair mints `quantity` separate FIFO lots so
