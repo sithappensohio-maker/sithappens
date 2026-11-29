@@ -349,7 +349,10 @@ def build(server_globals: dict) -> dict:
                 )
                 for original in originals[1:]:
                     try:
+                        emailed = await _g("_report_card_email_stamps")(original["id"])
                         await _g("db").bookings.replace_one({"id": original["id"]}, original, upsert=False)
+                        if emailed:   # its email really went out: the retry must not send it again
+                            await _g("db").bookings.update_one({"id": original["id"]}, {"$set": emailed})
                     except Exception as exc:
                         _g("logger").critical("group checkout rollback could not restore booking %s: %s", original.get("id"), exc)
             try:

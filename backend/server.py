@@ -9135,6 +9135,19 @@ async def _checkout_financial_snapshot(client_id: Optional[str]) -> Dict[str, An
     return {"client": client, "lots": lots, "client_id": client_id}  # the rollback restores exactly this family
 
 
+async def _report_card_email_stamps(booking_id: str) -> Dict[str, Any]:
+    """What a booking says about its Day-in-Pictures email, when one was tried.
+    An undone checkout puts the booking back as it was — but an email that went
+    out cannot be unsent, so these are kept: otherwise the checkout done again
+    sent the family the same email a second time."""
+    fields = ("report_card_email_attempted_at", "report_card_email_sent_at",
+              "report_card_email_queued_at", "report_card_email_error")
+    row = await db.bookings.find_one({"id": booking_id}, {"_id": 0, **{f: 1 for f in fields}}) or {}
+    if not row.get("report_card_email_attempted_at"):
+        return {}
+    return {f: row[f] for f in fields if row.get(f) is not None}
+
+
 async def _rollback_checkout_finances(
     *,
     booking_id: str,
@@ -9162,7 +9175,10 @@ async def _rollback_checkout_finances(
         booking_id, operation_id, original_booking.get("client_id"), exc_info=True,
     )
     try:
+        emailed = await _report_card_email_stamps(booking_id)
         await db.bookings.replace_one({"id": booking_id}, original_booking, upsert=False)
+        if emailed:   # the visit's email really went out: the retry must not send it a second time
+            await db.bookings.update_one({"id": booking_id}, {"$set": emailed})
     except Exception as exc:
         logger.critical("checkout rollback could not restore booking %s: %s", booking_id, exc)
 

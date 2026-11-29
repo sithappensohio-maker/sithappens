@@ -625,3 +625,25 @@ def test_a_full_daycare_day_is_not_marked_half():
     bid, _ = _setup_visit(40.0)   # checked in eight hours ago
     [row] = run(server.checkout_group_preview(bid, OWNER))["bookings"]
     assert row["daycare_half_day"] is False and float(row["checkout_preview_total"]) == 40.0
+
+
+def test_an_undone_checkout_remembers_its_email_went_out(monkeypatch):
+    """Sweep finding 15 (2026-11-29): a refused checkout put the booking back as
+    it was, forgetting the Day-in-Pictures email had already gone — so the
+    checkout done again sent the family the same email twice."""
+    bid, _ = _setup_visit(40.0)
+    real = server._check_out_locked
+
+    async def emails_then_fails(*a, **kw):
+        await real(*a, **kw)
+        await server.db.bookings.update_one({"id": bid}, {"$set": {
+            "report_card_email_attempted_at": "2026-11-29T15:00:00+00:00", "report_card_email_sent_at": "2026-11-29T15:00:01+00:00"}})
+        raise HTTPException(status_code=400, detail="Refused after the email went out.")
+
+    monkeypatch.setattr(server, "_check_out_locked", emails_then_fails)
+    with pytest.raises(HTTPException):
+        run(server.check_out(bid, server.CheckoutIn(use_credits=False, payment_method="check", payment_status="paid"), OWNER))
+    row = _row(bid)
+    assert row["status"] != "completed" and not row.get("checked_out_at"), "the checkout is undone"
+    assert row["report_card_email_attempted_at"] == "2026-11-29T15:00:00+00:00", "but the email is remembered"
+    assert run(server._maybe_send_report_card_email(row))["reason"] == "already attempted"
