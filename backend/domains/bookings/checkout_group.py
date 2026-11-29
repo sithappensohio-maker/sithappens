@@ -78,6 +78,10 @@ def build(server_globals: dict) -> dict:
         client_lock_acquired = False
         snapshot: Dict[str, Any] = {"client": None, "lots": []}
         token = _g("_checkout_operation_id_ctx").set(operation_id)
+        # One card-reader charge pays for every dog: each dog adds its share
+        # here and the charge is checked once, against the total, below.
+        reader_charge = {"amount": 0.0}
+        reader_token = _g("_group_reader_charge_ctx").set(reader_charge)
 
         try:
             # Lock every row before touching money so a double click cannot complete
@@ -218,6 +222,13 @@ def build(server_globals: dict) -> dict:
                 completed.append(share.took(row))
                 goods_print_tokens.extend(row.get("pos_extra_print_receipt_tokens") or [])
 
+            # The reader charged the household's total once. Ask Stripe that it
+            # really took that much and use it up, before anything is billed. A
+            # refusal here undoes every dog's checkout (the except below).
+            if reader_charge["amount"] > 0:
+                await _g("_verify_and_claim_booking_stripe_terminal_charge")(
+                    booking_id=booking_id, provider_ref=body.payment_provider_ref, amount=reader_charge["amount"])
+
             combined_total = round(sum(float(row.get("actual_price") or 0) for row in completed), 2)
             combined_cash = round(sum(float(row.get("cash_revenue") or 0) for row in completed), 2)
             combined_discount = round(sum(float((row.get("multi_dog_discount") or {}).get("amount") or 0) for row in completed), 2)
@@ -343,6 +354,7 @@ def build(server_globals: dict) -> dict:
                 pass
             raise
         finally:
+            _g("_group_reader_charge_ctx").reset(reader_token)
             _g("_checkout_operation_id_ctx").reset(token)
             if client_lock_acquired and client_id:
                 await _g("db").clients.update_one(

@@ -405,7 +405,7 @@ def test_cancel_charge_clears_the_reader_and_cancels_the_intent():
     fake = _FakeStripe({pi_id: {"status": "requires_payment_method", "amount_received": 0}})
     with _terminal_enabled(), patch.object(server, "stripe", fake):
         result = run(server.cancel_stripe_terminal_charge(pi_id, FAKE_USER))
-    assert result == {"ok": True}
+    assert result == {"ok": True, "already_succeeded": False}
     assert fake.reader_cancels == 1
     assert fake.canceled_intents == [pi_id]
 
@@ -414,7 +414,8 @@ def test_cancel_charge_does_not_cancel_an_already_succeeded_intent():
     pi_id = f"pi_{uuid.uuid4().hex[:10]}"
     fake = _FakeStripe({pi_id: {"status": "succeeded", "amount_received": 2500}})
     with _terminal_enabled(), patch.object(server, "stripe", fake):
-        run(server.cancel_stripe_terminal_charge(pi_id, FAKE_USER))
+        result = run(server.cancel_stripe_terminal_charge(pi_id, FAKE_USER))
+    assert result["already_succeeded"] is True, "the screen is told the card went through, so it keeps the payment"
     assert fake.canceled_intents == []  # nothing to cancel — the charge already went through
 
 

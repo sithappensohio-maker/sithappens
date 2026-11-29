@@ -397,3 +397,116 @@ def test_refunding_as_stripe_terminal_with_no_matching_original_charge_refuses_r
         run(server.booking_refund(bid, server.BookingRefundIn(
             amount=10.0, payment_method="stripe_terminal", reason="Trying to auto-refund a cash visit"), OWNER))
     assert e.value.status_code == 400 and "Could not automatically find" in e.value.detail
+
+
+# ───────────────────────────── a household: one swipe pays for every dog ──
+# (owner, 2026-11-29: "the reader worked took the payment but didnt check
+# the dogs out" — two dogs, one $150 charge. Each dog used to check the whole
+# charge against its own share, so a household could never check out.)
+
+def _household(price=40.0):
+    svc = _daycare_service(price)
+    cid, d1 = _family()
+    d2 = str(uuid.uuid4())
+    run(server.db.dogs.insert_one({"id": d2, "name": f"{TAG} dog two", "owner_id": cid, "breed": "Mix",
+                                   "age_y": 3, "vaccines": dict(VAX)}))
+    _made["clients"].append(cid)
+    _made["dogs"].extend([d1, d2])
+    return _visit(svc, d1), _visit(svc, d2)
+
+
+def test_one_reader_charge_checks_out_a_whole_household():
+    b1, b2 = _household(40.0)
+    real = server._verify_and_claim_booking_stripe_terminal_charge
+    asked = []
+
+    async def spy(**kw):
+        asked.append(kw["amount"])
+        return await real(**kw)
+
+    # The wrong amount first: refused, and nobody is checked out.
+    fake = _FakeStripe({"pi_test1": {"status": "succeeded", "amount_received": 1}})
+    with _terminal_enabled(), patch.object(server, "stripe", fake), \
+            patch.object(server, "_verify_and_claim_booking_stripe_terminal_charge", spy):
+        with pytest.raises(HTTPException) as e:
+            run(server.check_out_group(b1, _reader_checkout(), OWNER))
+    assert e.value.status_code == 400 and "doesn't match" in e.value.detail
+    assert len(asked) == 1, "the charge is checked once for the household, not once per dog"
+    total = asked[0]
+    assert total >= 40.0, "checked against both dogs together, not one dog's share"
+    for bid in (b1, b2):
+        assert _row(bid)["status"] != "completed"
+
+    # The household's real total: both dogs leave on the one charge.
+    fake = _FakeStripe({"pi_test1": {"status": "succeeded", "amount_received": int(round(total * 100))}})
+    with _terminal_enabled(), patch.object(server, "stripe", fake):
+        out = run(server.check_out_group(b1, _reader_checkout(), OWNER))
+    assert out["count"] == 2
+    for bid in (b1, b2):
+        row = _row(bid)
+        assert row["status"] == "completed" and row["payment_status"] == "paid"
+        assert row["payment_method"] == "stripe_terminal" and row["payment_provider_ref"] == "pi_test1"
+    claims = run(server.db.booking_checkout_stripe_terminal_claims.find(
+        {"payment_intent_id": "pi_test1"}, {"_id": 0}).to_list(5))
+    assert len(claims) == 1 and abs(claims[0]["amount"] - total) < 0.005
+    bill = _bill(b1)
+    assert bill and b2 in bill["booking_ids"], "one bill for the household"
+    card_rows = [p for p in _payments(bill["id"]) if p["method"] == "stripe_terminal"]
+    assert abs(sum(p["amount"] for p in card_rows) - total) < 0.005
+    assert {p["processor_payment_id"] for p in card_rows} == {"pi_test1"}
+
+
+def test_a_checkout_that_fails_after_the_card_was_checked_frees_the_charge_for_the_retry(monkeypatch):
+    bid, _ = _setup_visit(40.0)
+    real = server._check_out_locked
+
+    async def fails_at_the_end(*a, **kw):
+        await real(*a, **kw)
+        raise HTTPException(status_code=500, detail="Something broke after the card was checked.")
+
+    fake = _FakeStripe({"pi_test1": {"status": "succeeded", "amount_received": 4000}})
+    with _terminal_enabled(), patch.object(server, "stripe", fake):
+        monkeypatch.setattr(server, "_check_out_locked", fails_at_the_end)
+        with pytest.raises(HTTPException):
+            run(server.check_out(bid, _reader_checkout(), OWNER))
+        assert _row(bid)["status"] != "completed"
+        monkeypatch.setattr(server, "_check_out_locked", real)
+        run(server.check_out(bid, _reader_checkout(), OWNER))   # used to be "already applied to a different checkout"
+    assert _row(bid)["payment_provider_ref"] == "pi_test1"
+
+
+# ─────────────────────────── finding a payment that was taken but not used ──
+
+class _Listing:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def auto_paging_iter(self):
+        return iter(self.rows)
+
+
+def _pi(pi_id, cents, **over):
+    doc = {"id": pi_id, "status": "succeeded", "amount_received": cents, "created": 1795000000,
+           "payment_method_types": ["card_present"],
+           "latest_charge": {"refunded": False, "amount_refunded": 0,
+                             "payment_method_details": {"card_present": {"brand": "visa", "last4": "4242"}}}}
+    doc.update(over)
+    return doc
+
+
+def test_unused_reader_payments_are_found_by_amount_and_used_ones_are_left_out():
+    bid, _ = _setup_visit(40.0)
+    fake = _FakeStripe({"pi_used": {"status": "succeeded", "amount_received": 4000}})
+    fake.PaymentIntent.list = staticmethod(lambda **kw: _Listing([
+        _pi("pi_used", 4000),                                   # already paid for a checkout
+        _pi("pi_free", 4000),                                   # taken, never used
+        _pi("pi_other_amount", 5500),
+        _pi("pi_online", 4000, payment_method_types=["card"]),  # not a reader payment
+        _pi("pi_refunded", 4000, latest_charge={"refunded": True, "amount_refunded": 4000}),
+        _pi("pi_waiting", 4000, status="requires_payment_method"),
+    ]))
+    with _terminal_enabled(), patch.object(server, "stripe", fake):
+        run(server.check_out(bid, _reader_checkout(extra={"payment_provider_ref": "pi_used"}), OWNER))
+        out = run(server.list_unapplied_stripe_terminal_charges(amount=40.0, user=OWNER))
+    assert [c["payment_intent_id"] for c in out["charges"]] == ["pi_free"]
+    assert out["charges"][0]["amount"] == 40.0 and out["charges"][0]["card"] == "Visa ending 4242"

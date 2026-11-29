@@ -211,6 +211,12 @@ logger = logging.getLogger("sithappens")
 # It lets the compensating rollback remove only rows from the failed operation.
 _checkout_operation_id_ctx = contextvars.ContextVar("checkout_operation_id", default=None)
 _capacity_lock_ctx = contextvars.ContextVar("capacity_lock_context", default=None)
+# A household leaving together pays ONE card-reader charge for every dog.
+# While check_out_group runs, this holds {"amount": <running total>}: each
+# dog adds its own share instead of checking the charge against that share
+# alone (which can never match), and the group checks the charge once, against
+# the total, after every dog is priced.
+_group_reader_charge_ctx = contextvars.ContextVar("group_reader_charge", default=None)
 
 
 # -------- Register / payment method normalization --------
@@ -7517,6 +7523,10 @@ async def _verify_and_claim_booking_stripe_terminal_charge(*, booking_id: str, p
         await db.booking_checkout_stripe_terminal_claims.insert_one({
             "id": str(uuid.uuid4()), "payment_intent_id": provider_ref, "booking_id": booking_id,
             "amount": amount, "created_at": now_iso(),
+            # A checkout that fails after this point is rolled back, and the
+            # rollback frees the charge again (see _rollback_checkout_finances)
+            # so the card that was really charged can still pay for the retry.
+            "operation_id": _checkout_operation_id_ctx.get(),
         })
     except DuplicateKeyError:
         raise HTTPException(status_code=400, detail="This card payment was already applied to a different checkout.")
@@ -9135,6 +9145,11 @@ async def _rollback_checkout_finances(
         await deletion_log.delete_many(db, "payment_ledger", {"operation_id": operation_id})
     except Exception as exc:
         logger.critical("checkout rollback could not remove ledger rows for %s: %s", operation_id, exc)
+    if operation_id:
+        try:  # the card-reader charge is real money already taken: free it for the retry
+            await deletion_log.delete_many(db, "booking_checkout_stripe_terminal_claims", {"operation_id": operation_id})
+        except Exception as exc:
+            logger.critical("checkout rollback could not free the card reader charge for %s: %s", operation_id, exc)
     try:  # the stay's gift card charges go back on the card (keyed: once)
         await gift_card_services.return_checkout_charges(operation_id=operation_id, actor={"id": "system", "name": "Checkout rollback"})
     except Exception as exc:
@@ -9949,8 +9964,16 @@ async def _check_out_locked(
         # PaymentIntent no longer matches amount_collected_now by construction.
         if merged_money.get("payment_status") == "paid_partial":
             raise HTTPException(status_code=400, detail="The card reader can only collect the full amount due today, not a partial payment.")
-        update["payment_provider_ref"] = await _verify_and_claim_booking_stripe_terminal_charge(
-            booking_id=booking_id, provider_ref=update.get("payment_provider_ref"), amount=amount_collected_now)
+        group_charge = _group_reader_charge_ctx.get()
+        if group_charge is not None:
+            # One swipe pays for the whole household: add this dog's share and
+            # let check_out_group check the charge against the total.
+            if not (update.get("payment_provider_ref") or "").strip():
+                raise HTTPException(status_code=400, detail="Missing the card reader's payment reference — charge the card again.")
+            group_charge["amount"] = round(float(group_charge["amount"]) + amount_collected_now, 2)
+        else:
+            update["payment_provider_ref"] = await _verify_and_claim_booking_stripe_terminal_charge(
+                booking_id=booking_id, provider_ref=update.get("payment_provider_ref"), amount=amount_collected_now)
 
     await db.bookings.update_one({"id": booking_id}, {"$set": update})
     booking.update(update)
@@ -40770,7 +40793,53 @@ async def cancel_stripe_terminal_charge(payment_intent_id: str, user: dict = Dep
             stripe.PaymentIntent.cancel(payment_intent_id)
     except stripe.error.StripeError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message or "Could not cancel the card reader charge.")
-    return {"ok": True}
+    # The card may have gone through the instant before Cancel was pressed:
+    # say so, so the screen keeps the payment instead of dropping it.
+    return {"ok": True, "already_succeeded": intent.status == "succeeded"}
+
+
+@api.get("/pos/terminal/unapplied-charges")
+async def list_unapplied_stripe_terminal_charges(amount: float, user: dict = Depends(require_employee_or_admin)):
+    """Card-reader payments that went through but were never used on a sale
+    or a checkout (the screen was closed, or the checkout was refused after
+    the card was charged). Asked for one exact amount, last 36 hours, straight
+    from Stripe. Picking one only fills in its reference: the checkout still
+    re-checks it with Stripe and uses it up once, like any reader charge."""
+    _require_take_payments(user)
+    _require_stripe_terminal_enabled()
+    if not (amount > 0):
+        return {"charges": []}
+    cents = _stripe_amount_cents(amount)
+    since = int((datetime.now(timezone.utc) - timedelta(hours=36)).timestamp())
+    found: List[Dict[str, Any]] = []
+    try:
+        listing = stripe.PaymentIntent.list(created={"gte": since}, limit=100, expand=["data.latest_charge"])
+        for seen, raw in enumerate(listing.auto_paging_iter()):
+            if seen >= 500:
+                break
+            pi = raw.to_dict() if hasattr(raw, "to_dict") else dict(raw)
+            if pi.get("status") != "succeeded" or "card_present" not in (pi.get("payment_method_types") or []):
+                continue
+            if int(pi.get("amount_received") or 0) != cents:
+                continue
+            charge = pi.get("latest_charge") if isinstance(pi.get("latest_charge"), dict) else {}
+            if charge.get("refunded") or int(charge.get("amount_refunded") or 0) > 0:
+                continue
+            card = ((charge.get("payment_method_details") or {}).get("card_present") or {})
+            found.append({
+                "payment_intent_id": pi["id"], "amount": round(cents / 100, 2),
+                "created_at": datetime.fromtimestamp(int(pi.get("created") or 0), timezone.utc).isoformat(),
+                "card": " ".join(x for x in [(card.get("brand") or "").title(), f"ending {card['last4']}" if card.get("last4") else ""] if x),
+            })
+    except stripe.error.StripeError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message or "Could not look up card payments.")
+    ids = [c["payment_intent_id"] for c in found]
+    used: set = set()
+    if ids:
+        for coll in (db.stripe_terminal_payment_claims, db.booking_checkout_stripe_terminal_claims):
+            used.update(r["payment_intent_id"] for r in await coll.find(
+                {"payment_intent_id": {"$in": ids}}, {"_id": 0, "payment_intent_id": 1}).to_list(len(ids)))
+    return {"charges": [c for c in found if c["payment_intent_id"] not in used]}
 
 
 class ShopRefundLineIn(BaseModel):

@@ -235,3 +235,56 @@ test("the reader is never offered while paying partial/on a tab, and choosing pa
   expect(q("checkout-terminal-tender")).toBeFalsy();
   expect(q("checkout-pay-method").value).toBe("cash");
 });
+
+// Owner, 2026-11-29: "the reader worked took the payment but didnt check the
+// dogs out". The card was really charged, then the screen lost it — charging
+// again would bill the customer twice. The payment can be found and used.
+test("a card payment already taken can be found and used instead of charging again", async () => {
+  mockTerminal();
+  api.get.mockImplementation((url, opts) =>
+    String(url) === "/pos/terminal/unapplied-charges"
+      ? Promise.resolve({ data: { charges: opts?.params?.amount === 40
+          ? [{ payment_intent_id: "pi_paid_earlier", amount: 40, created_at: "2026-11-29T15:00:00+00:00", card: "Visa ending 4242" }] : [] } })
+      : GET()(url));
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  expect(q("confirm-checkout").disabled).toBe(true);
+
+  await click("checkout-terminal-find-stay");
+  expect(q("checkout-terminal-use-pi_paid_earlier")).toBeTruthy();
+  await click("checkout-terminal-use-pi_paid_earlier");
+
+  expect(q("checkout-terminal-status-stay").textContent).toContain("40.00");
+  expect(posted.some((p) => p.path === "/pos/terminal/charges")).toBe(false); // the card is never charged a second time
+  expect(q("confirm-checkout").disabled).toBe(false);
+  await click("confirm-checkout");
+  expect(checkoutBody().payment_method).toBe("stripe_terminal");
+  expect(checkoutBody().payment_provider_ref).toBe("pi_paid_earlier");
+});
+
+test("looking for a payment that isn't there says so and leaves the charge button", async () => {
+  mockTerminal();
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-find-stay");
+  expect(q("checkout-terminal-find-none-stay")).toBeTruthy();
+  expect(q("checkout-terminal-charge-stay")).toBeTruthy();
+  expect(q("confirm-checkout").disabled).toBe(true);
+});
+
+test("Cancel pressed just after the card went through keeps the payment", async () => {
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path) === "/pos/terminal/charges/pi_test123/cancel") return Promise.resolve({ data: { ok: true, already_succeeded: true } });
+    if (String(path).includes("/check-out")) return Promise.resolve({ data: { ok: true, id: BOOKING.id } });
+    return Promise.resolve({ data: {} });
+  });
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-charge-stay");
+  await click("checkout-terminal-cancel-stay");
+
+  expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
+  expect(q("confirm-checkout").disabled).toBe(false);
+});

@@ -18,7 +18,7 @@ import { api } from "./api";
  * a tender list to fold it into; they read charge.paymentIntentId once
  * ready, send it to the server, and reset() when they're done with it.
  *
- * Returns { charge, start(amount), cancel(), reset() }.
+ * Returns { charge, start(amount), cancel(), reset(), adopt(paymentIntentId, amount) }.
  * charge is null, or { paymentIntentId, phase: "waiting"|"succeeded"|"error", amount, error? }.
  */
 export function useStripeTerminalCharge() {
@@ -90,7 +90,13 @@ export function useStripeTerminalCharge() {
     setCharge(null);
     if (!piId) return;
     try {
-      await api.post(`/pos/terminal/charges/${piId}/cancel`);
+      const { data } = await api.post(`/pos/terminal/charges/${piId}/cancel`);
+      // The server doesn't fail a cancel that came too late — it says the card
+      // already went through. Keep that payment rather than dropping it.
+      if (data?.already_succeeded && amount > 0) {
+        setCharge({ paymentIntentId: piId, phase: "succeeded", amount });
+        return "already_succeeded";
+      }
     } catch {
       // The cancel can fail for a reason that matters: the charge already
       // succeeded the instant before Cancel was clicked. One last status
@@ -109,5 +115,15 @@ export function useStripeTerminalCharge() {
 
   const reset = () => { stopPolling(); startingRef.current = false; setCharge(null); };
 
-  return { charge, start, cancel, reset };
+  /** Pick up a card payment that already went through on the reader but was
+   *  never used (the screen was closed, or the checkout was refused). The
+   *  server still re-checks it with Stripe when it's applied. */
+  const adopt = (paymentIntentId, amount) => {
+    if (!paymentIntentId || !(amount > 0)) return;
+    stopPolling();
+    startingRef.current = false;
+    setCharge({ paymentIntentId, phase: "succeeded", amount });
+  };
+
+  return { charge, start, cancel, reset, adopt };
 }

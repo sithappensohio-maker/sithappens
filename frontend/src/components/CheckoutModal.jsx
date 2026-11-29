@@ -56,12 +56,52 @@ function StepNumber({ n, tone = "blue" }) {
 // branch above for why that's two separate real charges, not one.
 function TerminalChargeControl({ label, amount, charge, testIdSuffix }) {
   const c = charge.charge;
+  // A card that was already charged for this exact amount but never used (the
+  // screen was closed, or the checkout was refused): find it and use it,
+  // rather than charging the customer a second time.
+  const [found, setFound] = useState(null);   // null = not looked yet; "loading"; "error"; or a list
+  const findPaid = async () => {
+    setFound("loading");
+    try {
+      const { data } = await api.get("/pos/terminal/unapplied-charges", { params: { amount: Math.round(amount * 100) / 100 } });
+      setFound(data?.charges || []);
+    } catch { setFound("error"); }
+  };
+  useEffect(() => { setFound(null); }, [amount]);
   if (!c) {
     return (
-      <button type="button" onClick={() => charge.start(amount)} data-testid={`checkout-terminal-charge-${testIdSuffix}`}
-              className="w-full min-h-[44px] rounded-xl border border-shGreen/50 text-shGreen text-[12px] font-black uppercase tracking-widest">
-        <i className="fas fa-credit-card mr-1.5"/>{label} · ${amount.toFixed(2)} on the reader
-      </button>
+      <div className="space-y-1.5">
+        <button type="button" onClick={() => charge.start(amount)} data-testid={`checkout-terminal-charge-${testIdSuffix}`}
+                className="w-full min-h-[44px] rounded-xl border border-shGreen/50 text-shGreen text-[12px] font-black uppercase tracking-widest">
+          <i className="fas fa-credit-card mr-1.5"/>{label} · ${amount.toFixed(2)} on the reader
+        </button>
+        {found === null && (
+          <button type="button" onClick={findPaid} data-testid={`checkout-terminal-find-${testIdSuffix}`}
+                  className="text-[12px] text-gray-400 underline hover:text-white">
+            Card already charged? Find that payment
+          </button>
+        )}
+        {found === "loading" && <p className="text-[12px] text-gray-400"><i className="fas fa-circle-notch fa-spin mr-1.5"/>Looking for the payment…</p>}
+        {found === "error" && <p className="text-[12px] text-red-400">Couldn't look up card payments. Try again in a moment.</p>}
+        {Array.isArray(found) && found.length === 0 && (
+          <p className="text-[12px] text-gray-400" data-testid={`checkout-terminal-find-none-${testIdSuffix}`}>
+            No unused card payment of ${amount.toFixed(2)} in the last day and a half.
+          </p>
+        )}
+        {Array.isArray(found) && found.map((p) => (
+          <div key={p.payment_intent_id} className="flex items-center justify-between gap-2 rounded-lg border border-shGreen/40 bg-shGreen/5 p-2.5">
+            <p className="text-[13px] text-gray-200">
+              ${Number(p.amount).toFixed(2)} paid {new Date(p.created_at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}
+              {p.card ? ` · ${p.card}` : ""} — not used yet
+            </p>
+            <button type="button" onClick={() => charge.adopt(p.payment_intent_id, amount)}
+                    data-testid={`checkout-terminal-use-${p.payment_intent_id}`}
+                    className="shrink-0 text-[11px] font-black uppercase tracking-widest text-shGreen">
+              Use this payment
+            </button>
+          </div>
+        ))}
+      </div>
     );
   }
   if (c.phase === "succeeded") {
