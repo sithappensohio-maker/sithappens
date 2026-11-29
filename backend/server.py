@@ -12920,8 +12920,10 @@ async def _booking_refund_locked(booking_id: str, body: BookingRefundIn, user: d
                 {"invoice_id": invoice_id_for_stripe, "method": "stripe_terminal", "amount": {"$gt": 0},
                  "status": "completed", "processor_payment_id": {"$ne": None}},
                 {"_id": 0, "processor_payment_id": 1},
-            ).to_list(5)
-            if len(candidates) != 1:
+            ).to_list(50)
+            # A household paid with one swipe has a payment row per dog, all for
+            # the same charge: that is still one charge to refund.
+            if len({c["processor_payment_id"] for c in candidates}) != 1:
                 raise HTTPException(
                     status_code=400,
                     detail="Could not automatically find the one card-reader charge to refund — refund it directly in Stripe and record it here as a plain refund instead.")

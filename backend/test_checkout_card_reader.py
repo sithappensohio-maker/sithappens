@@ -458,6 +458,15 @@ def test_one_reader_charge_checks_out_a_whole_household():
     assert abs(sum(p["amount"] for p in card_rows) - total) < 0.005
     assert {p["processor_payment_id"] for p in card_rows} == {"pi_test1"}
 
+    # Refunding one dog back to the card: the bill has a payment row per dog,
+    # but they are one charge — that used to be refused as "can't find the one".
+    assert len(card_rows) == 2
+    with _terminal_enabled(), patch.object(server, "stripe", fake):
+        run(server.booking_refund(b2, server.BookingRefundIn(
+            amount=10.0, payment_method="stripe_terminal", reason="Courtesy partial refund"), OWNER))
+    assert len(fake.refunds) == 1
+    assert fake.refunds[0]["payment_intent"] == "pi_test1" and fake.refunds[0]["amount"] == 1000
+
 
 def test_a_checkout_that_fails_after_the_card_was_checked_frees_the_charge_for_the_retry(monkeypatch):
     bid, _ = _setup_visit(40.0)

@@ -2,6 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 
 const METHODS = ["cash", "check", "venmo", "paypal", "card", "transfer", "other"];
+const METHOD_LABELS = {
+  cash: "Cash", check: "Check", venmo: "Venmo", paypal: "PayPal", card: "Card (record only)",
+  transfer: "Transfer", other: "Other", stripe_terminal: "Back to the card (card reader)",
+};
+
+// How the visit's money was really taken: on a credits visit the money part
+// is on cash_payment_method.
+function paidWith(booking) {
+  return (booking?.payment_method === "credits" ? booking?.cash_payment_method : booking?.payment_method) || "";
+}
 
 function money(value) {
   return `$${(Number(value) || 0).toFixed(2)}`;
@@ -16,7 +26,13 @@ export default function FinancialCorrectionModal({ booking, onClose, onSaved }) 
   const [action, setAction] = useState("charge");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
-  const [method, setMethod] = useState(booking?.payment_method || "card");
+  // A visit paid on the card reader can be refunded straight back to that card.
+  // That choice is only offered for such a visit, and the list always contains
+  // whatever is selected: a selection the list didn't have used to show as
+  // "cash" while still refunding the card.
+  const readerPaid = paidWith(booking) === "stripe_terminal";
+  const methodChoices = readerPaid ? ["stripe_terminal", ...METHODS] : METHODS;
+  const [method, setMethod] = useState(() => (methodChoices.includes(paidWith(booking)) ? paidWith(booking) : "card"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Reopen: the next checkout prices late pickup / daycare hours from when
@@ -138,9 +154,16 @@ export default function FinancialCorrectionModal({ booking, onClose, onSaved }) 
           {action === "refund" && (
             <div>
               <label className="text-[11px] uppercase tracking-widest text-shTextMuted font-black">Refund method</label>
-              <select value={method} onChange={(e)=>setMethod(e.target.value)} className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-3 text-shText">
-                {METHODS.map((m)=><option value={m} key={m}>{m}</option>)}
+              <select value={method} onChange={(e)=>setMethod(e.target.value)} data-testid="correction-refund-method" className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-3 text-shText">
+                {methodChoices.map((m)=><option value={m} key={m}>{METHOD_LABELS[m] || m}</option>)}
               </select>
+              {readerPaid && (
+                <p className="text-xs text-shTextMuted mt-1" data-testid="correction-refund-method-note">
+                  {method === "stripe_terminal"
+                    ? "This sends the money back to the customer's card. Don't hand over cash as well."
+                    : "This only records the refund. Nothing goes back to the customer's card."}
+                </p>
+              )}
             </div>
           )}
 
