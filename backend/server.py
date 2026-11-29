@@ -7530,6 +7530,12 @@ async def _verify_and_claim_booking_stripe_terminal_charge(*, booking_id: str, p
         })
     except DuplicateKeyError:
         raise HTTPException(status_code=400, detail="This card payment was already applied to a different checkout.")
+    # The Register keeps its own list of used card payments. Checked AFTER this
+    # one is marked used (the Register does the same the other way round), so a
+    # sale and a checkout racing for one charge can never both get it.
+    if await db.stripe_terminal_payment_claims.find_one({"payment_intent_id": provider_ref}, {"_id": 0, "id": 1}):
+        await deletion_log.delete_many(db, "booking_checkout_stripe_terminal_claims", {"payment_intent_id": provider_ref, "booking_id": booking_id})
+        raise HTTPException(status_code=400, detail="This card payment was already used on a Register sale.")
     return provider_ref
 
 
@@ -40712,6 +40718,18 @@ class StripeTerminalChargeIn(BaseModel):
     client-side Terminal SDK anywhere in this app."""
     amount: float = Field(gt=0, le=100000)
     idempotency_key: str = Field(min_length=8, max_length=128)
+    # The dog's checkout this charge is for, when it is one (not a Register
+    # sale). Kept on the charge so "find that payment" can tell a family's own
+    # unused payment from another customer's that is still being rung up.
+    booking_id: Optional[str] = Field(default=None, max_length=100)
+
+
+async def _reader_charge_family(booking_id: Optional[str]) -> str:
+    """The family a checkout's card payment belongs to ('' when not a checkout)."""
+    if not booking_id:
+        return ""
+    rows = await _booking_rows_anywhere({"id": booking_id}, {"_id": 0, "client_id": 1, "bill_to_client_id": 1}, limit=1)
+    return str((rows[0].get("bill_to_client_id") or rows[0].get("client_id") or "") if rows else "")
 
 
 @api.post("/pos/terminal/charges")
@@ -40724,11 +40742,14 @@ async def create_stripe_terminal_charge(body: StripeTerminalChargeIn, user: dict
     # already been closed out, instead of only discovering that at commit
     # time after the customer has already been charged.
     await _require_register_day_open(business_today().isoformat())
+    family = await _reader_charge_family(body.booking_id)
     try:
         intent = stripe.PaymentIntent.create(
             amount=_stripe_amount_cents(body.amount), currency="usd",
             payment_method_types=["card_present"], capture_method="automatic",
             idempotency_key=body.idempotency_key,
+            # Internal ids only (never a name): where this charge was started.
+            metadata={"started_from": "checkout" if family else "register", "family_id": family},
         )
     except stripe.error.StripeError as exc:
         raise HTTPException(status_code=400, detail=exc.user_message or "Could not start the card reader charge.")
@@ -40837,7 +40858,7 @@ async def refund_unused_stripe_terminal_charge(payment_intent_id: str, user: dic
 
 
 @api.get("/pos/terminal/unapplied-charges")
-async def list_unapplied_stripe_terminal_charges(amount: float, user: dict = Depends(require_employee_or_admin)):
+async def list_unapplied_stripe_terminal_charges(amount: float, booking_id: Optional[str] = None, user: dict = Depends(require_employee_or_admin)):
     """Card-reader payments that went through but were never used on a sale
     or a checkout (the screen was closed, or the checkout was refused after
     the card was charged). Asked for one exact amount, last 36 hours, straight
@@ -40848,7 +40869,9 @@ async def list_unapplied_stripe_terminal_charges(amount: float, user: dict = Dep
     if not (amount > 0):
         return {"charges": []}
     cents = _stripe_amount_cents(amount)
-    since = int((datetime.now(timezone.utc) - timedelta(hours=36)).timestamp())
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    since = now_ts - 36 * 3600
+    family = await _reader_charge_family(booking_id)
     found: List[Dict[str, Any]] = []
     try:
         listing = stripe.PaymentIntent.list(created={"gte": since}, limit=100, expand=["data.latest_charge"])
@@ -40864,7 +40887,17 @@ async def list_unapplied_stripe_terminal_charges(amount: float, user: dict = Dep
             if charge.get("refunded") or int(charge.get("amount_refunded") or 0) > 0:
                 continue
             card = ((charge.get("payment_method_details") or {}).get("card_present") or {})
+            # A payment taken in the last 10 minutes for someone else — a sale
+            # still open at the Register, or another family's checkout — is very
+            # likely still being rung up there, and is not offered. This family's
+            # own payment is always offered.
+            meta = pi.get("metadata") or {}
+            this_family = bool(family) and meta.get("family_id") == family
+            if not this_family and now_ts - int(pi.get("created") or 0) < 600:
+                continue
             found.append({
+                "started_from": "this_family" if this_family else (
+                    "other_checkout" if meta.get("family_id") else ("register" if meta.get("started_from") == "register" else "")),
                 "payment_intent_id": pi["id"], "amount": round(cents / 100, 2),
                 "created_at": datetime.fromtimestamp(int(pi.get("created") or 0), timezone.utc).isoformat(),
                 "card": " ".join(x for x in [(card.get("brand") or "").title(), f"ending {card['last4']}" if card.get("last4") else ""] if x),
@@ -48780,6 +48813,11 @@ async def _create_pos_sale_impl(body: PosSaleIn, user: dict = Depends(require_em
             except DuplicateKeyError:
                 raise HTTPException(status_code=409, detail="That card payment was already applied to a different sale.")
             claimed_payment_intent_ids.append(td["provider_ref"])
+            # A dog's checkout keeps its own list of used card payments: one
+            # charge never pays for a sale AND a checkout (checked after the
+            # claim above; the checkout does the same the other way round).
+            if await db.booking_checkout_stripe_terminal_claims.find_one({"payment_intent_id": td["provider_ref"]}, {"_id": 0, "id": 1}):
+                raise HTTPException(status_code=409, detail="That card payment was already used on a dog's checkout.")
 
         item_count = len(priced["line_items"])
         sale_doc = {

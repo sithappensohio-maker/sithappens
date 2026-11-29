@@ -549,3 +549,16 @@ def test_if_stripe_refuses_the_refund_the_charge_is_left_usable():
         assert run(server.db.stripe_terminal_payment_claims.find_one({"payment_intent_id": pi_id})) is None
     finally:
         _forget_claim(pi_id)
+
+
+def test_a_charge_started_at_the_register_is_tagged_as_such():
+    fake = _FakeStripe()
+    with _terminal_enabled(), patch.object(server, "stripe", fake), \
+            patch.object(server, "_require_register_day_open", new=_noop_async):
+        run(server.create_stripe_terminal_charge(
+            server.StripeTerminalChargeIn(amount=12.0, idempotency_key=f"k-{uuid.uuid4().hex}"), FAKE_USER))
+    assert fake.created_intents[-1]["metadata"]["started_from"] == "register"
+
+
+async def _noop_async(*a, **kw):
+    return None

@@ -21,7 +21,7 @@ import { api } from "./api";
  * Returns { charge, start(amount), cancel(), reset(), adopt(paymentIntentId, amount) }.
  * charge is null, or { paymentIntentId, phase: "waiting"|"succeeded"|"error", amount, error? }.
  */
-export function useStripeTerminalCharge() {
+export function useStripeTerminalCharge({ bookingId = null } = {}) {   // bookingId: the dog's checkout the charge is for (the server tags the charge with that family)
   const [charge, setCharge] = useState(null);
   const pollRef = useRef(null);
   const startingRef = useRef(false); // synchronous double-submit guard — React state lags a render behind a fast double-click
@@ -41,6 +41,7 @@ export function useStripeTerminalCharge() {
     try {
       const { data } = await api.post("/pos/terminal/charges", {
         amount: Math.round(amount * 100) / 100, idempotency_key: crypto.randomUUID(),
+        ...(bookingId ? { booking_id: bookingId } : {}),
       });
       const piId = data.payment_intent_id;
       setCharge({ paymentIntentId: piId, phase: "waiting", amount });

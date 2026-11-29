@@ -54,7 +54,7 @@ function StepNumber({ n, tone = "blue" }) {
 // error with Retry. Two of these render side by side when a checkout owes
 // money for both the stay and pickup merchandise — see the stripe_terminal
 // branch above for why that's two separate real charges, not one.
-function TerminalChargeControl({ label, amount, charge, testIdSuffix }) {
+function TerminalChargeControl({ label, amount, charge, testIdSuffix, bookingId }) {
   const c = charge.charge;
   // A card that was already charged for this exact amount but never used (the
   // screen was closed, or the checkout was refused): find it and use it,
@@ -63,7 +63,7 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix }) {
   const findPaid = async () => {
     setFound("loading");
     try {
-      const { data } = await api.get("/pos/terminal/unapplied-charges", { params: { amount: Math.round(amount * 100) / 100 } });
+      const { data } = await api.get("/pos/terminal/unapplied-charges", { params: { amount: Math.round(amount * 100) / 100, ...(bookingId ? { booking_id: bookingId } : {}) } });
       setFound(data?.charges || []);
     } catch { setFound("error"); }
   };
@@ -107,6 +107,12 @@ function TerminalChargeControl({ label, amount, charge, testIdSuffix }) {
             <p className="text-[13px] text-gray-200">
               ${Number(p.amount).toFixed(2)} paid {new Date(p.created_at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}
               {p.card ? ` · ${p.card}` : ""} — not used yet
+              <span className="block text-[12px] text-gray-400" data-testid={`checkout-terminal-from-${p.payment_intent_id}`}>
+                {p.started_from === "this_family" ? "Taken on this family's checkout."
+                  : p.started_from === "other_checkout" ? "Taken on a DIFFERENT family's checkout. Only use it if you are sure it is this customer's."
+                  : p.started_from === "register" ? "Taken at the Register. Only use it if you are sure it is this customer's."
+                  : "Check the time and card are this customer's before using it."}
+              </span>
             </p>
             <button type="button" onClick={() => charge.adopt(p.payment_intent_id, amount)}
                     data-testid={`checkout-terminal-use-${p.payment_intent_id}`}
@@ -420,8 +426,8 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // the same checkout — one PaymentIntent cannot cover both (the server
   // re-verifies each against Stripe for an exact amount match; see
   // CheckoutIn.payment_provider_ref / retail_payment_provider_ref).
-  const stayCharge = useStripeTerminalCharge();
-  const goodsCharge = useStripeTerminalCharge();
+  const stayCharge = useStripeTerminalCharge({ bookingId: booking.id });
+  const goodsCharge = useStripeTerminalCharge({ bookingId: booking.id });
   // "Other" (Zelle, Cash App…) needs a note saying what it was, as at the Register.
   const [otherNote, setOtherNote] = useState("");
   // Paying a pickup with a gift card. The balance is checked while the
@@ -1973,10 +1979,10 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
           {((payMethod === "stripe_terminal" && payPickerShown) || cardHeld) && (
             <div className="mb-3 space-y-2" data-testid="checkout-terminal-tender">
               {(stayChargeAmount > 0 || stayCharge.charge?.phase === "succeeded") && (
-                <TerminalChargeControl label="Charge the stay" amount={stayChargeAmount} charge={stayCharge} testIdSuffix="stay" />
+                <TerminalChargeControl label="Charge the stay" amount={stayChargeAmount} charge={stayCharge} testIdSuffix="stay" bookingId={booking.id} />
               )}
               {(goodsChargeAmount > 0 || goodsCharge.charge?.phase === "succeeded") && (
-                <TerminalChargeControl label="Charge the merchandise" amount={goodsChargeAmount} charge={goodsCharge} testIdSuffix="goods" />
+                <TerminalChargeControl label="Charge the merchandise" amount={goodsChargeAmount} charge={goodsCharge} testIdSuffix="goods" bookingId={booking.id} />
               )}
             </div>
           )}

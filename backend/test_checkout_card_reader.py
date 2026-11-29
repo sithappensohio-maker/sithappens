@@ -562,3 +562,40 @@ def test_a_household_on_a_holiday_is_shown_the_total_the_server_charges():
             run(server.db.settings.update_one({"id": "global"}, {"$set": {"day_to_day": before["day_to_day"]}}))
         else:
             run(server.db.settings.update_one({"id": "global"}, {"$unset": {"day_to_day": ""}}))
+
+
+# ───────── one card payment is never used twice, or offered to the wrong customer ──
+# (sweep finding 5, 2026-11-29)
+
+def test_a_payment_still_being_rung_up_elsewhere_is_not_offered_but_this_familys_own_is():
+    import time
+    bid, cid = _setup_visit(40.0)
+    just_now = int(time.time()) - 60
+    fake = _FakeStripe({})
+    fake.PaymentIntent.list = staticmethod(lambda **kw: _Listing([
+        _pi("pi_register_now", 4000, created=just_now, metadata={"started_from": "register"}),      # a sale open at the Register
+        _pi("pi_other_family_now", 4000, created=just_now, metadata={"started_from": "checkout", "family_id": "someone-else"}),
+        _pi("pi_mine_now", 4000, created=just_now, metadata={"started_from": "checkout", "family_id": cid}),
+        _pi("pi_register_old", 4000, metadata={"started_from": "register"}),                        # long abandoned
+        _pi("pi_before_tags", 4000),                                                                 # taken before charges were tagged
+    ]))
+    with _terminal_enabled(), patch.object(server, "stripe", fake):
+        out = run(server.list_unapplied_stripe_terminal_charges(amount=40.0, booking_id=bid, user=OWNER))
+    got = {c["payment_intent_id"]: c["started_from"] for c in out["charges"]}
+    assert got == {"pi_mine_now": "this_family", "pi_register_old": "register", "pi_before_tags": ""}
+
+
+def test_a_charge_used_on_a_register_sale_cannot_pay_for_a_checkout():
+    bid, _ = _setup_visit(40.0)
+    run(server.db.stripe_terminal_payment_claims.insert_one(
+        {"id": str(uuid.uuid4()), "payment_intent_id": "pi_test1", "pos_sale_id": f"{TAG}-sale", "amount": 40.0}))
+    fake = _FakeStripe({"pi_test1": {"status": "succeeded", "amount_received": 4000}})
+    try:
+        with _terminal_enabled(), patch.object(server, "stripe", fake):
+            with pytest.raises(HTTPException) as e:
+                run(server.check_out(bid, _reader_checkout(), OWNER))
+        assert e.value.status_code == 400 and "Register sale" in e.value.detail
+        assert _row(bid)["status"] != "completed"
+        assert run(server.db.booking_checkout_stripe_terminal_claims.find_one({"payment_intent_id": "pi_test1"})) is None
+    finally:
+        run(server.db.stripe_terminal_payment_claims.delete_many({"payment_intent_id": "pi_test1"}))

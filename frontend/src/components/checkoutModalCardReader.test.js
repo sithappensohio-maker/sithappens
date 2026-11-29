@@ -403,3 +403,27 @@ test("with a card already charged, the payment method can't be switched away fro
   expect(q("checkout-pay-method").value).toBe("stripe_terminal");
   expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
 });
+
+// Sweep finding 5 (2026-11-29): the server is told which checkout a charge and
+// a "find that payment" are for, and the screen says where a payment came from.
+test("charges and the payment search carry the checkout, and a found payment says where it was taken", async () => {
+  mockTerminal();
+  let asked = null;
+  api.get.mockImplementation((url, opts) => {
+    if (String(url) === "/pos/terminal/unapplied-charges") {
+      asked = opts?.params;
+      return Promise.resolve({ data: { charges: [
+        { payment_intent_id: "pi_reg", amount: 40, created_at: "2026-11-29T15:00:00+00:00", card: "", started_from: "register" },
+      ] } });
+    }
+    return GET()(url);
+  });
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-find-stay");
+  expect(asked).toEqual({ amount: 40, booking_id: "bk-1" });
+  expect(q("checkout-terminal-from-pi_reg").textContent).toContain("Taken at the Register");
+
+  await click("checkout-terminal-charge-stay");
+  expect(posted.find((p) => p.path === "/pos/terminal/charges").body.booking_id).toBe("bk-1");
+});
