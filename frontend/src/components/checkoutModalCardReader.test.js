@@ -147,7 +147,7 @@ test("the reader is offered, charges the full amount, and gates Complete until i
   expect(q("checkout-terminal-status-stay").textContent).toContain("40.00");
   expect(q("confirm-checkout").disabled).toBe(false);
 
-  await click("confirm-checkout");
+  // (no second press: the checkout finishes by itself once the card goes through)
   expect(checkoutBody().payment_method).toBe("stripe_terminal");
   expect(checkoutBody().payment_provider_ref).toBe("pi_test123");
 });
@@ -213,7 +213,7 @@ test("stay AND merchandise together need two separate reader charges, each with 
   await pollTick();
 
   expect(q("confirm-checkout").disabled).toBe(false);
-  await click("confirm-checkout");
+  // (no second press: the checkout finishes by itself once the card goes through)
   // Two distinct real charges, kept on two distinct fields — the stay never
   // claims the goods' PaymentIntent, or vice versa.
   expect(checkoutBody().payment_method).toBe("stripe_terminal");
@@ -257,7 +257,7 @@ test("a card payment already taken can be found and used instead of charging aga
   expect(q("checkout-terminal-status-stay").textContent).toContain("40.00");
   expect(posted.some((p) => p.path === "/pos/terminal/charges")).toBe(false); // the card is never charged a second time
   expect(q("confirm-checkout").disabled).toBe(false);
-  await click("confirm-checkout");
+  // (no second press: the checkout finishes by itself once the card goes through)
   expect(checkoutBody().payment_method).toBe("stripe_terminal");
   expect(checkoutBody().payment_provider_ref).toBe("pi_paid_earlier");
 });
@@ -287,4 +287,45 @@ test("Cancel pressed just after the card went through keeps the payment", async 
 
   expect(q("checkout-terminal-status-stay").textContent).toContain("charged");
   expect(q("confirm-checkout").disabled).toBe(false);
+});
+
+// Owner, 2026-11-29: "make it finish on its own after the card goes through".
+const checkoutPosts = () => posted.filter((p) => String(p.path).includes("/check-out"));
+const payOnReader = async () => {
+  api.get.mockImplementation((url) =>
+    String(url) === "/pos/terminal/charges/pi_test123"
+      ? Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "succeeded" } })
+      : GET()(url));
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  await click("checkout-terminal-charge-stay");
+  await pollTick();
+  await settle();
+};
+
+test("the checkout finishes by itself, once, when the card goes through", async () => {
+  mockTerminal();
+  await mount();
+  expect(checkoutPosts().length).toBe(0);
+  await payOnReader();
+  await pollTick();   // more time passing never sends it again
+  expect(checkoutPosts().length).toBe(1);
+  expect(checkoutPosts()[0].body.payment_provider_ref).toBe("pi_test123");
+});
+
+test("a refused checkout after the card went through is not retried in a loop: the button is there to press", async () => {
+  api.post.mockImplementation((path, body) => {
+    posted.push({ path, body });
+    if (String(path) === "/pos/terminal/charges") return Promise.resolve({ data: { payment_intent_id: "pi_test123", status: "processing" } });
+    if (String(path).includes("/check-out")) return Promise.reject({ response: { status: 400, data: { detail: "Open the register first." } } });
+    return Promise.resolve({ data: {} });
+  });
+  await mount();
+  await payOnReader();
+  await pollTick();
+  expect(checkoutPosts().length).toBe(1);
+  expect(container.textContent).toContain("Open the register first.");
+  expect(q("checkout-terminal-status-stay").textContent).toContain("charged");   // the payment is kept
+  expect(q("confirm-checkout").disabled).toBe(false);
+  await click("confirm-checkout");
+  expect(checkoutPosts().length).toBe(2);
 });

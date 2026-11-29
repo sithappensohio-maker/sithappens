@@ -912,6 +912,22 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [goodsChargeAmount]);
 
+  // The card went through on the reader: finish the checkout without a second
+  // press (owner, 2026-11-29). Once per payment — if the checkout is refused,
+  // or something on the form still needs an answer, the button is there to
+  // press again and this never loops.
+  const submitRef = useRef(null);
+  const autoFinishedFor = useRef("");
+  const readerPaidKey = (payMethod === "stripe_terminal" && terminalReady && (stayChargeAmount > 0 || goodsChargeAmount > 0))
+    ? `${stayChargeAmount > 0 ? stayCharge.charge?.paymentIntentId : ""}|${goodsChargeAmount > 0 ? goodsCharge.charge?.paymentIntentId : ""}`
+    : "";
+  const canFinishNow = !(anchorGone || busy || groupLoading || balanceLoading || checkoutDiscountTooHigh || checkoutDiscountReasonMissing || btUnanswered > 0);
+  useEffect(() => {
+    if (!readerPaidKey || !canFinishNow || autoFinishedFor.current === readerPaidKey) return;
+    autoFinishedFor.current = readerPaidKey;
+    submitRef.current?.();
+  }, [readerPaidKey, canFinishNow]);
+
   useEffect(() => {
     let alive = true;
     api.get("/pos/catalog", { params: booking.client_id ? { client_id: booking.client_id } : {} })
@@ -1200,8 +1216,9 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
       setBusy(false);
     }
   };
+  submitRef.current = submit;
 
-  const receiptModal = receiptViewOpen && (
+  const receiptModal =receiptViewOpen && (
     <div className="fixed inset-0 bg-black/70 z-[60] grid place-items-center p-4" onClick={() => setReceiptViewOpen(null)}>
       <div className="bg-white text-black rounded-lg p-5 max-w-sm w-full text-[13px]" onClick={(e) => e.stopPropagation()} data-testid="checkout-receipt-view-modal">
         {receiptViewOpen.test_receipt && (
