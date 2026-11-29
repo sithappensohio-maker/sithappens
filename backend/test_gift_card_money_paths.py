@@ -543,3 +543,31 @@ def test_a_card_that_could_not_be_loaded_is_never_reported_as_an_ordinary_sale(m
     assert not out.get("gift_cards")
     sale = run(server.db.pos_sales.find_one({"id": _sale_id(out)}, {"_id": 0}))
     assert sale["gift_card_problem"] is True, "kept on the sale, not only in the answer"
+
+
+def test_a_top_up_paid_onto_a_card_voided_meanwhile_is_flagged_not_called_applied():
+    """Sweep findings 18 and 17 (2026-11-29): the money was taken and booked as
+    income, the card got nothing, the customer was told "applied", and no staff
+    screen showed it. It now waits in Online payments until a person closes it."""
+    from domains.billing import resolve
+    _sid, card = _sell_card(20.00)
+    a = _online_attempt("topup", gift_card_id=card["id"], code=card["code"], amount_cents=3000)
+    run(server.db.gift_cards.update_one({"id": card["id"]}, {"$set": {"status": "voided"}}))   # reported lost while they paid
+    try:
+        _pay(a)
+        now = run(server.db.gift_card_topup_attempts.find_one({"id": a["id"]}, {"_id": 0}))
+        assert now["status"] == "reconciliation_required" and "nothing was added" in now["problem"]
+        assert _balance(card["id"]) == 20.00, "nothing went on the dead card"
+        assert run(server.db.retail_sales.find_one({"id": f"gctopup-{a['id']}"})) is None, "not booked as income"
+
+        row = next(r for r in run(resolve.stuck_payments()) if r["id"] == a["id"])
+        assert row["kind"] == "gift_card" and row["amount"] == 30.0 and row["can_close"] is True
+        assert any(i["id"] == f"online_payment_stuck:{a['id']}" for i in run(resolve.pending_action_items())), \
+            "it is in Action Required"
+
+        assert run(resolve.close_gift_card_payment(a["id"], ADMIN)) == {"ok": True, "closed": True}
+        assert all(r["id"] != a["id"] for r in run(resolve.stuck_payments())), "off the list once a person dealt with it"
+        _pay(a)                                           # Stripe delivers the paid event again
+        assert _balance(card["id"]) == 20.00, "never applied on top of what staff did by hand"
+    finally:
+        run(server.db.gift_card_topup_attempts.delete_many({"id": a["id"]}))

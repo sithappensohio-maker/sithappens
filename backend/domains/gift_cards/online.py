@@ -358,6 +358,18 @@ async def apply_topup(attempt: dict, session_obj: Optional[dict] = None) -> None
     card = await _db.gift_cards.find_one({"id": card_id}, {"_id": 0})
     if card is None:
         raise HTTPException(status_code=500, detail="Gift card missing during top-up apply")
+    if moved is None and attempt_id not in (card.get("topup_attempts_applied") or []):
+        # The money did NOT go on the card: it was voided (or otherwise closed)
+        # while the customer was on the card page. They have paid, so this must
+        # not be booked as income and called "applied" with nothing added — it
+        # is flagged for a person to refund or re-issue.
+        await _db.gift_card_topup_attempts.update_one(
+            {"id": attempt_id, "status": {"$nin": list(TERMINAL)}},
+            {"$set": {"status": "reconciliation_required", "updated_at": ts,
+                      "problem": f"Paid, but the card is {card.get('status') or 'not active'}: nothing was added to it."}})
+        _logger.warning("Gift card top-up %s was paid but card %s is %s — not applied",
+                        attempt_id, card_id, card.get("status"))
+        return
 
     # ── Step B — the revenue row, under an id derived from the attempt so a
     # replay updates nothing instead of booking the income twice. ──
@@ -422,6 +434,8 @@ async def handle_paid(session_obj: dict) -> None:
         return  # completed but not actually paid yet — a later event will say
     if attempt.get("status") == "applied":
         return  # already credited; applying again would be a no-op anyway
+    if attempt.get("status") == "resolved_by_staff":
+        return  # a person already dealt with this payment by hand (billing/resolve.py): never apply it on top
     if attempt.get("status") in TERMINAL:
         # Paid, but we had already written this attempt off as failed or
         # expired. Stripe should not do that, so something is wrong — and

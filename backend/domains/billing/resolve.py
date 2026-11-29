@@ -173,7 +173,46 @@ async def stuck_payments(limit: int = 100) -> List[dict]:
             "can_close": code == "dispute_lost",
         })
     # Shop payments the app couldn't record wait here too (audit #62).
-    return out + await shop_abandon.stuck_rows(limit)
+    return out + await shop_abandon.stuck_rows(limit) + await _gift_card_stuck_rows(limit)
+
+
+GIFT_CARD_CLOSED = "resolved_by_staff"   # a person dealt with it (refunded in Stripe, or loaded the card by hand)
+
+
+async def _gift_card_stuck_rows(limit: int = 100) -> List[dict]:
+    """Gift cards paid for online that the app could not load (the card was
+    voided meanwhile, the amount didn't match, it was paid after the page
+    expired). The customer has paid, so each one waits here for a person —
+    they used to be flagged and then shown nowhere."""
+    db = _g("db")
+    rows = await db.gift_card_topup_attempts.find(
+        {"status": "reconciliation_required"}, {"_id": 0}).sort("created_at", 1).to_list(limit)
+    out = []
+    for a in rows:
+        client = await db.clients.find_one({"id": a.get("client_id")}, {"_id": 0, "name": 1}) or {}
+        amount = round(int(a.get("stripe_amount_total") or a.get("amount_cents") or 0) / 100.0, 2)
+        out.append({
+            "id": a.get("id"), "status": a.get("status"), "client_id": a.get("client_id"),
+            "amount_cents": a.get("amount_cents"), "created_at": a.get("created_at"), "updated_at": a.get("updated_at"),
+            "kind": "gift_card", "amount": amount, "client_name": client.get("name") or "A customer",
+            "gift_card_kind": a.get("kind") or "topup",
+            "reason_code": "gift_card_not_loaded",
+            "reason": ((a.get("problem") + " ") if a.get("problem") else "A gift card was paid for online, but the money could not be put on a card. ")
+                      + "Refund the payment in Stripe, or add the amount to the card by hand (Gift Cards). Then press Close.",
+            "can_retry": False, "can_refund": False, "can_close": True,
+        })
+    return out
+
+
+async def close_gift_card_payment(attempt_id: str, user: dict) -> Optional[dict]:
+    """Staff have dealt with a stuck gift card payment by hand: take it off the
+    list. Returns None when `attempt_id` is not one of these."""
+    db = _g("db")
+    res = await db.gift_card_topup_attempts.update_one(
+        {"id": attempt_id, "status": "reconciliation_required"},
+        {"$set": {"status": GIFT_CARD_CLOSED, "resolved_by": user.get("id"),
+                  "resolved_by_name": user.get("name") or user.get("email"), "updated_at": _g("now_iso")()}})
+    return {"ok": True, "closed": True} if res.matched_count else None
 
 
 async def paid_after_close(attempt: dict, session_obj: dict) -> None:
@@ -387,7 +426,8 @@ async def pending_action_items() -> List[dict]:
             "status": p["reason_code"], "created_at": p.get("created_at"), "client_id": p.get("client_id"),
             "client_name": p.get("client_name"), "dog_id": None, "dog_name": None,
             "service_name": f"${p['amount']:.2f} online · "
-                            + (f"Shop order #{p['order_number']}" if p.get("kind") == "shop" else f"Bill #{p['invoice_number']}"),
+                            + ("Gift card" if p.get("kind") == "gift_card"
+                               else f"Shop order #{p['order_number']}" if p.get("kind") == "shop" else f"Bill #{p['invoice_number']}"),
             "requested_start": None, "requested_date": None, "requested_end_date": None, "requested_time": None,
             "notes": p["reason"][:300],
             "deep_link": {"screen": "pos", "panel": "online_payments", "stuck_attempt_id": p["id"]},
@@ -657,7 +697,8 @@ def register_billing_routes(*, api, server_globals: dict) -> None:
         return await refund_payment(attempt_id, user)
 
     async def post_close(attempt_id: str, user: dict = Depends(perm("delete_records"))):
-        return await close_disputed_payment(attempt_id, user)
+        closed = await close_gift_card_payment(attempt_id, user)   # a stuck gift card payment, dealt with by hand
+        return closed or await close_disputed_payment(attempt_id, user)
 
     api.add_api_route("/invoices/{invoice_id}/reconcile", get_bill_fix, methods=["GET"])
     api.add_api_route("/invoices/{invoice_id}/reconcile", post_bill_fix, methods=["POST"])
