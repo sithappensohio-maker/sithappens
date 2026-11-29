@@ -778,7 +778,21 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   const modifierLateFee = Number(modifierPreview?.late_pickup_fee || 0);
   let modifiedBase = (modifierBase * modifierMultiplier) + modifierLateFee;
   if (modifierPreview?.round_to_dollar) modifiedBase = Math.round(modifiedBase);
-  const moneyModifierTotal = Math.round((modifiedBase - modifierBase) * 100) / 100;
+  // A dog whose sibling discount is already in the household preview pays the
+  // surcharge after that discount (the server takes the discount off last), and
+  // the preview carries that figure. A typed price is surcharged as typed.
+  const anchorRowModifier = earlyPriceCharged && anchorPreviewRow.early_checkout_modifier != null
+    ? anchorPreviewRow.early_checkout_modifier : anchorPreviewRow.checkout_preview_modifier;
+  const moneyModifierTotal = (anchorDiscountInPreview && anchorRowModifier != null && (useCredits || basePrice === ""))
+    ? Number(anchorRowModifier) || 0
+    : Math.round((modifiedBase - modifierBase) * 100) / 100;
+  // The other dogs in a household get the holiday rate / rounding too — the
+  // server adds it to every dog, so the household total has to as well (a
+  // total that left it out charged the reader too little, then was refused).
+  const groupOtherModifierTotal = Math.round(checkoutBookings
+    .filter(row => row.id !== booking.id)
+    .reduce((sum, row) => sum + Number(
+      (earlyPriceCharged && row.early_checkout_modifier != null ? row.early_checkout_modifier : row.checkout_preview_modifier) || 0), 0) * 100) / 100;
 
   // Multi-dog discount preview: recompute against the CURRENT basePreview (so
   // if the operator overrides the base price, the discount updates live).
@@ -796,7 +810,7 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
   // and must be included alongside any new checkout add-ons.
   const preTaxBeforeCheckoutDiscount = Math.max(
     0,
-    (useCredits ? baseCashDueOnCredits : (basePreview + groupOtherBaseTotal)) + moneyModifierTotal + existingAddonTotal + addOnTotal + extraNightsCharge - multiDogDiscount,
+    (useCredits ? baseCashDueOnCredits : (basePreview + groupOtherBaseTotal)) + moneyModifierTotal + groupOtherModifierTotal + existingAddonTotal + addOnTotal + extraNightsCharge - multiDogDiscount,
   );
   // (Never on a friends & family visit — a discount typed before the screen
   // learned the booking became one must not stay behind, unseen, and block it.)
@@ -2295,9 +2309,9 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
                 Extra stay · ${extraNightsCharge.toFixed(2)}
               </p>
             )}
-            {Math.abs(moneyModifierTotal) > 0.001 && (
+            {Math.abs(moneyModifierTotal + groupOtherModifierTotal) > 0.001 && (
               <p className="text-[12px] uppercase tracking-widest text-purple-300 font-black" data-testid="checkout-money-modifiers">
-                {modifierPreview?.seasonal_label || (modifierLateFee > 0 ? "Late pickup / pricing rule" : "Pricing rule")} · {moneyModifierTotal >= 0 ? "+" : "−"}${Math.abs(moneyModifierTotal).toFixed(2)}
+                {modifierPreview?.seasonal_label || (modifierLateFee > 0 ? "Late pickup / pricing rule" : "Pricing rule")}{Math.abs(groupOtherModifierTotal) > 0.001 ? " (all dogs)" : ""} · {moneyModifierTotal + groupOtherModifierTotal >= 0 ? "+" : "−"}${Math.abs(moneyModifierTotal + groupOtherModifierTotal).toFixed(2)}
               </p>
             )}
             {checkoutDiscountApplied > 0 && !checkoutDiscountTooHigh && (

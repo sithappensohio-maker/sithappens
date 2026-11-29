@@ -193,6 +193,9 @@ async def _cleanup_all():
     if _made["products"]:
         await server.db.pos_products.delete_many({"id": {"$in": _made["products"]}})
     await server.db.booking_checkout_stripe_terminal_claims.delete_many({"booking_id": {"$exists": True}, "amount": {"$exists": True}})
+    # The default daycare service each test makes: left behind, it becomes the
+    # "default" price for whichever test file runs next.
+    await server.db.services.delete_many({"id": {"$regex": f"^{TAG}-daycare-"}})
     _made["clients"] = []
     _made["dogs"] = []
     _made["products"] = []
@@ -510,3 +513,43 @@ def test_unused_reader_payments_are_found_by_amount_and_used_ones_are_left_out()
         out = run(server.list_unapplied_stripe_terminal_charges(amount=40.0, user=OWNER))
     assert [c["payment_intent_id"] for c in out["charges"]] == ["pi_free"]
     assert out["charges"][0]["amount"] == 40.0 and out["charges"][0]["card"] == "Visa ending 4242"
+
+
+def test_a_household_on_a_holiday_is_shown_the_total_the_server_charges():
+    """The holiday rate is added to EVERY dog at checkout. The screen used to add
+    it for the pressed dog only, so the reader was charged too little and the
+    checkout was refused after the card went through."""
+    before = run(server.db.settings.find_one({"id": "global"}, {"_id": 0, "day_to_day": 1})) or {}
+    run(server.db.settings.update_one({"id": "global"}, {"$set": {
+        "day_to_day.seasonal.holiday_surcharges": [{"date": _day(), "multiplier": 1.25, "label": f"{TAG} holiday"}],
+        "day_to_day.seasonal.peak_season_ranges": [],
+        "day_to_day.money.round_to_dollar": False,
+        "day_to_day.money.late_pickup_fee_per_15min": 0,
+    }}, upsert=True))
+    try:
+        for press in (0, 1):   # whichever dog's button is pressed, the total is the same
+            pair = _household(40.0)
+            pressed_id, other_id = pair[press], pair[1 - press]
+            preview = run(server.checkout_group_preview(pressed_id, OWNER))
+            mine = next(r for r in preview["bookings"] if r["id"] == pressed_id)
+            others = [r for r in preview["bookings"] if r["id"] != pressed_id]
+            assert len(others) == 1 and others[0]["checkout_preview_modifier"] > 0, "the other dog's holiday rate is in the preview"
+            # What the checkout screen adds up: every dog's price, the pressed dog's
+            # surcharge (the preview's own figure when its sibling discount is already
+            # in the preview), and each other dog's surcharge.
+            my_surcharge = (mine["checkout_preview_modifier"] if mine["checkout_preview_discount"] > 0
+                            else run(server.money_modifier_preview(pressed_id, OWNER))["modifier_total"])
+            screen_total = round(
+                sum(float(r["checkout_preview_total"]) for r in preview["bookings"])
+                + float(my_surcharge) + sum(float(r["checkout_preview_modifier"]) for r in others), 2)
+            fake = _FakeStripe({"pi_test1": {"status": "succeeded", "amount_received": int(round(screen_total * 100))}})
+            with _terminal_enabled(), patch.object(server, "stripe", fake):
+                out = run(server.check_out_group(pressed_id, _reader_checkout(), OWNER))
+            assert abs(out["total"] - screen_total) < 0.005
+            assert _row(other_id)["status"] == "completed"
+            run(server.db.booking_checkout_stripe_terminal_claims.delete_many({"payment_intent_id": "pi_test1"}))
+    finally:
+        if "day_to_day" in before:
+            run(server.db.settings.update_one({"id": "global"}, {"$set": {"day_to_day": before["day_to_day"]}}))
+        else:
+            run(server.db.settings.update_one({"id": "global"}, {"$unset": {"day_to_day": ""}}))

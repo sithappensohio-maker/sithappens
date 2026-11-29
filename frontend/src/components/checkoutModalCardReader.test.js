@@ -329,3 +329,26 @@ test("a refused checkout after the card went through is not retried in a loop: t
   await click("confirm-checkout");
   expect(checkoutPosts().length).toBe(2);
 });
+
+// Sweep finding 1 (2026-11-29): on a holiday the server adds the holiday rate
+// to EVERY dog. The screen used to add it for the pressed dog only, so the
+// reader was asked for too little and the checkout was refused afterwards.
+test("a household on a holiday charges the reader every dog's holiday rate", async () => {
+  mockTerminal();
+  const SIS = { ...BOOKING, id: "bk-2", dog_id: "d-2", dog_name: "Nova", estimated_price: 40, checked_in_at: "2026-09-19T12:00:00Z",
+                checkout_preview_total: 20, checkout_preview_discount: 20, checkout_preview_modifier: 5 };
+  const ME = { ...BOOKING, checked_in_at: "2026-09-19T12:00:00Z", checkout_preview_total: 40, checkout_preview_discount: 0, checkout_preview_modifier: 10 };
+  api.get.mockImplementation((url) => {
+    const u = String(url);
+    if (u.includes("checkout-group-preview")) return Promise.resolve({ data: { bookings: [ME, SIS] } });
+    if (u.includes("money-modifier-preview")) return Promise.resolve({ data: {
+      base_before: 40, seasonal_multiplier: 1.25, seasonal_label: "Thanksgiving", late_pickup_fee: 0, round_to_dollar: false,
+      sales_tax: { enabled: false, rate_pct: 0, applies: false } } });
+    return GET()(u);
+  });
+  await mount();
+  await setSelect("checkout-pay-method", "stripe_terminal");
+  // $40 + $20 for the dogs, $10 + $5 holiday rate.
+  expect(q("checkout-terminal-charge-stay").textContent).toContain("75.00");
+  expect(q("checkout-money-modifiers").textContent).toContain("15.00");
+});

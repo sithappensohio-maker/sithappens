@@ -273,6 +273,41 @@ def build(server_globals: dict) -> dict:
                 if (prior_completed + idx) > 0 and not pre_applied:
                     early_discount = _g("_discount_amount_for_extra_dogs")(early_base, cfg, additional_dogs=1)
                 out["early_checkout_total"] = max(0.0, round(early_base + addons - early_discount, 2))
+            # The holiday / peak rate, late-pickup rule and rounding this dog's own
+            # checkout will add (check_out adds them to EVERY dog, not only the one
+            # whose button was pressed) — so the screen's household total is the
+            # amount really charged. Worked out the way check_out does.
+            out["checkout_preview_modifier"] = 0.0
+            out["early_checkout_modifier"] = None
+            if not row.get("money_modifiers_applied_at") and not _g("prepaid_sessions").is_open(row):
+                checkout_ts = _g("booking_reopen").pricing_ts(row, _g("now_iso")())
+                modifier_base = max(0.0, round(
+                    float(row.get("estimated_price") or 0) - _g("_booking_estimate_addon_total_from")(row), 2))
+                boarding_auto = await _g("_boarding_auto_base")(row, settings)
+                if boarding_auto > 0:
+                    modifier_base = boarding_auto
+                if modifier_base <= 0:
+                    modifier_base = base
+                discounted_here = (prior_completed + idx) > 0 and not pre_applied
+
+                def _after_discount(on_base: float, modifier: float) -> float:
+                    # A sibling discount taken at checkout comes off the price AFTER the
+                    # surcharge, so the surcharge this dog really pays is smaller by the
+                    # discount's share of it.
+                    if not discounted_here or not modifier:
+                        return round(modifier, 2)
+                    extra_off = (_g("_discount_amount_for_extra_dogs")(max(0.0, on_base + modifier), cfg, additional_dogs=1)
+                                 - _g("_discount_amount_for_extra_dogs")(on_base, cfg, additional_dogs=1))
+                    return round(modifier - extra_off, 2)
+
+                if modifier_base > 0:
+                    out["checkout_preview_modifier"] = _after_discount(base, float(_g("_money_modifier_breakdown")(
+                        row, modifier_base, settings, checkout_ts).get("modifier_total") or 0))
+                if early:
+                    early_on = round(float(early.get("base_price") or 0), 2)
+                    out["early_checkout_modifier"] = _after_discount(early_on, float(_g("_money_modifier_breakdown")(
+                        row, early_on, settings, checkout_ts,
+                        stay_end=early.get("actual_end_date")).get("modifier_total") or 0))
             preview_rows.append(out)
             combined += row_total
             discount_total += predicted_discount
