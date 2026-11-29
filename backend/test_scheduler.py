@@ -239,7 +239,7 @@ def test_new_templates_default_to_auto_extend():
 def test_scheduler_jobs_and_status_endpoint():
     names = [n for n, _ in server._scheduler_jobs()]
     assert names == ["daily_jobs", "archive_bookings", "trophy_recheck", "recurring_auto_extend", "auto_backup",
-                     "practice_reminders", "announcement_broadcast_resume", "shop_abandoned_checkouts", "audit_log_secret_scrub", "reopened_bill_rebuild",
+                     "practice_reminders", "announcement_broadcast_resume", "shop_abandoned_checkouts", "bill_payments_unsettled", "audit_log_secret_scrub", "reopened_bill_rebuild",
                      "gift_card_funding_spread", "friends_family_group_bills", "shop_income_split", "archive_sync", "prepaid_session_close",
                      "school_enrollment_mirror_sync", "printify_outbox", "video_clip_prune"]
     st = run(server.admin_scheduler_status(_admin_user()))
