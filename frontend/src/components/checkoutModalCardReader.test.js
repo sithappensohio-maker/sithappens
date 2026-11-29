@@ -464,6 +464,30 @@ test("a short daycare visit shows and charges the half-day price", async () => {
   expect(q("checkout-terminal-charge-stay").textContent).toContain("20.00");
 });
 
+// Owner follow-up (2026-11-29): a checkout left open across the half-day limit
+// showed half while the server charged the full day. Complete asks again.
+test("a checkout left open past the half-day limit is re-priced before anything is charged", async () => {
+  mockTerminal();
+  let asks = 0;
+  const row = (half) => ({ ...BOOKING, checked_in_at: "2026-09-19T12:00:00Z", checkout_preview_discount: 0,
+                           checkout_preview_modifier: 0, checkout_preview_total: half ? 20 : 40, daycare_half_day: half });
+  api.get.mockImplementation((url) => {
+    if (String(url).includes("checkout-group-preview")) { asks += 1; return Promise.resolve({ data: { bookings: [row(asks === 1)] } }); }
+    return GET()(url);
+  });
+  await mount();
+  expect(q("checkout-half-day")).toBeTruthy();            // opened inside the half-day limit: $20
+
+  await click("confirm-checkout");                        // ...and pressed after it has passed
+  expect(posted.some((p) => String(p.path).includes("/check-out"))).toBe(false);   // nothing charged at the old price
+  expect(container.textContent).toContain("longer than a half day");
+  expect(container.textContent).toContain("40.00");
+  expect(q("checkout-half-day")).toBeFalsy();             // the screen now shows the full day
+
+  await click("confirm-checkout");                        // the total has been seen: this one goes through
+  expect(posted.filter((p) => String(p.path).includes("/check-out"))).toHaveLength(1);
+});
+
 // Sweep finding 21 (2026-11-29): a typed boarding price on a holiday. The server
 // adds the surcharge worked out from the BOOKED price; the screen used to work
 // it out from the typed price.

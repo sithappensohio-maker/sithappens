@@ -1127,6 +1127,27 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
           return;
         }
       }
+      // A daycare visit's half-day price depends on the clock: a checkout left
+      // open across the half-day limit would show half while the server charges
+      // the full day. Ask again, so what is charged is what the screen shows.
+      if (booking.service_type === "daycare" && !useCredits && basePrice === "") {
+        const { data: fresh } = await api.get(`/bookings/${booking.id}/checkout-group-preview`);
+        const now = new Map((fresh?.bookings || []).map((r) => [r.id, r]));
+        const changed = checkoutBookings.find((row) => {
+          const r = now.get(row.id);
+          return r && row.checkout_preview_total != null
+            && Math.abs(Number(r.checkout_preview_total) - Number(row.checkout_preview_total)) > 0.005;
+        });
+        if (changed) {
+          const r = now.get(changed.id);
+          setGroupReload((n) => n + 1);   // re-reads the household, so every total on screen is the new one
+          setErr(changed.daycare_half_day && !r.daycare_half_day
+            ? `${changed.dog_name || "This dog"} has now been here longer than a half day, so the full day ($${Number(r.checkout_preview_total).toFixed(2)}) is charged. Check the total and press Complete again.`
+            : `The price for ${changed.dog_name || "this visit"} is now $${Number(r.checkout_preview_total).toFixed(2)}. Check the total and press Complete again.`);
+          setBusy(false);
+          return;
+        }
+      }
       // Add-on prices: ask again too, so the price charged is the one shown.
       if (await recheckAddOnPrices()) {
         setBusy(false);
