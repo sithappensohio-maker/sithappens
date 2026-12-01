@@ -30623,6 +30623,11 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
                 "group_id": b.get("group_id"),
                 "dog_id": b.get("dog_id"),
                 "dog_name": b.get("dog_name"),
+                # The calendar card says what extras the dog has (nail trim, bath, …).
+                "addon_names": [
+                    f"{a['name']} ×{a['qty']}" if isinstance(a.get("qty"), int) and a["qty"] > 1 else str(a["name"])
+                    for a in (b.get("add_ons") or []) if isinstance(a, dict) and a.get("name")
+                ],
                 **{k: b.get(k) for k in ("bill_to_client_id", "bill_to_client_name", "group_kind")},  # friends & family
                 "spans_days": b["service_type"] == "boarding" or bool(
                     b["service_type"] == "training" and str(b.get("end_date") or "")[:10] > str(b["date"])[:10]),

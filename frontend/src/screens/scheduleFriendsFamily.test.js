@@ -92,3 +92,29 @@ test("Edit in the booking details opens the booking form, and saving refreshes t
   act(() => { mockEdit.onClose(); }); await flush();
   expect(q("edit-stub")).toBeNull();
 });
+
+test("a booking with add-ons says so on its calendar card and in the day list", async () => {
+  const withAddons = [
+    { ...EVENTS[0], extendedProps: { ...EVENTS[0].extendedProps, addon_names: [] } },
+    { ...EVENTS[1], extendedProps: { ...EVENTS[1].extendedProps, addon_names: ["Nail Trim"] } },
+    { ...EVENTS[2], extendedProps: { ...EVENTS[2].extendedProps, addon_names: ["Bath", "Nail Trim ×2"] } },
+  ];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/events" ? withAddons : [] }));
+  act(() => root.render(<Schedule />)); await flush();
+  const card = (id) => mockCal.events.find((e) => e.id === id || (e.extendedProps.group_members || []).some((m) => m.id === id));
+  expect(card("own").extendedProps.addon_lines).toEqual(["Bath, Nail Trim ×2"]);
+  expect(card("luna").extendedProps.addon_lines).toEqual(["Luna: Nail Trim"]);   // family card: whose add-on it is
+
+  // The card itself draws the line (desktop month view).
+  const host = document.createElement("div"); document.body.appendChild(host); const r2 = createRoot(host);
+  const own = card("own");
+  act(() => r2.render(mockCal.eventContent({ event: own, timeText: "", view: { type: "dayGridMonth" } })));
+  expect(host.querySelector('[data-testid="schedule-event-addons-own"]').textContent).toContain("Bath, Nail Trim ×2");
+  expect(host.textContent).toContain("Bo (daycare)");
+  act(() => r2.unmount()); host.remove();
+
+  act(() => { mockCal.dateClick({ dateStr: "2026-10-06" }); }); await flush();
+  expect(q("day-roster-addons-own").textContent).toContain("Bath, Nail Trim ×2");
+  expect(q("day-roster-addons-luna").textContent).toContain("Nail Trim");
+  expect(q("day-roster-addons-rex")).toBeNull();
+});

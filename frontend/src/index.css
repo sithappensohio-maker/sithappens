@@ -215,6 +215,17 @@ button.bg-bgPanel {
 .fc .fc-button-primary:not(:disabled).fc-button-active, .fc .fc-button-primary:not(:disabled):active { background: var(--calendar-active) !important; border-color: var(--calendar-active) !important; color: var(--btn-primary-fg) !important; }
 .fc .fc-col-header-cell-cushion, .fc .fc-daygrid-day-number { color: #94a3b8; text-decoration: none; font-weight: 700; font-size: 11px; text-transform: uppercase; }
 .fc .fc-event { padding: 2px 6px; font-weight: 700; font-size: 11px; cursor: pointer; }
+/* Calendar card: time + title on one line, then a line per dog's add-ons. */
+.fc .sh-cal-event { min-width: 0; overflow: hidden; }
+.fc .sh-cal-event-main { display: flex; gap: 4px; white-space: nowrap; overflow: hidden; }
+.fc .sh-cal-event-main .fc-event-time { flex-shrink: 0; overflow: visible; }
+.fc .sh-cal-event-main .fc-event-title { overflow: hidden; text-overflow: ellipsis; }
+.fc .sh-cal-addon {
+  margin: 2px 0 1px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(0,0,0,.38); color: #fde68a; font-weight: 800; line-height: 1.35;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.fc .sh-cal-addon i { margin-right: 4px; }
 
 /* Sprint 110di-45 — Mobile month-view "smart dots". On mobile we render
    each booking as a tiny colored dot instead of a full event chip so that

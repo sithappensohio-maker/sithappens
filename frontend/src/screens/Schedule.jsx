@@ -60,6 +60,34 @@ function renderMobileDot(arg) {
   };
 }
 
+// Add-ons on a calendar card. One dog: its add-ons. A family card: one line
+// per dog that has any ("Zoey: Nail Trim"), so it is clear whose they are.
+export function addonLines(members) {
+  const withAddons = (members || []).filter((m) => (m.addon_names || []).length > 0);
+  if ((members || []).length <= 1) return withAddons.map((m) => m.addon_names.join(", "));
+  return withAddons.map((m) => `${m.dog_name || "Dog"}: ${m.addon_names.join(", ")}`);
+}
+
+// Desktop month cards and the list view: the usual time + title, then a
+// line under it for each dog's add-ons.
+function renderEventCard(arg) {
+  const lines = arg.event.extendedProps?.addon_lines || [];
+  const showTime = arg.timeText && !String(arg.view?.type || "").startsWith("list");
+  return (
+    <div className="sh-cal-event" title={[arg.event.title, ...lines.map((l) => `+ ${l}`)].join("\n")}>
+      <div className="sh-cal-event-main">
+        {showTime && <span className="fc-event-time">{arg.timeText}</span>}
+        <span className="fc-event-title">{arg.event.title}</span>
+      </div>
+      {lines.map((l) => (
+        <div key={l} className="sh-cal-addon" data-testid={`schedule-event-addons-${arg.event.id}`}>
+          <i className="fas fa-plus-circle"/>{l}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Cute service color chips, kept in sync with the calendar palette. */
 const SVC_META = {
   daycare: { color: "bg-shPrimary/25 text-shPrimary border-shPrimary/50", label: "Daycare" },
@@ -84,9 +112,12 @@ export default function Schedule() {
   const groupedEvents = useMemo(() => {
     const groups = {};
     const singles = [];
+    const withAddons = (ev, members) => ({
+      ...ev, extendedProps: { ...ev.extendedProps, addon_lines: addonLines(members.map((m) => m.extendedProps || {})) },
+    });
     (events || []).forEach((ev) => {
       const gid = ev?.extendedProps?.group_id;
-      if (!gid) { singles.push(ev); return; }
+      if (!gid) { singles.push(withAddons(ev, [ev])); return; }
       // Bucket by group_id + start date so simultaneous groups on different
       // days stay separate (boarding spans multiple days but each event still
       // has the same start anchor).
@@ -95,7 +126,7 @@ export default function Schedule() {
       groups[key].push(ev);
     });
     const merged = Object.values(groups).map((arr) => {
-      if (arr.length === 1) return arr[0];
+      if (arr.length === 1) return withAddons(arr[0], arr);
       // Sort by dog_name so the title is deterministic
       arr.sort((a, b) => (a.extendedProps?.dog_name || "").localeCompare(b.extendedProps?.dog_name || ""));
       const names = arr.map((e) => e.extendedProps?.dog_name || "").filter(Boolean);
@@ -120,6 +151,7 @@ export default function Schedule() {
           // member of the group.
           group_members: arr.map((e) => ({ id: e.id, dog_name: e.extendedProps?.dog_name })),
           group_count: arr.length,
+          addon_lines: addonLines(arr.map((e) => e.extendedProps || {})),
         },
       };
     });
@@ -422,7 +454,7 @@ export default function Schedule() {
               dayMaxEvents={mobile && mobileView === "month" ? 5 : false}
               moreLinkClassNames="fc-more-link-mobile"
               moreLinkText={(n)=>`+${n}`}
-              eventContent={(mobile && mobileView === "month") ? renderMobileDot : undefined}
+              eventContent={(mobile && mobileView === "month") ? renderMobileDot : renderEventCard}
               noEventsContent={mobile && mobileView === "list" ? "No bookings in this month — tap › to look ahead." : undefined}
               headerToolbar={mobile
                 ? { left: "prev,next", center: "title", right: "today" }
@@ -508,6 +540,11 @@ export default function Schedule() {
                             <div className="flex-1 min-w-0">
                               <p className="text-shText font-black text-[14px] truncate">{e.title.replace(/^\d+:\d+\s·\s/, "")}</p>
                               <p className="text-[13px] text-shTextMuted normal-case truncate">{e.extendedProps?.client_name || "—"}</p>
+                              {(e.extendedProps?.addon_names || []).length > 0 && (
+                                <p className="text-[12px] font-black text-amber-300 normal-case" data-testid={`day-roster-addons-${e.id}`}>
+                                  <i className="fas fa-plus-circle mr-1"/>{e.extendedProps.addon_names.join(", ")}
+                                </p>
+                              )}
                               {paidBy && paidBy !== cid && (
                                 <p className="text-[12px] font-black text-shSecondary truncate" data-testid={`day-roster-paid-by-${e.id}`}>
                                   Paid by {e.extendedProps?.bill_to_client_name}
