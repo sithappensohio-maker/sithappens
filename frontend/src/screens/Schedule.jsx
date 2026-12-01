@@ -7,6 +7,7 @@ import { api, formatErr } from "../lib/api";
 import PageHero from "../components/PageHero";
 import { useLiveRefresh } from "../lib/useLiveRefresh";
 import BookingDetailModal from "../components/BookingDetailModal";
+import AdminBookingModal from "../components/AdminBookingModal";
 import EntitySearchPicker from "../components/EntitySearchPicker";
 
 // Sprint 110ff — toISOString() reads the date in UTC, so dragging a
@@ -242,6 +243,7 @@ export default function Schedule() {
 
   // Bookings that fall on the selected day — boarding spans need range-check.
   const [detailId, setDetailId] = useState(null); // booking-detail modal target
+  const [editing, setEditing] = useState(null);   // full booking row → edit form
   const dayBookings = useMemo(() => {
     if (!dayOpen) return [];
     const rows = events.filter((e) => {
@@ -451,6 +453,7 @@ export default function Schedule() {
         <BookingDetailModal booking={{ id: detailId }}
                             onClose={()=>setDetailId(null)}
                             onChanged={() => load()}
+                            onEdit={(b) => { setDetailId(null); setEditing(b); }}
                             onJumpToDog={(dogId)=>{ window.location.hash = `#/dogs?dogId=${dogId}`; setDetailId(null); }} />
       )}
 
@@ -686,6 +689,12 @@ export default function Schedule() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Edit straight from the calendar: the same form the Bookings screen
+          opens. Last in the page so it sits above the day list. */}
+      {editing && (
+        <AdminBookingModal existing={editing} onClose={() => setEditing(null)} onCreated={() => load()} />
       )}
     </div>
   );

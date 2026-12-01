@@ -65,7 +65,7 @@ function Pill({ icon, label, value, tone = "default", ...rest }) {
   );
 }
 
-export default function BookingDetailModal({ booking: initial, onClose, onJumpToDog, onChanged }) {
+export default function BookingDetailModal({ booking: initial, onClose, onJumpToDog, onChanged, onEdit }) {
   useEditLock(true);
   const auth = useAuth();
   const [reloadKey, setReloadKey] = useState(0);
@@ -222,6 +222,10 @@ export default function BookingDetailModal({ booking: initial, onClose, onJumpTo
   const canAddDog = friendsFamilyOn(auth) && !!auth?.can?.("booking_edit") && !!auth?.can?.("clients_view")
     && ["daycare", "boarding"].includes(booking.service_type) && booking.status === "approved" && !anyGone;
   const canRemove = (m) => !!auth?.can?.("booking_edit") && dogsHere.length > 1 && !m.checked_out_at && m.status !== "completed";
+  // Edit opens the same booking form the Bookings screen uses — only where the
+  // screen that opened this modal asked for it (the calendar), and only once
+  // the full booking has loaded (the calendar opens this with just an id).
+  const canEdit = (m) => !!onEdit && !loading && !!auth?.can?.("booking_edit") && !!m?.dog_id && !m._archived;
   const billWaiting = waitingForBill(groupMembers) && !!auth?.can?.("take_payments");
   const dogState = (m) => (m.checked_out_at || m.status === "completed"
     ? (m.group_bill_pending || m.group_bill_claim ? "Gone home · waiting for the one bill" : "Gone home")
@@ -306,6 +310,12 @@ export default function BookingDetailModal({ booking: initial, onClose, onJumpTo
             </button>
           </div>
           <div className="flex gap-2 mt-4 flex-wrap">
+            {canEdit(booking) && (
+              <button onClick={() => onEdit(booking)} data-testid="booking-detail-edit"
+                      className="text-[12px] font-black uppercase tracking-widest bg-shSecondary text-shText border border-shSecondary px-3 py-1.5 rounded hover:bg-shSecondary/90">
+                <i className="fas fa-pen mr-1"/>Edit booking
+              </button>
+            )}
             {booking.dog_id && (
               <button onClick={()=>{ onClose?.(); onJumpToDog?.(booking.dog_id); }}
                       data-testid="booking-detail-jump-dog"
@@ -369,12 +379,20 @@ export default function BookingDetailModal({ booking: initial, onClose, onJumpTo
                       {isFriendsDog(m) && <span className="ml-2 text-[11px] font-black uppercase tracking-widest text-shSecondary">Friend&apos;s dog</span>}
                       <span className="ml-2 text-shTextMuted">{dogState(m)}</span>
                     </span>
-                    {canRemove(m) && (
-                      <button type="button" onClick={() => setRemoving(m)} data-testid={`booking-detail-remove-${m.id}`}
-                              className="shrink-0 text-[11px] font-black uppercase tracking-widest text-red-300 border border-red-500/40 rounded px-2 py-1">
-                        Remove
-                      </button>
-                    )}
+                    <span className="shrink-0 flex items-center gap-1.5">
+                      {dogsHere.length > 1 && canEdit(m) && (
+                        <button type="button" onClick={() => onEdit(m)} data-testid={`booking-detail-edit-${m.id}`}
+                                className="text-[11px] font-black uppercase tracking-widest text-shSecondary border border-shSecondary/40 rounded px-2 py-1">
+                          Edit
+                        </button>
+                      )}
+                      {canRemove(m) && (
+                        <button type="button" onClick={() => setRemoving(m)} data-testid={`booking-detail-remove-${m.id}`}
+                                className="text-[11px] font-black uppercase tracking-widest text-red-300 border border-red-500/40 rounded px-2 py-1">
+                          Remove
+                        </button>
+                      )}
+                    </span>
                   </div>
                 ))}
               </div>

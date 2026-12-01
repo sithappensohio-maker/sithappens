@@ -22,7 +22,9 @@ jest.mock("../lib/api", () => ({
 jest.mock("../lib/useLiveRefresh", () => ({ useLiveRefresh: () => {} }));
 jest.mock("../components/PageHero", () => (p) => p.right || null);
 let mockDetail = {};
-jest.mock("../components/BookingDetailModal", () => (props) => { mockDetail = props; return null; });
+jest.mock("../components/BookingDetailModal", () => (props) => { mockDetail = props; return <div data-testid="detail-stub"/>; });
+let mockEdit = null;
+jest.mock("../components/AdminBookingModal", () => (props) => { mockEdit = props; return <div data-testid="edit-stub"/>; });
 
 const { api } = require("../lib/api");
 const Schedule = require("./Schedule").default;
@@ -71,4 +73,22 @@ test("adding or taking out a dog in the booking details refreshes the calendar",
   await act(async () => { mockDetail.onChanged(); });
   await flush();
   expect(api.get.mock.calls.filter(([url]) => url === "/events").length).toBe(before + 1);
+});
+
+test("Edit in the booking details opens the booking form, and saving refreshes the calendar", async () => {
+  act(() => root.render(<Schedule />)); await flush();
+  act(() => { mockCal.eventClick({ event: { id: "own" } }); }); await flush();
+  expect(q("detail-stub")).not.toBeNull();
+  expect(q("edit-stub")).toBeNull();
+  const row = { id: "own", dog_id: "d-bo", client_id: "c-kim", service_type: "daycare", date: "2026-10-06" };
+  act(() => { mockDetail.onEdit(row); }); await flush();
+  expect(q("detail-stub")).toBeNull();                    // one window at a time
+  expect(q("edit-stub")).not.toBeNull();
+  expect(mockEdit.existing).toBe(row);
+  const before = api.get.mock.calls.filter(([url]) => url === "/events").length;
+  await act(async () => { mockEdit.onCreated(); });
+  await flush();
+  expect(api.get.mock.calls.filter(([url]) => url === "/events").length).toBe(before + 1);
+  act(() => { mockEdit.onClose(); }); await flush();
+  expect(q("edit-stub")).toBeNull();
 });
