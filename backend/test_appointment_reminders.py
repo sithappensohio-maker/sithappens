@@ -58,28 +58,24 @@ def _cleanup(client_ids=(), booking_ids=()):
 
 
 class _CommsOverride:
-    """Temporarily patches db.settings.comms.<key>, restoring the prior
-    value (or removing the key if it was never there) afterward — never
-    leaves the shared dev settings doc in a different state than it found it."""
+    """Temporarily sets day_to_day.comms.<key> — the place Settings -> Email
+    Timing saves to — and puts each key back as it was (or removes it)
+    afterward, so the shared settings doc is left as it was found."""
     def __init__(self, **patch):
         self.patch = patch
-        self.had_doc = False
-        self.prior_comms = None
+        self.prior = {}
 
     def __enter__(self):
-        existing = run(db.settings.find_one({"id": "global"}, {"_id": 0, "comms": 1}))
-        self.had_doc = existing is not None
-        self.prior_comms = dict((existing or {}).get("comms") or {})
-        new_comms = dict(self.prior_comms)
-        new_comms.update(self.patch)
-        run(db.settings.update_one({"id": "global"}, {"$set": {"comms": new_comms}}, upsert=True))
+        existing = run(db.settings.find_one({"id": "global"}, {"_id": 0, "day_to_day.comms": 1})) or {}
+        self.prior = dict((existing.get("day_to_day") or {}).get("comms") or {})
+        run(db.settings.update_one(
+            {"id": "global"}, {"$set": {f"day_to_day.comms.{k}": v for k, v in self.patch.items()}}, upsert=True))
         return self
 
     def __exit__(self, *exc):
-        if self.had_doc:
-            run(db.settings.update_one({"id": "global"}, {"$set": {"comms": self.prior_comms}}))
-        else:
-            run(db.settings.update_one({"id": "global"}, {"$unset": {"comms": ""}}))
+        back = {f"day_to_day.comms.{k}": self.prior[k] for k in self.patch if k in self.prior}
+        gone = {f"day_to_day.comms.{k}": "" for k in self.patch if k not in self.prior}
+        run(db.settings.update_one({"id": "global"}, {**({"$set": back} if back else {}), **({"$unset": gone} if gone else {})}))
 
 
 def test_a_timed_training_booking_tomorrow_gets_reminded():

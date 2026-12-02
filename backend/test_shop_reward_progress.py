@@ -51,8 +51,8 @@ _made = {"clients": [], "products": [], "packs": []}
 def setup_module(_module):
     # Exact-dollar math — no sales tax noise.
     run(server.db.settings.update_one(
-        {"id": "global"}, {"$set": {"sales_tax.enabled": False, "loyalty.shop_reward_threshold_usd": 75.0,
-                                     "loyalty.shop_reward_service": "daycare"}}, upsert=True))
+        {"id": "global"}, {"$set": {"sales_tax.enabled": False, "day_to_day.loyalty.shop_reward_threshold_usd": 75.0,
+                                     "day_to_day.loyalty.shop_reward_service": "daycare"}}, upsert=True))
 
 
 def teardown_module(_module):
@@ -138,6 +138,19 @@ def test_an_order_below_threshold_builds_progress_without_granting_a_credit():
     assert client["shop_reward_progress"] == 40.0
     assert client["credits"] == 0
     assert _rewards(user["client_id"]) == []
+
+
+def test_the_threshold_saved_with_the_loyalty_settings_is_the_one_used():
+    # Saved where the other loyalty settings live (day_to_day.loyalty), not the built-in $75.
+    run(server.db.settings.update_one({"id": "global"}, {"$set": {"day_to_day.loyalty.shop_reward_threshold_usd": 50.0}}))
+    try:
+        user = _client()
+        _pay(user, _product(60.0))
+        client = _client_doc(user["client_id"])
+        assert client["shop_reward_progress"] == 10.0  # 60 - 50
+        assert client["credits"] == 1
+    finally:
+        run(server.db.settings.update_one({"id": "global"}, {"$set": {"day_to_day.loyalty.shop_reward_threshold_usd": 75.0}}))
 
 
 def test_crossing_the_threshold_in_one_order_grants_a_credit_and_carries_the_remainder():

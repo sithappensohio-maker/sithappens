@@ -261,7 +261,8 @@ async def run_appointment_reminder_job(db) -> dict:
     so a booking whose time changes after the reminder already went out
     does not trigger a second email for the old time."""
     settings = await db.settings.find_one({"id": "global"}, {"_id": 0}) or {}
-    comms = settings.get("comms") or {}
+    # Settings -> Email Timing saves under day_to_day.comms (the same place Quiet Hours is read from).
+    comms = (settings.get("day_to_day") or {}).get("comms") or {}
     if not comms.get("appointment_reminder_enabled", True):
         return {"sent": 0, "skipped": 0, "disabled": True}
     hours_before = float(comms.get("reminder_email_hours_before") or 24)

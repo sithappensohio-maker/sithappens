@@ -3,7 +3,7 @@
 Once a client's lifetime visit count — the SAME count the "visit_count"
 trophy award and GET /clients/{id}/visits already use (live + archived
 bookings, every one of their dogs, see trophy_service._client_visit_count)
-— reaches settings.loyalty.loyalty_tier_bronze_visits, every Shop checkout
+— reaches settings.day_to_day.loyalty.loyalty_tier_bronze_visits, every Shop checkout
 gets loyalty_tier_bronze_shop_discount_pct off automatically. Nothing to
 enter, nothing to redeem; GET /shop/loyalty-discount lets the Shop page
 show it before the client ever opens the cart (owner request 2026-10-15:
@@ -42,7 +42,8 @@ async def eligible_discount(db, client_id: Optional[str], *, settings: dict) -> 
     only has to touch Day-to-Day Controls to change or disable it."""
     if not client_id:
         return None
-    loyalty = (settings or {}).get("loyalty") or {}
+    # Settings -> Loyalty saves under day_to_day.loyalty.
+    loyalty = ((settings or {}).get("day_to_day") or {}).get("loyalty") or {}
     threshold = int(loyalty.get("loyalty_tier_bronze_visits", 10) or 0)
     pct = round(float(loyalty.get("loyalty_tier_bronze_shop_discount_pct", 10) or 0), 2)
     if threshold <= 0 or pct <= 0:

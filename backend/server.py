@@ -46161,7 +46161,7 @@ async def _apply_shop_reward_progress(order: dict) -> None:
     settings = await get_settings()
     if (settings.get("feature_visibility") or {}).get("rewards", True) is False:
         return
-    loyalty = settings.get("loyalty") or {}
+    loyalty = (settings.get("day_to_day") or {}).get("loyalty") or {}   # where the loyalty settings are saved
     threshold = round(float(loyalty.get("shop_reward_threshold_usd", 75.0) or 0), 2)
     if threshold <= 0:
         return

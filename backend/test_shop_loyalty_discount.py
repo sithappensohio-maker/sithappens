@@ -49,8 +49,8 @@ _made = {"clients": [], "products": [], "codes": [], "packs": []}
 def setup_module(_module):
     run(server.db.settings.update_one({"id": "global"}, {"$set": {
         "sales_tax.enabled": False,
-        "loyalty.loyalty_tier_bronze_visits": THRESHOLD,
-        "loyalty.loyalty_tier_bronze_shop_discount_pct": PCT,
+        "day_to_day.loyalty.loyalty_tier_bronze_visits": THRESHOLD,
+        "day_to_day.loyalty.loyalty_tier_bronze_shop_discount_pct": PCT,
     }}, upsert=True))
 
 
@@ -128,27 +128,39 @@ def _pay(user, product, discount_code=None):
 
 # ──────────────────────────────────────────────── domains.shop.loyalty_discount ─
 
+def _settings(visits, pct):
+    """The settings document as Settings -> Loyalty saves it: under day_to_day.loyalty."""
+    return {"day_to_day": {"loyalty": {"loyalty_tier_bronze_visits": visits, "loyalty_tier_bronze_shop_discount_pct": pct}}}
+
+
+def test_the_visits_and_percent_typed_in_settings_are_the_ones_used():
+    # Not the built-in 10 visits / 10%: 3 visits earns 25% because the owner typed that.
+    user = _client(visits=3)
+    out = run(shop_loyalty_discount.eligible_discount(server.db, user["client_id"], settings=_settings(3, 25)))
+    assert out == {"pct": 25.0, "min_visits": 3, "visits": 3}
+
+
 def test_eligible_discount_none_below_threshold():
-    settings = {"loyalty": {"loyalty_tier_bronze_visits": THRESHOLD, "loyalty_tier_bronze_shop_discount_pct": PCT}}
+    settings = _settings(THRESHOLD, PCT)
     user = _client(visits=THRESHOLD - 1)
     out = run(shop_loyalty_discount.eligible_discount(server.db, user["client_id"], settings=settings))
     assert out is None
 
 
 def test_eligible_discount_true_at_threshold():
-    settings = {"loyalty": {"loyalty_tier_bronze_visits": THRESHOLD, "loyalty_tier_bronze_shop_discount_pct": PCT}}
+    settings = _settings(THRESHOLD, PCT)
     user = _client(visits=THRESHOLD)
     out = run(shop_loyalty_discount.eligible_discount(server.db, user["client_id"], settings=settings))
     assert out == {"pct": PCT, "min_visits": THRESHOLD, "visits": THRESHOLD}
 
 
 def test_eligible_discount_none_with_no_client():
-    settings = {"loyalty": {"loyalty_tier_bronze_visits": THRESHOLD, "loyalty_tier_bronze_shop_discount_pct": PCT}}
+    settings = _settings(THRESHOLD, PCT)
     assert run(shop_loyalty_discount.eligible_discount(server.db, None, settings=settings)) is None
 
 
 def test_eligible_discount_off_when_percent_is_zero():
-    settings = {"loyalty": {"loyalty_tier_bronze_visits": THRESHOLD, "loyalty_tier_bronze_shop_discount_pct": 0}}
+    settings = _settings(THRESHOLD, 0)
     user = _client(visits=THRESHOLD + 5)
     assert run(shop_loyalty_discount.eligible_discount(server.db, user["client_id"], settings=settings)) is None
 
