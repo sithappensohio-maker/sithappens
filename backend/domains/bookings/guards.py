@@ -215,6 +215,27 @@ async def refuse_archived_dog(db, dog: Optional[dict] = None, *, dog_id: Optiona
     refuse_archived(dog=dog, client=client, staff=staff)
 
 
+def day_to_day_time_refusal(settings: dict, svc_rules: dict, start_local: datetime, now_business: datetime) -> Optional[tuple]:
+    """(code, message, action) when a Day-to-Day guardrail refuses a booking that
+    starts at `start_local`, else None: the same-day switch, minimum notice and
+    weekend notice. The booking and the client's time grid both read this, so a
+    slot the grid offers is one the booking accepts. A service that sets its own
+    same-day rule or minimum notice uses that instead of the guardrail's."""
+    guard = ((settings.get("day_to_day") or {}).get("guardrails") or {})
+    hours_until = (start_local - now_business).total_seconds() / 3600.0
+    if not svc_rules.get("_exact_same_day"):
+        if not guard.get("same_day_booking_allowed", True) and start_local.date() == now_business.date():
+            return ("same_day_not_allowed", "Same-day bookings aren't available online. Please pick tomorrow or later, or call Sit Happens about today.", "pick_date")
+    if not svc_rules.get("_exact_min_lead"):
+        min_adv_h = float(guard.get("min_advance_booking_hours", 0) or 0)
+        if min_adv_h > 0 and hours_until < min_adv_h:
+            return ("notice_too_short", f"Bookings need at least {int(min_adv_h)} hours' notice. Please pick a later date or time.", "pick_date")
+    wknd_lead = float(guard.get("weekend_lead_time_hours", 0) or 0)
+    if wknd_lead > 0 and start_local.weekday() in (5, 6) and hours_until < wknd_lead:
+        return ("notice_too_short", f"Weekend bookings need at least {int(wknd_lead)} hours' notice. Please pick a later date, or a weekday.", "pick_date")
+    return None
+
+
 async def enforce_day_to_day(db, settings: dict, svc_rules: dict, body, *, client_id: Optional[str], is_admin: bool,
                              start_local: datetime, now_business: datetime) -> None:
     """The Day-to-Day guardrails (Sprint 110dm): same-day toggle, minimum
@@ -223,19 +244,9 @@ async def enforce_day_to_day(db, settings: dict, svc_rules: dict, body, *, clien
     bypass it only with override_capacity) and the waitlist's "spot opened"
     check (audit #33), which must never offer what a booking would refuse."""
     guard = ((settings.get("day_to_day") or {}).get("guardrails") or {})
-    hours_until = (start_local - now_business).total_seconds() / 3600.0
-
-    if not svc_rules.get("_exact_same_day"):
-        if not guard.get("same_day_booking_allowed", True) and start_local.date() == now_business.date():
-            raise BookingBlocked(400, "Same-day bookings aren't available online. Please pick tomorrow or later, or call Sit Happens about today.", code="same_day_not_allowed", action="pick_date")
-    if not svc_rules.get("_exact_min_lead"):
-        min_adv_h = float(guard.get("min_advance_booking_hours", 0) or 0)
-        if min_adv_h > 0 and hours_until < min_adv_h:
-            raise BookingBlocked(400, f"Bookings need at least {int(min_adv_h)} hours' notice. Please pick a later date or time.", code="notice_too_short", action="pick_date")
-    wknd_lead = float(guard.get("weekend_lead_time_hours", 0) or 0)
-    if wknd_lead > 0 and start_local.weekday() in (5, 6):
-        if hours_until < wknd_lead:
-            raise BookingBlocked(400, f"Weekend bookings need at least {int(wknd_lead)} hours' notice. Please pick a later date, or a weekday.", code="notice_too_short", action="pick_date")
+    refusal = day_to_day_time_refusal(settings, svc_rules, start_local, now_business)
+    if refusal:
+        raise BookingBlocked(400, refusal[1], code=refusal[0], action=refusal[2])
     max_pcd = int(guard.get("max_bookings_per_client_per_day", 0) or 0)
     if max_pcd > 0:
         same_day = await db.bookings.count_documents({

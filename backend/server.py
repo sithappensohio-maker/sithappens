@@ -6213,10 +6213,10 @@ async def list_time_slots(
         hh, mm = divmod(total, 60)
         label = f"{hh:02d}:{mm:02d}"
         if grid_date is not None and user.get("role") != "admin":
-            refusal = _timed_booking_refusal(
-                datetime(grid_date.year, grid_date.month, grid_date.day, hh, mm, tzinfo=BUSINESS_TZ),
-                now_business, svc_rules, selected, service_type,
-            )
+            slot_start = datetime(grid_date.year, grid_date.month, grid_date.day, hh, mm, tzinfo=BUSINESS_TZ)
+            # The service's own time rules, then the Day-to-Day guardrails: both refuse at Book.
+            refusal = (_timed_booking_refusal(slot_start, now_business, svc_rules, selected, service_type)
+                       or booking_guards.day_to_day_time_refusal(settings, svc_rules, slot_start, now_business))
             if refusal:
                 candidates.append({
                     "time": label, "available": False, "blocked_by": refusal[0],
