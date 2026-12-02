@@ -22,6 +22,7 @@ import DataExportPanel from "../components/DataExportPanel";
 import OnlineSchoolRemovalCard from "../components/OnlineSchoolRemovalCard";
 import PublicWebsitePanel from "../components/PublicWebsitePanel";
 import ThemeGallery from "../components/ThemeGallery";
+import { VAX_OPTIONS } from "../lib/vaccineOptions";
 
 // Section 6 — Common Settings shortcuts. Each entry just points at an
 // existing subsection id (or, for Shop Categories, the external
@@ -44,14 +45,6 @@ const COMMON_SETTINGS_SHORTCUTS = [
 ];
 
 const DAYS = ["monday","tuesday","wednesday","thursday","friday","saturday","sunday"];
-const VAX_OPTIONS = [
-  { key: "rabies", label: "Rabies" },
-  { key: "bordetella", label: "Bordetella" },
-  { key: "dhpp", label: "DHPP" },
-  { key: "lepto", label: "Leptospirosis" },
-  { key: "flu", label: "Canine Flu" },
-  { key: "heartworm", label: "Heartworm" },
-];
 
 export default function Settings({ initialSection = null, onSectionChange = () => {} }) {
   const { user } = useAuth();

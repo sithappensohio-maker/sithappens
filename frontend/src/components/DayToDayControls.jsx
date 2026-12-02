@@ -15,6 +15,7 @@
 // ───────────────────────────────────────────────────────────────────────
 import { useState } from "react";
 import { QUIET_HOURS_HINT, asTimeValue } from "../lib/quietHours";
+import { VAX_KEYS, VAX_OPTIONS } from "../lib/vaccineOptions";
 
 const Field = ({ label, type = "text", value, onChange, hint, testId, options, placeholder, disabled = false, unsupported = false }) => {
   if (type === "select") {
@@ -390,23 +391,40 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
       <Sub id="compliance" title="Vaccines & waiver compliance" icon="fa-syringe" color="text-red-400" {...subProps("compliance")}>
         <div>
           <span className="block text-[12px] font-black text-shTextMuted uppercase tracking-widest mb-1">
-            Vaccines required PER service (comma-separated; blank = use global required-vaccines list)
+            Vaccines required per service (none picked = use the list in Vaccine Requirements)
           </span>
           <div className="grid grid-cols-1 gap-2">
-            {["daycare","boarding","training","grooming","photography"].map(svc => (
-              <div key={svc} className="grid grid-cols-12 gap-2 items-center">
-                <span className="col-span-2 text-[13px] font-black uppercase tracking-widest text-shSecondary">{svc}</span>
-                <input type="text"
-                       value={((co.vaccines_per_service || {})[svc] || []).join(", ")}
-                       onChange={(e) => set("compliance", "vaccines_per_service", {
-                         ...(co.vaccines_per_service || {}),
-                         [svc]: e.target.value.split(",").map(x => x.trim()).filter(Boolean)
-                       })}
-                       data-testid={`d2d-vax-${svc}`}
-                       placeholder="rabies, dhpp, bordetella"
-                       className="col-span-10 bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-shText text-sm" />
-              </div>
-            ))}
+            {["daycare","boarding","training","grooming","photography"].map(svc => {
+              const picked = (co.vaccines_per_service || {})[svc] || [];
+              const setPicked = (next) => set("compliance", "vaccines_per_service", { ...(co.vaccines_per_service || {}), [svc]: next });
+              // A name saved before these were buttons (or mistyped) that no dog's record can match.
+              const unknown = picked.filter((k) => !VAX_KEYS.includes(k));
+              return (
+                <div key={svc} className="space-y-1.5" data-testid={`d2d-vax-${svc}`}>
+                  <span className="block text-[13px] font-black uppercase tracking-widest text-shSecondary">{svc}</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {VAX_OPTIONS.map((v) => {
+                      const on = picked.includes(v.key);
+                      return (
+                        <button key={v.key} type="button" aria-pressed={on} data-testid={`d2d-vax-${svc}-${v.key}`}
+                                onClick={() => setPicked(on ? picked.filter((k) => k !== v.key) : [...picked, v.key])}
+                                className={`px-2.5 py-1.5 rounded border text-[12px] font-black uppercase tracking-widest transition ${on ? "bg-shPrimary text-bgHeader border-shPrimary" : "bg-[var(--sh-card-base)] text-shTextMuted border-shBorder hover:border-shPrimary/50"}`}>
+                          {v.label}
+                        </button>
+                      );
+                    })}
+                    {unknown.map((k) => (
+                      <button key={k} type="button" data-testid={`d2d-vax-${svc}-unknown-${k}`}
+                              onClick={() => setPicked(picked.filter((x) => x !== k))}
+                              title="Not a vaccine the app knows. No dog can meet it, so it blocks this service. Click to remove."
+                              className="px-2.5 py-1.5 rounded border border-red-400/60 bg-red-500/15 text-red-300 text-[12px] font-black normal-case">
+                        <i className="fas fa-triangle-exclamation mr-1"/>&ldquo;{k}&rdquo; isn&apos;t a known vaccine: remove<i className="fas fa-xmark ml-1.5"/>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
