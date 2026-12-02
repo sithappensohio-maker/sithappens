@@ -30690,7 +30690,7 @@ BACKUP_COLLECTIONS = [
     "expenses", "bills", "payroll_payments", "retail_sales", "credit_lots", "credit_adjustments",
     "price_overrides", "pricing_tiers", "pricing_tier_prices", "payment_transactions", "checkout_groups",
     # Front-desk inbox + admin task state
-    "quote_requests", "tasks", "task_dismissals",
+    "quote_requests", "tasks", "task_dismissals", "calendar_reminders",
     # Staff scheduling + actual clocked hours (drives payroll)
     "shifts", "time_clock_entries", "time_off_requests",
     # Tax tracker
@@ -61559,6 +61559,13 @@ globals().update(make_bills_domain(
     api=api, db=db, business_today=business_today, now_iso=now_iso,
     require_admin_and_permission=require_admin_and_permission,
     ExpenseIn=ExpenseIn, create_expense=create_expense, delete_expense=delete_expense,
+))
+
+from domains.operations.calendar_notes import make_calendar_notes_domain  # noqa: E402
+
+globals().update(make_calendar_notes_domain(
+    api=api, db=db, business_today=business_today, now_iso=now_iso, require_admin=require_admin,
+    perms_for=_perms_for, get_settings=get_settings, bills_view=bills_view,
 ))
 
 # Removing training history: Remove Online School, and deleting a program with its history.

@@ -226,6 +226,10 @@ button.bg-bgPanel {
   white-space: normal; overflow-wrap: anywhere;
 }
 .fc .sh-cal-addon i { margin-right: 4px; }
+/* Calendar notes (closed days, bills, pay days, reminders): a coloured edge on
+   a dark card, so they never read as a booking. A closed day's cell is tinted. */
+.fc .sh-cal-note { border-left-width: 4px; font-weight: 800; }
+.fc .fc-daygrid-day.sh-cal-closed { background: rgba(248, 113, 113, 0.10); }
 
 /* Sprint 110di-45 — Mobile month-view "smart dots". On mobile we render
    each booking as a tiny colored dot instead of a full event chip so that

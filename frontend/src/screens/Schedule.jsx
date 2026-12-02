@@ -9,6 +9,7 @@ import { useLiveRefresh } from "../lib/useLiveRefresh";
 import BookingDetailModal from "../components/BookingDetailModal";
 import AdminBookingModal from "../components/AdminBookingModal";
 import EntitySearchPicker from "../components/EntitySearchPicker";
+import { DayNotes, NOTE_KINDS, RemindersModal, noteEvents } from "../components/CalendarNotes";
 
 // Sprint 110ff — toISOString() reads the date in UTC, so dragging a
 // booking to a new day could silently save it to the previous (or next)
@@ -43,6 +44,8 @@ function isMobile() {
 // attribute so long-press / hover gives a hint of which booking it is. The
 // user opens detail by clicking the dot OR the day cell (existing behavior).
 function dotColorFor(eventLike) {
+  const note = eventLike?.extendedProps?.note;   // a closed day, bill, pay day or reminder
+  if (note) return (NOTE_KINDS[note.kind] || NOTE_KINDS.reminder).color;
   const t = (eventLike?.service_type || eventLike?.extendedProps?.service_type || "").toLowerCase();
   if (t === "daycare") return "#8cc63f";       // shPrimary
   if (t === "boarding") return "#00a9e0";      // shSecondary
@@ -157,6 +160,12 @@ export default function Schedule() {
     });
     return [...singles, ...merged];
   }, [events]);
+  // Closed days, bills, pay days and reminders for the visible days. Kept apart
+  // from `events` so nothing that counts or opens bookings ever sees them.
+  const [notes, setNotes] = useState([]);
+  const [reminders, setReminders] = useState(null);   // null | {} | { date } | { reminderId }
+  const calendarEvents = useMemo(() => [...noteEvents(notes), ...groupedEvents], [notes, groupedEvents]);
+  const closedDays = useMemo(() => new Set(notes.filter((n) => n.kind === "closed").map((n) => n.date)), [notes]);
   const [msg, setMsg] = useState("");
   const [mobile, setMobile] = useState(isMobile());
   // Selected date → opens a Day Roster modal listing every booking that day
@@ -206,6 +215,10 @@ export default function Schedule() {
     const r = rangeRef.current;
     const params = r ? { start: r.start, end: r.end } : {};
     try { const { data } = await api.get("/events", { params }); setEvents(data); } catch (e) { console.warn("events load failed", e); }
+    try {
+      const { data } = await api.get("/admin/calendar/notes", { params });
+      setNotes(Array.isArray(data?.items) ? data.items : []);
+    } catch (e) { console.warn("calendar notes load failed", e); }
   };
   const onDatesSet = (info) => {
     const start = (info.startStr || "").slice(0, 10);
@@ -292,6 +305,7 @@ export default function Schedule() {
       return (a.title || "").localeCompare(b.title || "");
     });
   }, [events, dayOpen]);
+  const dayNotes = useMemo(() => (dayOpen ? notes.filter((n) => n.date === dayOpen) : []), [notes, dayOpen]);
 
   const startNewBooking = () => {
     setBookErr("");
@@ -432,6 +446,12 @@ export default function Schedule() {
             </button>
           </div>
         )}
+        <div className="flex justify-end mb-2">
+          <button onClick={() => setReminders({})} data-testid="schedule-reminders-btn"
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-black uppercase tracking-widest border bg-[var(--sh-card-base)] text-shTextMuted border-shBorder hover:border-shSecondary/60 hover:text-shSecondary transition">
+            <i className="fas fa-bell mr-1"/>Reminders
+          </button>
+        </div>
         <div>
           <div>
             <FullCalendar
@@ -440,14 +460,20 @@ export default function Schedule() {
               plugins={[dayGridPlugin, listPlugin, interactionPlugin]}
               initialView={mobile ? (mobileView === "list" ? "listMonth" : "dayGridMonth") : "dayGridMonth"}
               height="auto"
-              events={groupedEvents}
+              events={calendarEvents}
+              dayCellClassNames={(arg) => (closedDays.has(isoOnly(arg.date)) ? ["sh-cal-closed"] : [])}
               editable={!mobile}
               eventStartEditable={!mobile}
               eventDurationEditable={!mobile}
               eventDrop={onDrop}
               eventResize={onResize}
               dateClick={onDateClick}
-              eventClick={(info) => { info.jsEvent?.preventDefault(); setDetailId(info.event.id); }}
+              eventClick={(info) => {
+                info.jsEvent?.preventDefault();
+                const note = info.event.extendedProps?.note;
+                if (note) setDayOpen(note.date);   // not a booking: show the day it is on
+                else setDetailId(info.event.id);
+              }}
               displayEventTime={!(mobile && mobileView === "month")}
               eventTimeFormat={{ hour: "numeric", minute: "2-digit", meridiem: "short" }}
               eventDisplay="block"
@@ -471,6 +497,12 @@ export default function Schedule() {
             <i className="fas fa-circle text-amber-500 ml-2 mr-1 text-[8px] align-middle"/>Grooming
             <i className="fas fa-circle text-purple-400 ml-2 mr-1 text-[8px] align-middle"/>Training
             <i className="fas fa-circle text-pink-400 ml-2 mr-1 text-[8px] align-middle"/>Photo
+            <span className="block mt-1">
+              <i className="fas fa-circle text-red-400 mr-1 text-[8px] align-middle"/>Closed
+              <i className="fas fa-circle text-yellow-400 ml-2 mr-1 text-[8px] align-middle"/>Bill
+              <i className="fas fa-circle text-emerald-400 ml-2 mr-1 text-[8px] align-middle"/>Pay day
+              <i className="fas fa-circle text-slate-50 ml-2 mr-1 text-[8px] align-middle"/>Reminder
+            </span>
             <span className="block mt-1">Tap any day to see the full roster.</span>
           </p>
         )}
@@ -509,6 +541,7 @@ export default function Schedule() {
             <div className="p-5 space-y-4">
               {!newBooking && (
                 <>
+                  <DayNotes items={dayNotes} onEditReminder={(reminderId) => setReminders({ reminderId })}/>
                   {dayBookings.length === 0 ? (
                     <div className="bg-[var(--sh-card-base)] border border-dashed border-shBorder rounded-lg p-8 text-center" data-testid="day-roster-empty">
                       <i className="fas fa-calendar-day text-gray-600 text-3xl mb-2"/>
@@ -570,6 +603,10 @@ export default function Schedule() {
                   <button onClick={startNewBooking} data-testid="day-roster-new-btn"
                           className="w-full bg-shSecondary text-shText px-5 py-3 rounded font-black text-[15px] uppercase tracking-widest hover:bg-shSecondary/90">
                     <i className="fas fa-plus mr-2"/>New Appointment for this day
+                  </button>
+                  <button onClick={() => setReminders({ date: dayOpen })} data-testid="day-roster-reminder-btn"
+                          className="w-full border border-shBorder text-shTextMuted px-5 py-2.5 rounded font-black text-[13px] uppercase tracking-widest hover:border-shSecondary/60 hover:text-shSecondary">
+                    <i className="fas fa-bell mr-2"/>Add a reminder for this day
                   </button>
                 </>
               )}
@@ -726,6 +763,10 @@ export default function Schedule() {
             </div>
           </div>
         </div>
+      )}
+
+      {reminders && (
+        <RemindersModal open={reminders} onClose={() => setReminders(null)} onChanged={() => load()}/>
       )}
 
       {/* Edit straight from the calendar: the same form the Bookings screen
