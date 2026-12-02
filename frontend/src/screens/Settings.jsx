@@ -111,8 +111,8 @@ export default function Settings({ initialSection = null, onSectionChange = () =
         { id: "booking_flow_controls", label: "Booking Flow Controls", icon: "fa-calendar-check",
           desc: "Rules for every active bookable service, with category defaults underneath: online booking, approval, instant confirmation, same-day access, lead time, and advance-booking window.",
           badges: ["Live", "Per-service"] },
-        { id: "dashboard_widgets", label: "Dashboard Widget Controls", icon: "fa-grip",
-          desc: "Hide individual admin dashboard widgets without touching the underlying data. Use this to slim the dashboard down to what your team actually scans.",
+        { id: "dashboard_widgets", label: "Today Screen", icon: "fa-grip",
+          desc: "Hide the optional parts of the Today screen: the owner clock, closing routine, mileage, sales tax, Tax Center, and the daily fact, tip and trivia.",
           badges: ["Live", "Visibility-only"] },
         { id: "day_to_day", label: "Operator Quick Controls", icon: "fa-bolt",
           desc: "At-a-glance status of the rules you tweak most often, with deep links to each setting's true home.",
@@ -1696,39 +1696,28 @@ function BookingFlowControlsPanel() {
   );
 }
 
-const DASHBOARD_WIDGET_META = [
-  { id: "hero_card",         label: "Hero card",            desc: "'Today at Sit Happens' hero panel." },
-  { id: "today_tasks",       label: "Today's tasks",        desc: "Task readiness checklist for closing routine." },
-  { id: "upcoming_bookings", label: "Upcoming bookings",    desc: "Next 7 days of approved bookings." },
-  { id: "daycare_stats",     label: "Daycare stats",        desc: "Capacity / occupancy tile.", master: "daycare" },
-  { id: "boarding_stats",    label: "Boarding stats",       desc: "Kennel availability tile.",  master: "boarding" },
-  { id: "training_stats",    label: "Training stats",       desc: "Active programs tile.",      master: "training" },
-  { id: "grooming_stats",    label: "Grooming stats",       desc: "Upcoming grooms tile.",      master: "grooming" },
-  { id: "total_dogs",        label: "Total dogs",           desc: "Lifetime dog count tile." },
-  { id: "dog_fact",          label: "Dog Fact of the Day",  desc: "Admin-view of the daily breed fact." },
-  { id: "training_tip",      label: "Training Tip of the Day", desc: "One daily training tip on the admin dashboard. Same pool as the Training Hub." },
-  { id: "trivia",            label: "Daily trivia",         desc: "Admin trivia card.", master: "trivia" },
-  { id: "pnl",               label: "P&L summary",          desc: "Month-to-date revenue / expenses / net." },
-  { id: "mileage",           label: "Mileage",              desc: "MTD logged miles + IRS rate." },
-  { id: "owner_clock",       label: "Owner clock",          desc: "Owner's clock-in/out widget." },
-  { id: "closing_routine",   label: "Closing routine",      desc: "End-of-day checklist." },
-  { id: "quick_links",       label: "Quick links",          desc: "Tile grid (clients, dogs, bookings, etc.)." },
-  { id: "register",          label: "Today's Register",     desc: "Dashboard cash register totals and quick actions." },
-  { id: "sales_tax",         label: "Sales tax due",        desc: "Ohio sales-tax filing obligation chip (amount, due date, overdue alert)." },
+// The parts of the Today screen that can be hidden (components/TodayOperations.jsx
+// reads each id). The old Dashboard screen was replaced by Today; the eleven
+// switches for widgets that only existed there were removed 2026-12-02.
+const TODAY_WIDGET_META = [
+  { id: "owner_clock",       label: "Owner clock",          desc: "The owner's clock in / clock out box." },
+  { id: "closing_routine",   label: "Closing routine",      desc: "The end-of-day list of dogs still on site and money still owed." },
+  { id: "mileage",           label: "Mileage",              desc: "Miles logged this month. Only people who can see finance reports see it." },
+  { id: "sales_tax",         label: "Sales tax due",        desc: "The Ohio sales-tax amount and due date. Only people who can see finance reports see it." },
+  { id: "tax_center",        label: "Tax Center",           desc: "The estimated-tax tile. Only people who can see finance reports see it." },
+  { id: "dog_fact",          label: "Dog Fact of the Day",  desc: "The daily dog fact, under Daily Extras." },
+  { id: "training_tip",      label: "Training Tip of the Day", desc: "The daily training tip, under Daily Extras." },
+  { id: "trivia",            label: "Daily trivia",         desc: "The daily trivia card, under Daily Extras." },
 ];
 
 function DashboardWidgetsPanel() {
   const { reloadBranding } = useTheme();
   const [dw, setDw] = useState(null);
-  const [fv, setFv] = useState({});
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
-    api.get("/settings").then(({ data }) => {
-      setDw(data.dashboard_widgets || {});
-      setFv(data.feature_visibility || {});
-    });
+    api.get("/settings").then(({ data }) => { setDw(data.dashboard_widgets || {}); });
   }, []);
   if (!dw) return <div className="text-shTextMuted">Loading...</div>;
 
@@ -1749,13 +1738,13 @@ function DashboardWidgetsPanel() {
       <div className="bg-[var(--sh-card-base)] border-2 border-shPrimary/40 rounded-2xl p-5 shadow-2xl flex items-start justify-between gap-3 flex-wrap">
         <div>
           <p className="text-[11px] font-black uppercase tracking-[0.35em] text-shPrimary mb-1">
-            <i className="fas fa-grip mr-1.5"/>Dashboard Widget Controls
+            <i className="fas fa-grip mr-1.5"/>Today Screen
           </p>
           <h2 className="text-2xl sm:text-3xl font-black text-shText uppercase italic tracking-tight">
-            Slim Your <span className="text-shPrimary">Dashboard.</span>
+            Slim Your <span className="text-shPrimary">Today Screen.</span>
           </h2>
           <p className="text-[13px] text-shTextMuted mt-2 max-w-2xl leading-snug">
-            Hide widgets without touching the underlying data. Reports and APIs are unaffected.
+            Hide the optional parts of the Today screen. Nothing is deleted and reports are unaffected. The rest of Today always shows.
           </p>
         </div>
         <button onClick={save} disabled={!dirty || saving} data-testid="dw-save"
@@ -1766,24 +1755,16 @@ function DashboardWidgetsPanel() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        {DASHBOARD_WIDGET_META.map(w => {
+        {TODAY_WIDGET_META.map(w => {
           const on = dw[w.id] !== false;
-          const masterOff = w.master && fv && fv[w.master] === false;
           return (
             <div key={w.id} data-testid={`dw-row-${w.id}`}
-                 className={`flex items-start gap-3 p-3 rounded-lg border ${on && !masterOff ? "bg-[var(--sh-card-base)] border-shBorder" : "bg-[var(--sh-card-base)]/40 border-shBorder/60 opacity-70"}`}>
+                 className={`flex items-start gap-3 p-3 rounded-lg border ${on ? "bg-[var(--sh-card-base)] border-shBorder" : "bg-[var(--sh-card-base)]/40 border-shBorder/60 opacity-70"}`}>
               <div className="flex-1 min-w-0">
-                <p className={`text-[14px] font-black uppercase tracking-wide ${on && !masterOff ? "text-shText" : "text-shTextMuted"}`}>{w.label}</p>
+                <p className={`text-[14px] font-black uppercase tracking-wide ${on ? "text-shText" : "text-shTextMuted"}`}>{w.label}</p>
                 <p className="text-[11px] text-shTextMuted mt-0.5 leading-snug">{w.desc}</p>
-                {masterOff && (
-                  <p className="text-[10px] text-shAccent mt-1 uppercase tracking-widest">
-                    <i className="fas fa-lock mr-1"/>Disabled by Feature Visibility ({w.master})
-                  </p>
-                )}
               </div>
-              <CpcSwitch on={on && !masterOff} disabled={masterOff}
-                         testid={`dw-toggle-${w.id}`}
-                         onClick={() => !masterOff && toggle(w.id)} />
+              <CpcSwitch on={on} testid={`dw-toggle-${w.id}`} onClick={() => toggle(w.id)} />
             </div>
           );
         })}
@@ -2659,7 +2640,6 @@ const SECTION_TITLES = {
   compliance:  "Vaccine & Waiver Compliance",
   services:    "Service Operational Defaults",
   finance:     "Finance Defaults",
-  ui:          "Portal & UI Polish",
 };
 const SECTION_BLURBS = {
   money:       "Tipping, late-pickup fees, deposits, three-tier cancellation fees, no-show penalties, expiry windows, rounding.",

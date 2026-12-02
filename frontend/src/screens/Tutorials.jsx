@@ -790,7 +790,7 @@ const ADMIN_SECTIONS = [
         title: "Business Operations",
         badges: ["Reference"],
         steps: [
-          "Feature Visibility, Client Portal Controls, Booking Flow Controls, Dashboard Widget Controls, Operator Quick Controls, Hours & Closures, Capacity, Booking Guardrails, Booking Rules (legacy), Service Operational Defaults.",
+          "Feature Visibility, Client Portal Controls, Booking Flow Controls, Today Screen, Operator Quick Controls, Hours & Closures, Capacity, Booking Guardrails, Booking Rules (legacy), Service Operational Defaults.",
         ],
       },
       {
@@ -818,7 +818,7 @@ const ADMIN_SECTIONS = [
         title: "Marketing & Branding",
         badges: ["Reference"],
         steps: [
-          "Brand & Appearance, Portal & UI Polish, Public Service Info, Mood Tags, Portal Links, Photography Page, First Visit Card, Review Links, Marketing QR Codes.",
+          "Brand & Appearance, Public Service Info, Mood Tags, Portal Links, Photography Page, First Visit Card, Review Links, Marketing QR Codes.",
         ],
       },
       {
