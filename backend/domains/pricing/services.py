@@ -445,6 +445,11 @@ async def stay_policy_payload() -> Dict[str, Any]:
 
     return {
         "boarding": {
+            # Pickup is free until free_pickup_time (+ grace). After it the late-pickup
+            # charge applies, up to and including checkout_time; after that it is one
+            # more night. checkout_time keeps its old name for older screens.
+            "free_pickup_time": free_cutoff,
+            "free_pickup_time_display": free_cutoff_12,
             "checkout_time": cutoff,
             "checkout_time_display": cutoff_12,
             "grace_minutes": grace,
