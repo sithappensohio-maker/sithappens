@@ -288,24 +288,6 @@ function applyBranding(b) {
   root.setAttribute("data-theme-intensity", b.theme_intensity || "standard");
   root.setAttribute("data-theme-animation", b.theme_animation_enabled === false ? "off" : "on");
 
-  // Admin-controlled UI knobs. data-* attributes drive formatters/CSS without
-  // creating additional visual theme systems.
-  root.setAttribute("data-splatter", b.splatter_intensity || "medium");
-  root.setAttribute("data-case",     b.letter_case_preference || "upper");
-  root.setAttribute("data-tfmt",     b.time_format || "12h");
-  root.setAttribute("data-dfmt",     b.date_format || "us");
-  root.setAttribute("data-wkstart",  b.week_starts_on || "sunday");
-  try {
-    window.__shUi = {
-      time_format: b.time_format || "12h",
-      date_format: b.date_format || "us",
-      letter_case_preference: b.letter_case_preference || "upper",
-      week_starts_on: b.week_starts_on || "sunday",
-      show_prices_in_portal: b.show_prices_in_portal !== false,
-      pwa_tagline: b.pwa_tagline || "",
-      primary_cta_copy: b.primary_cta_copy || "Book Now",
-    };
-  } catch { /* SSR safety */ }
 }
 
 function applyTextSize(size) {

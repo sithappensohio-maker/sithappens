@@ -10739,20 +10739,9 @@ def _default_settings() -> dict:
                 "bookkeeping_export_format": "csv", # "csv" | "quickbooks" | "wave"
                 "form_1099_threshold_usd": 600,
             },
-            # ── Branding / UI knobs ───────────────────────────────────
-            "ui": {
-                "splatter_intensity": "medium",     # "off" | "low" | "medium" | "high"
-                "primary_cta_copy": "Book Now",
-                "pwa_short_name": "Sit Happens",
-                "pwa_tagline": "DOG TRAINING · DAYCARE · BOARDING · PHOTOGRAPHY",
-                "letter_case_preference": "upper",  # "upper" | "title" | "sentence"
-                "time_format": "12h",               # "12h" | "24h"
-                "date_format": "us",                # "us" (MM/DD/YYYY) | "iso" (YYYY-MM-DD) | "eu" (DD/MM/YYYY)
-                "week_starts_on": "sunday",         # "sunday" | "monday"
-                "show_prices_in_portal": True,
-                "show_waitlist_signup_in_portal": False,
-                "dog_avatar_fallback": "paw",       # "paw" | "initials" | "placeholder"
-            },
+            # The "ui" block (splatter, CTA copy, PWA name, time/date format, week start,
+            # show prices...) was removed 2026-12-02: none of it changed anything a
+            # client saw. A saved day_to_day.ui on an older install is simply ignored.
         },
         # Sprint 110di-17 — Feature Visibility. Single source of truth for
         # whether each major app feature is enabled. All default True so
@@ -11371,7 +11360,6 @@ async def fetch_branding():
     """Unauthenticated endpoint — returns just the brand colors + font so the
     login screen can theme itself before the user has a token."""
     s = await get_settings()
-    ui = ((s.get("day_to_day") or {}).get("ui") or {})
     # Theme Studio (Stage 5) — a theme's Active Dates window gates its ENTIRE
     # look, not just its pictures: outside the window this falls all the way
     # back to the hardcoded baseline (_THEME_DEFAULTS/_THEME_ASSET_DEFAULTS/
@@ -11438,17 +11426,6 @@ async def fetch_branding():
         "theme_row_border":         _tv("theme_row_border")         or "#1a225a",
         # Unified app-wide chrome. Old per-card theme blobs may still exist in
         # historical Mongo settings, but are intentionally ignored.
-        # Sprint 110dm — UI knobs surfaced for the front-end formatters.
-        "splatter_intensity":      ui.get("splatter_intensity", "medium"),
-        "primary_cta_copy":        ui.get("primary_cta_copy", "Book Now"),
-        "pwa_short_name":          ui.get("pwa_short_name", "Sit Happens"),
-        "pwa_tagline":             ui.get("pwa_tagline", "DOG TRAINING · DAYCARE · BOARDING · PHOTOGRAPHY"),
-        "letter_case_preference":  ui.get("letter_case_preference", "upper"),
-        "time_format":             ui.get("time_format", "12h"),
-        "date_format":             ui.get("date_format", "us"),
-        "week_starts_on":          ui.get("week_starts_on", "sunday"),
-        "show_prices_in_portal":   ui.get("show_prices_in_portal", True),
-        "dog_avatar_fallback":     ui.get("dog_avatar_fallback", "paw"),
         # Sprint 110di-17 — Feature Visibility. Exposed unauthed so the
         # login / public booking surfaces respect the admin's choices too.
         "feature_visibility":      {**_default_feature_visibility(), **(s.get("feature_visibility") or {})},

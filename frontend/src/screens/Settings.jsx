@@ -231,9 +231,6 @@ export default function Settings({ initialSection = null, onSectionChange = () =
         { id: "brand", label: "Brand & Appearance", icon: "fa-palette",
           desc: "Brand colors, typography, surfaces, and the overall interface intensity. Advanced legacy theme overrides stay tucked away unless you need them.",
           badges: ["Live", "Client-facing"] },
-        { id: "_d2d_ui", label: "Portal & UI Polish", icon: "fa-sparkles",
-          desc: "Splatter intensity, primary CTA copy, PWA name/tagline, time/date format, week start, show prices/waitlist in portal.",
-          badges: ["Live", "Client-facing"], d2dSection: "ui" },
         { id: "service_info", label: "Public Service Info", icon: "fa-circle-info",
           desc: "Public-facing service descriptions shown on the booking page and confirmations.",
           badges: ["Live", "Client-facing"] },
@@ -2673,7 +2670,6 @@ const SECTION_BLURBS = {
   compliance:  "Per-service vaccine matrix, block-on-expiry behavior, waiver re-sign frequency & scope, doc upload requirements.",
   services:    "Training session length, graduation thresholds, photography SLA, grooming durations.",
   finance:     "Fiscal year start, bookkeeping export format, 1099 threshold.",
-  ui:          "Splatter intensity, primary CTA copy, PWA name/tagline, time/date format, week start, portal toggles.",
 };
 
 function VaccinesPanel({ s, save, saving }) {

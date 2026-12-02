@@ -1,13 +1,13 @@
 // ───────────────────────────────────────────────────────────────────────
 // Sprint 110dm — Day-to-day operator controls.
-// One self-contained block of 9 settings sections that gives the admin
-// absolute day-to-day control over money rules, seasonal surcharges,
-// booking guardrails, communication lead times, loyalty/referral rewards,
-// vaccine/waiver compliance, service-specific defaults, finance/bookkeeping
-// preferences, and branding/UI knobs. Every input is one of: number, text,
-// select, toggle, date range, or repeatable row.
+// One self-contained block of settings sections: money rules, seasonal
+// surcharges, booking guardrails, communication lead times, loyalty/referral
+// rewards, vaccine/waiver compliance, service-specific defaults and
+// finance/bookkeeping preferences. (The "Portal & UI Polish" section was
+// removed 2026-12-02: none of its settings changed anything.) Every input is
+// one of: number, text, select, toggle, date range, or repeatable row.
 //
-// Renders ONE rolled-up section that expands into the 9 sub-sections,
+// Renders ONE rolled-up section that expands into the sub-sections,
 // each collapsible so the admin can focus on one area at a time.
 // Reads from `settings.day_to_day` and writes back via the existing
 // `set("day_to_day", { ...currentVal, [section]: { ...sectionVal, [key]: val } })`
@@ -79,7 +79,7 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
   // Sprint 110ei — Day-to-Day mega-panel split into per-category sub-panels.
   //
   // - When `section` is one of {"money", "seasonal", "guardrails", "comms",
-  //   "loyalty", "compliance", "services", "finance", "ui"}, render ONLY
+  //   "loyalty", "compliance", "services", "finance"}, render ONLY
   //   that subsection's body (no collapsible header, no other sections).
   //   Each Settings category card mounts the slice that belongs to it as
   //   its single source of truth.
@@ -104,7 +104,6 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
   const co = v.compliance || {};
   const sv = v.services || {};
   const f = v.finance || {};
-  const u = v.ui || {};
 
   const addHolidaySurcharge = () => {
     const next = [...(s.holiday_surcharges || []), { date: "", multiplier: 1.5, label: "" }];
@@ -484,48 +483,6 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
       </Sub>
       )}
 
-      {/* UI ─────────────────────────────────────────────────── */}
-      {showSec("ui") && (
-      <Sub id="ui" title="Branding & UI polish" icon="fa-palette" color="text-shAccent" {...subProps("ui")}>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Splatter intensity" type="select" value={u.splatter_intensity}
-                 onChange={(v) => set("ui", "splatter_intensity", v)} testId="d2d-splatter"
-                 options={[{value:"off",label:"Off"},{value:"low",label:"Low"},{value:"medium",label:"Medium"},{value:"high",label:"High"}]} />
-          <Field label="Primary CTA copy" value={u.primary_cta_copy || ""}
-                 onChange={(v) => set("ui", "primary_cta_copy", v)} testId="d2d-cta" placeholder="Book Now" />
-          <Field label="PWA short name" value={u.pwa_short_name || ""}
-                 onChange={(v) => set("ui", "pwa_short_name", v)} testId="d2d-pwa-name" />
-          <Field label="PWA tagline" value={u.pwa_tagline || ""}
-                 onChange={(v) => set("ui", "pwa_tagline", v)} testId="d2d-pwa-tag" />
-          <Field label="Letter case preference" type="select" value={u.letter_case_preference}
-                 onChange={(v) => set("ui", "letter_case_preference", v)} testId="d2d-case"
-                 options={[{value:"upper",label:"UPPERCASE"},{value:"title",label:"Title Case"},{value:"sentence",label:"Sentence case"}]} />
-          <Field label="Time format" type="select" value={u.time_format}
-                 onChange={(v) => set("ui", "time_format", v)} testId="d2d-tfmt"
-                 options={[{value:"12h",label:"12-hour (3:00 PM)"},{value:"24h",label:"24-hour (15:00)"}]} />
-          <Field label="Date format" type="select" value={u.date_format}
-                 onChange={(v) => set("ui", "date_format", v)} testId="d2d-dfmt"
-                 options={[{value:"us",label:"US (MM/DD/YYYY)"},{value:"iso",label:"ISO (YYYY-MM-DD)"},{value:"eu",label:"EU (DD/MM/YYYY)"}]} />
-          <Field label="Week starts on" type="select" value={u.week_starts_on}
-                 onChange={(v) => set("ui", "week_starts_on", v)} testId="d2d-wkstart"
-                 options={[{value:"sunday",label:"Sunday"},{value:"monday",label:"Monday"}]} />
-          <Field label="Dog avatar fallback" type="select" value={u.dog_avatar_fallback}
-                 onChange={(v) => set("ui", "dog_avatar_fallback", v)} testId="d2d-avatar"
-                 options={[{value:"paw",label:"Paw icon"},{value:"initials",label:"Initials"},{value:"placeholder",label:"Generic placeholder"}]} />
-        </div>
-        <Field label="Show prices in client portal" type="toggle" value={u.show_prices_in_portal}
-               onChange={(v) => set("ui", "show_prices_in_portal", v)} testId="d2d-portal-prices" />
-        <Field label="Show waitlist signup in client portal" type="toggle" value={u.show_waitlist_signup_in_portal}
-               onChange={(v) => set("ui", "show_waitlist_signup_in_portal", v)} testId="d2d-waitlist" />
-      </Sub>
-      )}
-
-      <div className="text-[12px] text-shTextMuted italic pt-2 px-1">
-        <i className="fas fa-info-circle mr-1" />
-        Every setting above defaults to current behavior — flipping a toggle is opt-in.
-        High-impact rules (money, guardrails, holidays, vaccines, quiet hours) are wired live;
-        cosmetic UI knobs will apply gradually as we polish each screen.
-      </div>
     </div>
   );
 }
