@@ -27,9 +27,13 @@ export const PAYMENT_TIMING_UNSUPPORTED = [
   { value: "deposit", label: "Deposit required" },
 ];
 
+// The choice only sets the sentence a customer reads. Customers can already CHOOSE to pay
+// while booking (the Review step offers it); what isn't built is REQUIRING payment or a
+// deposit before a booking is accepted, which is why those two options stay disabled.
 export const UNSUPPORTED_REASON =
-  "Booking doesn't collect payment yet, so the site can't tell customers to pay " +
-  "up front. Available once online payment at booking is built.";
+  "This only sets the sentence customers read about when to pay. It does not collect payment " +
+  "or require one. Customers can already choose to pay while booking; requiring payment or a " +
+  "deposit up front isn't available yet.";
 
 export default function PaymentTimingSelect({
   value, onChange, inheritedValue, allowInherit = false, disabled = false, testId,

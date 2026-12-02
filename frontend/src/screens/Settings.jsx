@@ -149,7 +149,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Pre-paid pack catalog for daycare, training, grooming.",
           badges: ["Live", "Client-facing"] },
         { id: "payment_plans", label: "Payment Plans", icon: "fa-file-invoice-dollar",
-          desc: "Big-ticket installments — terms, default thresholds, reversal flow.",
+          desc: "The agreement text and business name used on payment plans. Plans themselves are made on a client's profile.",
           badges: ["Live", "Admin-only"] },
         { id: "receipts", label: "Receipts", icon: "fa-receipt",
           desc: "Business info shown on receipts, thank-you/policy messages, which optional details appear, and auto-email/auto-print.",
@@ -176,7 +176,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
       blurb: "Profile defaults, vaccines, waivers, behavior notes, and intake paperwork.",
       subsections: [
         { id: "vaccines", label: "Vaccine Requirements", icon: "fa-shield-virus",
-          desc: "Which vaccines are required, grace periods, expiry warnings.",
+          desc: "Which vaccines every dog needs to book, and how many days ahead to flag one that is about to expire.",
           badges: ["Live", "Client-facing"] },
         { id: "waiver", label: "Waiver", icon: "fa-file-signature",
           desc: "Liability waiver content and acceptance settings.",
@@ -233,13 +233,13 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Brand colors, typography, surfaces, and the overall interface intensity. Advanced legacy theme overrides stay tucked away unless you need them.",
           badges: ["Live", "Client-facing"] },
         { id: "service_info", label: "Public Service Info", icon: "fa-circle-info",
-          desc: "Public-facing service descriptions shown on the booking page and confirmations.",
+          desc: "Short descriptions of daycare, boarding and grooming for the public homepage, and of photography for the client's Photography page.",
           badges: ["Live", "Client-facing"] },
         { id: "tags", label: "Mood Tags", icon: "fa-tags",
           desc: "Daily mood / personality tags trainers can stick on report cards.",
           badges: ["Live", "Staff-only"] },
         { id: "portal_links", label: "Portal Links", icon: "fa-link",
-          desc: "Outbound links shown to clients in the portal (Instagram, Google Reviews, etc).",
+          desc: "Links shown to clients in the portal: your apparel store, your website, your photography portfolio and a fallback photo gallery.",
           badges: ["Optional", "Client-facing"] },
         { id: "public_site", label: "Public Website", icon: "fa-globe",
           desc: "What logged-out visitors see at sithappens.app: contact details, address, service area, homepage headline, gallery and social links. Prices and hours come from their own settings.",
@@ -251,8 +251,8 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Edit the 'What to expect on your first visit' card shown on every new client's portal. Add, remove, or reorder bullets.",
           badges: ["Live", "Client-facing"] },
         { id: "review_links", label: "Review Links", icon: "fa-star",
-          desc: "Google, Facebook, and Yelp review URLs + your default review-request message template. Drives the 'Request review' button on every client/dog card.",
-          badges: ["Live", "Client-facing"] },
+          desc: "Your Google and Facebook review links and the message staff copy when they ask a client for a review, from the Request Review button on a client or dog card.",
+          badges: ["Live", "Staff-only"] },
         { id: "marketing_qr", label: "Marketing QR Codes", icon: "fa-qrcode",
           desc: "Generate branded QR codes for flyers, business cards, kennel posters.",
           badges: ["Optional", "Admin-only"] },
@@ -296,7 +296,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Whether you collect sales tax and at what rate. Merchandise is taxed; services never are.",
           badges: ["Live", "Admin-only"] },
         { id: "payment_options", label: "Payment Options", icon: "fa-money-bill-wave",
-          desc: "Venmo / PayPal / Card / Cash / Check — toggle which payment methods to show clients in the portal and on booking confirmations. Manual Payment Tracking remains the source of truth.",
+          desc: "The \"How to pay\" note clients see: which methods to list (Venmo, PayPal, card, cash, check), with your wording and links. It lists methods only; it does not turn card payments on or off.",
           badges: ["Live", "Client-facing"] },
         { id: "_processors_soon", label: "Payment Processors", icon: "fa-credit-card",
           desc: "Stripe / processor keys, webhook health, payout schedule.",
@@ -1331,10 +1331,10 @@ function PaymentOptionsPanel() {
             How clients <span className="text-shPrimary">can pay.</span>
           </h2>
           <p className="text-[13px] text-shTextMuted mt-2 max-w-2xl leading-snug">
-            Toggle the methods you accept. Enabled methods show up in the client portal and on the
-            booking-submitted screen. <span className="text-shAccent">Booking is never blocked on
-            payment</span> — this is purely informational. Manual Payment Tracking stays the source
-            of truth for what's been paid.
+            Choose which ways to pay are listed in the &quot;How to pay&quot; note clients see in the portal and
+            after booking, with your own wording and links. <span className="text-shAccent">This is a note
+            only</span>: switching Card off here does not turn card payments off, and nothing here
+            blocks a booking.
           </p>
         </div>
         <button onClick={save} disabled={!dirty || saving} data-testid="pay-options-save"
@@ -1686,8 +1686,8 @@ function BookingFlowControlsPanel() {
             <span className="text-[13px] font-black uppercase tracking-widest text-shText block">Show booking price estimates</span>
             <span className="text-[11px] text-shTextMuted">
               Shows a live estimate to the client in the booking wizard, before submit, using your existing
-              service prices and the client's credit balance. Informational only — no payment is processed
-              and credits are not consumed.
+              service prices and the client's credit balance. The estimate itself charges nothing and uses
+              no credits.
             </span>
           </span>
         </label>
@@ -2946,7 +2946,6 @@ function ReviewLinksPanel() {
       const { data } = await api.put("/settings/review-links", {
         google_url: links.google_url || "",
         facebook_url: links.facebook_url || "",
-        yelp_url: links.yelp_url || "",
         default_message: links.default_message || "",
       });
       setLinks(data);
@@ -2960,7 +2959,8 @@ function ReviewLinksPanel() {
   return (
     <div className="space-y-4" data-testid="review-links-panel">
       <p className="text-[13px] text-shTextMuted">
-        These URLs power the &quot;Request Review&quot; button on every client and dog card. The default message has two
+        These links are what staff open from the &quot;Request Review&quot; button on a client or dog card. Nothing is sent
+        to the client automatically: staff copy the message and send it themselves. The default message has two
         placeholders you can use: <code className="text-shSecondary">{"{first_name}"}</code> and <code className="text-shSecondary">{"{dog_name}"}</code>.
       </p>
 
@@ -2975,13 +2975,6 @@ function ReviewLinksPanel() {
         <label className="text-[12px] font-black text-shTextMuted uppercase tracking-widest"><i className="fab fa-facebook mr-1"/>Facebook reviews URL</label>
         <input value={links.facebook_url || ""} onChange={(e)=>setField("facebook_url", e.target.value)} data-testid="rl-facebook"
                placeholder="https://facebook.com/yourpage/reviews"
-               className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-shText text-sm" />
-      </div>
-
-      <div>
-        <label className="text-[12px] font-black text-shTextMuted uppercase tracking-widest"><i className="fab fa-yelp mr-1"/>Yelp URL <span className="text-gray-600 normal-case">(optional)</span></label>
-        <input value={links.yelp_url || ""} onChange={(e)=>setField("yelp_url", e.target.value)} data-testid="rl-yelp"
-               placeholder="https://yelp.com/biz/your-business"
                className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-shText text-sm" />
       </div>
 
@@ -3191,27 +3184,27 @@ function PortalLinksPanel({ s, save, saving }) {
 
 function ServiceInfoPanel({ s, save, saving }) {
   const defaults = s.service_descriptions || {};
+  // The Training box was removed 2026-12-02: no page showed it (the public Training page
+  // describes each program instead). Each box says where its text appears.
   const [descs, setDescs] = useState({
     daycare: defaults.daycare || "",
     boarding: defaults.boarding || "",
-    training: defaults.training || "",
     grooming: defaults.grooming || "",
     photography: defaults.photography || "",
   });
   const services = [
-    { k: "daycare", label: "Daycare", icon: "fa-sun", color: "text-shSecondary" },
-    { k: "boarding", label: "Boarding", icon: "fa-moon", color: "text-shPrimary" },
-    { k: "training", label: "Training", icon: "fa-graduation-cap", color: "text-purple-400" },
-    { k: "grooming", label: "Grooming", icon: "fa-bath", color: "text-pink-400" },
-    { k: "photography", label: "Photography", icon: "fa-camera-retro", color: "text-shAccent" },
+    { k: "daycare", label: "Daycare", icon: "fa-sun", color: "text-shSecondary", where: "Shown on the public homepage, on the Daycare card." },
+    { k: "boarding", label: "Boarding", icon: "fa-moon", color: "text-shPrimary", where: "Shown on the public homepage, on the Boarding card." },
+    { k: "grooming", label: "Grooming", icon: "fa-bath", color: "text-pink-400", where: "Shown on the public homepage, in the Grooming section." },
+    { k: "photography", label: "Photography", icon: "fa-camera-retro", color: "text-shAccent", where: "Shown at the top of the client's Photography page." },
   ];
   return (
     <div className="space-y-5" data-testid="service-info-panel">
       <p className="text-[14px] text-shTextMuted">
-        These appear when your clients tap the <i className="fas fa-circle-info text-shSecondary mx-1"/> next to a service on the booking form. Keep them short and reassuring — what is it, who it's for, what to bring.
+        A short description of each service. Keep them short and reassuring: what it is, who it&apos;s for, what to bring.
       </p>
       {services.map(svc => (
-        <Section key={svc.k} title={<span><i className={`fas ${svc.icon} ${svc.color} mr-2`}/>{svc.label}</span>}>
+        <Section key={svc.k} title={<span><i className={`fas ${svc.icon} ${svc.color} mr-2`}/>{svc.label}</span>} subtitle={svc.where}>
           <textarea
             value={descs[svc.k]}
             onChange={(e)=>setDescs(d => ({...d, [svc.k]: e.target.value}))}
@@ -3695,7 +3688,7 @@ function SalesTaxPanel() {
                    className="mt-1 block w-full bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-shText text-sm font-mono"/>
           </label>
           <label className="block">
-            <span className="text-[12px] font-black text-shTextMuted uppercase tracking-widest">Label on receipts</span>
+            <span className="text-[12px] font-black text-shTextMuted uppercase tracking-widest">Tax line label at checkout</span>
             <input type="text" value={draft.label || ""}
                    onChange={(e) => setDraft({ ...draft, label: e.target.value })}
                    placeholder="Sales Tax"

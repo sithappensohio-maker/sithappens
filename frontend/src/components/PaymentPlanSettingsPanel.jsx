@@ -9,8 +9,6 @@ import { sanitizeHtml } from "../lib/sanitizeHtml";
  * Lives at Settings → Payment Plans. Lets the operator customize:
  *   • The agreement HTML (rendered into each plan with {{variables}})
  *   • Business name shown in the agreement
- *   • How many days before each due date to send a reminder
- *   • Default cadence preset
  */
 export default function PaymentPlanSettingsPanel() {
   const [draft, setDraft] = useState(null);
@@ -48,7 +46,7 @@ export default function PaymentPlanSettingsPanel() {
             <p className="text-[11px] font-black uppercase tracking-[0.3em] text-shPrimary mb-1">
               <i className="fas fa-file-signature mr-1.5"/>Big-ticket payment plans
             </p>
-            <h3 className="text-xl font-black text-shText">Agreement & Defaults</h3>
+            <h3 className="text-xl font-black text-shText">Agreement</h3>
             <p className="text-xs text-shTextMuted mt-1">Variables inside the agreement are auto-filled when each plan is created.</p>
           </div>
           {msg && (
@@ -58,33 +56,13 @@ export default function PaymentPlanSettingsPanel() {
           )}
         </div>
 
-        <div className="grid md:grid-cols-3 gap-4 mb-4">
-          <div>
-            <label className="block text-[12px] font-black text-shTextMuted uppercase tracking-widest mb-1">Business name (in agreement)</label>
-            <input value={draft.business_name || ""} onChange={e => update("business_name", e.target.value)}
-                   data-testid="plan-business-name"
-                   className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-sm text-shText" />
-          </div>
-          <div>
-            <label className="block text-[12px] font-black text-shTextMuted uppercase tracking-widest mb-1">Reminder · days before due</label>
-            <input type="number" min={0} max={30}
-                   value={draft.reminder_days_before ?? 3}
-                   onChange={e => update("reminder_days_before", Number(e.target.value))}
-                   data-testid="plan-reminder-days"
-                   className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-sm text-shText" />
-          </div>
-          <div>
-            <label className="block text-[12px] font-black text-shTextMuted uppercase tracking-widest mb-1">Default cadence</label>
-            <select value={draft.default_cadence || "biweekly"}
-                    onChange={e => update("default_cadence", e.target.value)}
-                    data-testid="plan-default-cadence"
-                    className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-sm text-shText">
-              <option value="weekly">Weekly</option>
-              <option value="biweekly">Bi-weekly</option>
-              <option value="monthly">Monthly</option>
-              <option value="custom">Custom (no preset)</option>
-            </select>
-          </div>
+        {/* "Reminder · days before due" and "Default cadence" were removed 2026-12-02: no
+            reminder email is ever sent, and a new plan always starts on every two weeks. */}
+        <div className="mb-4 max-w-md">
+          <label className="block text-[12px] font-black text-shTextMuted uppercase tracking-widest mb-1">Business name (in agreement)</label>
+          <input value={draft.business_name || ""} onChange={e => update("business_name", e.target.value)}
+                 data-testid="plan-business-name"
+                 className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-sm text-shText" />
         </div>
 
         <div className="mb-3">
