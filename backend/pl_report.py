@@ -436,6 +436,9 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
     payment_plans_total = _pl_cat_total(pl_cat_rows.get("payment_plans", []))
     account_payments_total = _pl_cat_total(pl_cat_rows.get("account_payments", []))
     video_sessions_total = _pl_cat_total(pl_cat_rows.get("video_sessions", []))
+    # Income from before the app (domains/finance/before_app.py): its own line, never retail.
+    before_app_rows = pl_cat_rows.get("before_app", [])
+    before_app_total = _pl_cat_total(before_app_rows)
     retail_all_net = _pl_cat_total(retail_sales)
     sales_tax_collected_total = round(
         sum(_sales_tax_collected_on_row(r) for r in retail_sales), 2)
@@ -513,7 +516,11 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
     prepaid_credit_pack = round(sum(_cash_received_on_row(r) for r in retail_sales if r.get("source_kind") == "credit_pack_sale"), 2)
     prepaid_training = round(sum(_cash_received_on_row(r) for r in retail_sales if r.get("source_kind") == "training_program_sale"), 2)
     prepaid_payment_plan = round(sum(float(r.get("amount") or 0) for r in retail_sales if r.get("source_kind") == "payment_plan_installment"), 2)
-    retail_items_cash = round(sum(_cash_received_on_row(r) for r in retail_sales if r.get("source_kind") not in PREPAID_SOURCE_KINDS), 2)
+    # Money from before the app came in outside the register, so it is its own bucket.
+    before_app_cash = round(sum(float(r.get("amount") or 0) for r in before_app_rows), 2)
+    before_app_ids = {id(r) for r in before_app_rows}
+    retail_items_cash = round(sum(_cash_received_on_row(r) for r in retail_sales
+                                  if r.get("source_kind") not in PREPAID_SOURCE_KINDS and id(r) not in before_app_ids), 2)
     prepaid_total = round(prepaid_credit_pack + prepaid_training + prepaid_payment_plan, 2)
     register_cash = completed_total  # already cash-basis
     # Operational burn — counts ALL credit-paid completed bookings (including
@@ -541,7 +548,8 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
             "retail_items": retail_items_cash,
             "total": round(register_cash + retail_items_cash, 2),
         },
-        "total_cash_in": round(prepaid_total + register_cash + retail_items_cash, 2),
+        "before_app_in": before_app_cash,
+        "total_cash_in": round(prepaid_total + register_cash + retail_items_cash + before_app_cash, 2),
         "credits_redeemed": {
             "nominal_value": credit_redemptions_value,
             "redemption_count": credit_redemptions_count,
@@ -591,6 +599,7 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
             "payment_plans_total": payment_plans_total,
             "account_payments_total": account_payments_total,
             "video_sessions_total": video_sessions_total,
+            "before_app_total": before_app_total,
             # gross_total is now TRUE gross (positive collected income before
             # reversals) — every internal consumer audited/updated in 4B-4.
             "gross_total": gross_income,
@@ -750,7 +759,9 @@ def render_pl_pdf(data: Dict[str, Any], brand_name: str = "Sit Happens") -> byte
     story.append(Paragraph(
         f"<b>Services:</b> {_fmt_money(service_income)} ({data['income']['completed_count']} bookings) &nbsp;·&nbsp; "
         f"<b>Retail:</b> {_fmt_money(retail_income)} ({data.get('retail',{}).get('count',0)} sales) &nbsp;·&nbsp; "
-        f"<b>Gross collected:</b> {_fmt_money(gross_total)} &nbsp;·&nbsp; "
+        + (f"<b>Income before the app:</b> {_fmt_money(data['income'].get('before_app_total') or 0)} &nbsp;·&nbsp; "
+           if data["income"].get("before_app_total") else "")
+        + f"<b>Gross collected:</b> {_fmt_money(gross_total)} &nbsp;·&nbsp; "
         f"<b>Refunds &amp; reversals:</b> {_fmt_money(refunds_total)} &nbsp;·&nbsp; "
         f"<b>{_fmt_money(data['income']['paid_total'])}</b> received · "
         f"<b>{_fmt_money(data['income']['unpaid_total'])}</b> outstanding",
@@ -803,6 +814,8 @@ def render_pl_pdf(data: Dict[str, Any], brand_name: str = "Sit Happens") -> byte
             ["Payment plan installments", "Pre-paid", _fmt_money(prepaid.get("payment_plan_installments") or 0)],
             ["Service checkouts (cash + extras)", "At register", _fmt_money(reg.get("service_checkouts") or 0)],
             ["Retail item sales", "At register", _fmt_money(reg.get("retail_items") or 0)],
+            *([["Income before the app (from statements)", "Before the app", _fmt_money(cf.get("before_app_in") or 0)]]
+              if cf.get("before_app_in") else []),
             ["TOTAL CASH IN", "", _fmt_money(cf.get("total_cash_in") or 0)],
             [f"Credit redemptions ({burn.get('redemption_count') or 0}× burns)", "Operational only", _fmt_money(burn.get("nominal_value") or 0)],
         ]

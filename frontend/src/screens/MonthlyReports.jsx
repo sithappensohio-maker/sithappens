@@ -93,6 +93,12 @@ function MonthDetail({ detail, onDownloadPdf, pdfBusy }) {
         rows={(pl.training_revenue?.by_program || []).map((p) => [p.name, p.count, fmt(p.total)])}
         totalValue={pl.training_revenue?.by_program?.length ? fmt(pl.training_revenue.total) : null} />
 
+      {Number(pl.income.before_app_total) > 0 && (
+        <SectionTable title="Income Before the App" accent="text-shPrimary" cols={["Source", "Total"]}
+          rows={[["Entered from your bank, Venmo and PayPal statements", fmt(pl.income.before_app_total)]]}
+          totalValue={fmt(pl.income.before_app_total)} />
+      )}
+
       <SectionTable title="Payment Method Breakdown" accent="text-shAccent" cols={["Method", "Amount"]}
         rows={Object.entries(pm).filter(([, v]) => Math.abs(Number(v) || 0) >= 0.005).map(([k, v]) => [k.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase()), fmt(v)])}
         totalValue={Object.values(pm).length ? fmt(Object.values(pm).reduce((a, v) => a + (Number(v) || 0), 0)) : null} />

@@ -24,6 +24,7 @@ import PublicWebsitePanel from "../components/PublicWebsitePanel";
 import ThemeGallery from "../components/ThemeGallery";
 import { VAX_OPTIONS } from "../lib/vaccineOptions";
 import CapacityPanel from "../components/CapacityPanel";
+import BeforeAppIncomePanel from "../components/BeforeAppIncomePanel";
 import { PORTAL_OLD_DEFAULTS, portalNoBookingsMessage } from "../lib/clientLabels";
 import { MOVED_SETTINGS_CARDS, SETTINGS_CATEGORIES, allSettingsCards, searchSettings } from "../lib/settingsMap";
 
@@ -314,6 +315,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
               {tab === "client_accounts" && <BulkClaimEmailsSection />}
               {tab === "photo_storage" && <PhotoCompressionPanel />}
               {tab === "year_end" && <YearEndExportsPanel />}
+              {tab === "before_app_income" && <BeforeAppIncomePanel />}
               {tab === "trivia" && <TriviaPanel />}
               {tab === "dog_facts" && <DogFactsPanel />}
               {tab === "hours" && <HoursPanel s={s} save={save} saving={saving} />}

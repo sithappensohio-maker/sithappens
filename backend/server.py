@@ -35711,6 +35711,7 @@ _SERVICE_MIX_OTHER_RETAIL_LABELS = {
     "training_programs": "Training Programs (unattributed)",
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
+    "before_app": "Income before the app",
 }
 _SERVICE_MIX_OTHER_BOOKING_LABELS = {"photography": "Photography", "other": "Other Services"}
 
@@ -35910,6 +35911,11 @@ def _schedule_c_booking_income(booking: dict) -> float:
     return round(max(0.0, _cash_revenue(booking) - _sales_tax_collected_on_booking(booking)), 2)
 
 
+# Income from before the app was used (domains/finance/before_app.py). It is business
+# income everywhere income is totalled, and never merchandise, register or drawer money.
+BEFORE_APP_INCOME_KIND = "before_app_income"
+
+
 # Step 4B-2 — every source_kind whose rows represent a reversal of previously
 # collected income. Their negative amounts must survive aggregation with sign
 # intact: clamping them to zero (the old behavior for everything except
@@ -35938,6 +35944,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
     "video_sessions": "Video Sessions",
+    "before_app": "Income before the app",
     "refunds_reversals": "Refunds & reversals",
 }
 
@@ -35963,6 +35970,10 @@ def _finance_income_category(row: Dict[str, Any]) -> str:
     kind = (row.get("source_kind") or "").strip()
     if kind in _INCOME_REVERSAL_KINDS or float(row.get("amount") or 0) < 0:
         return "refunds_reversals"
+    if kind == BEFORE_APP_INCOME_KIND:
+        # Business income from the months before the app was used, entered from bank /
+        # Venmo / PayPal statements (domains/finance/before_app.py). Income, never retail.
+        return "before_app"
     if kind == "credit_pack_sale":
         return "credit_packs"
     if kind == "training_program_sale":
@@ -36314,6 +36325,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     account_payments_count = len(cat_rows.get("account_payments", []))
     video_sessions_total = _cat_total("video_sessions")
     video_sessions_count = len(cat_rows.get("video_sessions", []))
+    before_app_total = _cat_total("before_app")
+    before_app_count = len(cat_rows.get("before_app", []))
     reversals_signed_total = _cat_total("refunds_reversals")
     reversals_count = len(cat_rows.get("refunds_reversals", []))
     # Identity: the categories partition retail_rows_all, so this equals the
@@ -36341,6 +36354,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         by_service["__account_payments"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["account_payments"], "count": account_payments_count, "total": account_payments_total}
     if video_sessions_total > 0 or video_sessions_count > 0:
         by_service["__video_sessions"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["video_sessions"], "count": video_sessions_count, "total": video_sessions_total}
+    if before_app_total > 0 or before_app_count > 0:
+        by_service["__before_app"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["before_app"], "count": before_app_count, "total": before_app_total}
     if reversals_count > 0:
         by_service["__refunds_reversals"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["refunds_reversals"], "count": reversals_count, "total": reversals_signed_total}
 
@@ -36349,7 +36364,7 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # Paid/Unpaid split stays mathematically honest.
     completed_total += other_revenue_total
     completed_count += (retail_count + credit_pack_sales_count + training_revenue_count + plan_revenue_count
-                        + account_payments_count + video_sessions_count + reversals_count)
+                        + account_payments_count + video_sessions_count + before_app_count + reversals_count)
     paid_total += other_revenue_total
 
     # Unpaid = what this week's completed visits still owe, by the same rule as
@@ -36401,6 +36416,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         "account_payments_count": account_payments_count,
         "video_sessions_total": video_sessions_total,
         "video_sessions_count": video_sessions_count,
+        "before_app_total": before_app_total,
+        "before_app_count": before_app_count,
         "service_total": round(completed_total - other_revenue_total, 2),
         # Step 4B-4 — gross_total used to be a copy of completed_total (net of
         # refunds/voids) wearing the wrong name. It is now TRUE gross: positive
@@ -36524,6 +36541,7 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
     payment_plans_total = _range_cat_total("payment_plans")
     account_payments_total = _range_cat_total("account_payments")
     video_sessions_total = _range_cat_total("video_sessions")
+    before_app_total = _range_cat_total("before_app")
     refunds_reversals_signed = _range_cat_total("refunds_reversals")
     # RH1 — business revenue for the whole window, sales tax excluded.
     other_revenue_total = round(other_revenue_total, 2)
@@ -36588,6 +36606,7 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
         "payment_plans_total": payment_plans_total,
         "account_payments_total": account_payments_total,
         "video_sessions_total": video_sessions_total,
+        "before_app_total": before_app_total,
         "refunds_reversals_total": round(-refunds_reversals_signed, 2),
         # RH1 — pass-through liability, reported beside revenue, never inside it.
         "sales_tax_collected": round(range_sales_tax_collected + booking_sales_tax_collected, 2),
@@ -36970,7 +36989,9 @@ async def _busiest_day_ever() -> Optional[Dict[str, Any]]:
 
 
 async def _biggest_single_sale() -> Optional[Dict[str, Any]]:
-    rows = await db.retail_sales.find({}, {"_id": 0, "amount": 1, "date": 1, "description": 1}).sort("amount", -1).limit(1).to_list(1)
+    # A whole day's bank deposit from before the app is not a "sale".
+    rows = await db.retail_sales.find({"source_kind": {"$ne": BEFORE_APP_INCOME_KIND}},
+                                      {"_id": 0, "amount": 1, "date": 1, "description": 1}).sort("amount", -1).limit(1).to_list(1)
     if not rows or not rows[0].get("amount"):
         return None
     r = rows[0]
@@ -38526,8 +38547,9 @@ async def admin_money_health(
     retail_cash = round(sum(gift_card_services.cash_received_on_row(r) for r in retail), 2)  # not what gift cards paid (audit #72)
     retail_tax = round(sum(float(r.get("tax_amount") or 0) for r in retail), 2)
     retail_schedule_c = round(sum(_schedule_c_retail_income(r) for r in retail), 2)
-    credit_pack_sales = round(sum(gift_card_services.cash_received_on_row(r) for r in retail if r.get("source_kind") == "credit_pack_sale" or "Credit Pack" in (r.get("description") or "")), 2)
-    training_program_sales = round(sum(gift_card_services.cash_received_on_row(r) for r in retail if r.get("source_kind") == "training_program_sale" or "Training Program" in (r.get("description") or "")), 2)
+    # A before-the-app statement line can say "Training Program" too; it is not a sale of one.
+    credit_pack_sales = round(sum(gift_card_services.cash_received_on_row(r) for r in retail if r.get("source_kind") == "credit_pack_sale" or (r.get("source_kind") != BEFORE_APP_INCOME_KIND and "Credit Pack" in (r.get("description") or ""))), 2)
+    training_program_sales = round(sum(gift_card_services.cash_received_on_row(r) for r in retail if r.get("source_kind") == "training_program_sale" or (r.get("source_kind") != BEFORE_APP_INCOME_KIND and "Training Program" in (r.get("description") or ""))), 2)
 
     clients = await db.clients.find({}, {"_id": 0, "id": 1, "name": 1, "account_balance": 1, "credits": 1, "boarding_credits": 1, "training_credits": 1}).to_list(50000)
     client_balance_owed = round(sum(max(0.0, float(c.get("account_balance") or 0)) for c in clients), 2)
@@ -39041,7 +39063,9 @@ async def _register_day_cash_flow(day: Optional[str] = None) -> Dict[str, Any]:
 
     # Retail_sales is the existing cash-basis income ledger for log sales,
     # credit-pack sales, training-program sales, and tab payments.
-    retail = await db.retail_sales.find({"date": d}, {"_id": 0}).to_list(10000)
+    # Income from before the app never passed through a register, so no register day,
+    # drawer, closeout or session sees it (domains/finance/before_app.py).
+    retail = await db.retail_sales.find({"date": d, "source_kind": {"$ne": BEFORE_APP_INCOME_KIND}}, {"_id": 0}).to_list(10000)
 
     # ── Register accounting fix: tender-accurate method buckets for POS ──
     # A Front Desk sale stores its AUTHORITATIVE tender breakdown on
@@ -39583,8 +39607,8 @@ async def _register_range_summary(start_date: Optional[str] = None, end_date: Op
             "deltas": deltas,
         })
 
-    # Range-level sanity checks from raw records.
-    retail = await db.retail_sales.find({"date": {"$gte": sd, "$lte": ed}}, {"_id": 0}).to_list(50000)
+    # Range-level sanity checks from raw records (register money only: not income from before the app).
+    retail = await db.retail_sales.find({"date": {"$gte": sd, "$lte": ed}, "source_kind": {"$ne": BEFORE_APP_INCOME_KIND}}, {"_id": 0}).to_list(50000)
     for r in retail:
         amt = float(r.get("amount") or 0)
         kind = r.get("source_kind") or "manual_sale"
@@ -52846,7 +52870,8 @@ async def list_retail_sales(
     """List retail sales, optionally filtered to a date window. Newest first.
     Each row says whether it is written by the system (`system`), which the
     Income screen uses to hide its edit and remove buttons."""
-    q: Dict[str, Any] = {}
+    # Income from before the app has its own screen (Settings → Income Before the App).
+    q: Dict[str, Any] = {"source_kind": {"$ne": BEFORE_APP_INCOME_KIND}}
     if start_date or end_date:
         q["date"] = {}
         if start_date:
@@ -61543,6 +61568,13 @@ globals().update(make_bills_domain(
     api=api, db=db, business_today=business_today, now_iso=now_iso,
     require_admin_and_permission=require_admin_and_permission,
     ExpenseIn=ExpenseIn, create_expense=create_expense, delete_expense=delete_expense,
+))
+
+from domains.finance.before_app import make_before_app_domain  # noqa: E402
+
+globals().update(make_before_app_domain(
+    api=api, db=db, now_iso=now_iso, business_today=business_today,
+    require_admin_and_permission=require_admin_and_permission, kind=BEFORE_APP_INCOME_KIND,
 ))
 
 from domains.operations.calendar_notes import make_calendar_notes_domain  # noqa: E402
