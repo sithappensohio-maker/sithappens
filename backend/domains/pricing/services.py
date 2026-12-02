@@ -256,10 +256,11 @@ def multi_dog_discount_config_for(settings: dict, service_type: str) -> Optional
     """
     service_type = service_type or "daycare"
 
+    # The master switch turns off every service's multi-dog discount, whatever its own tier says.
+    if (settings or {}).get("multi_dog_discount_enabled") is False:
+        return None
+
     if service_type in ("daycare", "boarding"):
-        # The master switch turns off every multi-dog discount, core included.
-        if (settings or {}).get("multi_dog_discount_enabled") is False:
-            return None
         core = ((settings or {}).get("multi_dog_discount_core") or {}).get(service_type) or {}
         if core.get("enabled") is False:
             return None
