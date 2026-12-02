@@ -98,3 +98,24 @@ def test_an_early_checkout_that_stays_through_the_holiday_night_is_surcharged_on
         _boarding("2030-12-23", "2030-12-27"), 100.0, settings, stay_end="2030-12-25")
     assert result["seasonal_amount"] == 50.0
     assert result["total_after"] == 150.0
+
+
+def test_a_peak_row_without_both_dates_is_ignored():
+    # "+ Range" in Settings adds a row with blank dates at 1.25x. Saved like that it used
+    # to count as "always", putting 25% on every checkout. A row needs both of its dates.
+    for row in ({"start": "", "end": "", "multiplier": 1.25, "label": ""},
+                {"start": "2030-06-01", "end": "", "multiplier": 1.25, "label": "No end"},
+                {"start": "", "end": "2030-06-30", "multiplier": 1.25, "label": "No start"},
+                {"multiplier": 1.25}):
+        result = server._money_modifier_breakdown(_boarding("2030-06-08", "2030-06-10"), 100.0, _settings(peaks=[row]))
+        assert result["total_after"] == 100.0, row
+        assert result["seasonal_amount"] == 0.0, row
+        assert result["seasonal_label"] is None, row
+
+
+def test_a_blank_peak_row_does_not_hide_the_real_range_after_it():
+    blank = {"start": "", "end": "", "multiplier": 1.25, "label": ""}
+    real = {"start": "2030-06-01", "end": "2030-06-30", "multiplier": 2.0, "label": "Summer peak"}
+    result = server._money_modifier_breakdown(_boarding("2030-06-08", "2030-06-10"), 100.0, _settings(peaks=[blank, real]))
+    assert result["total_after"] == 200.0
+    assert result["seasonal_label"] == "Summer peak"

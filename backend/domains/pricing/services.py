@@ -766,7 +766,10 @@ def money_modifier_breakdown(
             for night in nights:
                 night_multiplier = 1.0
                 for row in peaks:
-                    if (row.get("start") or "") <= night <= (row.get("end") or "9999"):
+                    # A range needs both dates: a row saved half-filled (Settings adds
+                    # them blank) is ignored, never read as "always".
+                    start, end = str(row.get("start") or ""), str(row.get("end") or "")
+                    if start and end and start <= night <= end:
                         night_multiplier = float(row.get("multiplier", 1) or 1)
                         seasonal_label = seasonal_label or (row.get("label") or "Peak-season surcharge")
                         break

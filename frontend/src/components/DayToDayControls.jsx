@@ -233,6 +233,11 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
                 <button type="button" onClick={() => removePeak(i)} className="col-span-1 text-red-400 hover:text-red-300">
                   <i className="fas fa-trash text-sm" />
                 </button>
+                {(!p.start || !p.end) && (
+                  <p className="col-span-12 text-[12px] text-amber-300 normal-case" data-testid={`d2d-peak-incomplete-${i}`}>
+                    Add a start and an end date. Until both are set, this range is ignored.
+                  </p>
+                )}
               </div>
             ))}
             {(s.peak_season_ranges || []).length === 0 && <p className="text-[12px] text-shTextMuted italic">No peak ranges yet — click + to add one.</p>}
