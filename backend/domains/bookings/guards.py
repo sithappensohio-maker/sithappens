@@ -239,7 +239,7 @@ def day_to_day_time_refusal(settings: dict, svc_rules: dict, start_local: dateti
 async def enforce_day_to_day(db, settings: dict, svc_rules: dict, body, *, client_id: Optional[str], is_admin: bool,
                              start_local: datetime, now_business: datetime) -> None:
     """The Day-to-Day guardrails (Sprint 110dm): same-day toggle, minimum
-    notice, weekend lead time, bookings per client per day, longest boarding
+    notice, weekend lead time, bookings per dog per day, longest boarding
     stay. Raises the refusal a booking gets. Shared by create_booking (staff
     bypass it only with override_capacity) and the waitlist's "spot opened"
     check (audit #33), which must never offer what a booking would refuse."""
@@ -249,17 +249,23 @@ async def enforce_day_to_day(db, settings: dict, svc_rules: dict, body, *, clien
         raise BookingBlocked(400, refusal[1], code=refusal[0], action=refusal[2])
     max_pcd = int(guard.get("max_bookings_per_client_per_day", 0) or 0)
     if max_pcd > 0:
+        # Counted per dog (owner decision 2026-12-02): the limit stops one dog being
+        # over-booked, and a family's second dog is never refused because the first is
+        # booked. A booking with no dog (a Meet & Greet) is counted with the family's
+        # other dog-less bookings; client_id is the client record, not the portal login.
+        dog_id = getattr(body, "dog_id", None)
+        whose = {"dog_id": dog_id} if dog_id else {"client_id": client_id, "dog_id": None}
         same_day = await db.bookings.count_documents({
-            # Bookings store the linked client-record id, not the portal
-            # login user's id. Using the login id made this limit a no-op.
-            "client_id": client_id,
-            "date": body.date,
-            "status": {"$nin": ["cancelled", "rejected"]},
+            **whose, "date": body.date, "status": {"$nin": ["cancelled", "rejected"]},
         })
         if same_day >= max_pcd:
+            count = f"{max_pcd} booking{'s' if max_pcd != 1 else ''}"
             if is_admin:
-                raise HTTPException(status_code=400, detail=f"This client already has {max_pcd} booking(s) for that date.")
-            raise BookingBlocked(400, f"You already have {max_pcd} booking{'s' if max_pcd != 1 else ''} on that date, which is the most we take online for one day. " "Please pick another date, or contact Sit Happens.", code="daily_limit_reached", action="pick_date")
+                who = "This dog" if dog_id else "This client"
+                raise HTTPException(status_code=400, detail=f"{who} already has {count} for that date.")
+            if dog_id:
+                raise BookingBlocked(400, f"This dog already has {count} on that date, which is the most we take online for one dog in a day. " "Please pick another date, or contact Sit Happens.", code="daily_limit_reached", action="pick_date")
+            raise BookingBlocked(400, f"You already have {count} on that date, which is the most we take online for one day. " "Please pick another date, or contact Sit Happens.", code="daily_limit_reached", action="pick_date")
     max_nights = int(guard.get("max_consecutive_boarding_nights", 0) or 0)
     if max_nights > 0 and body.service_type == "boarding" and body.end_date:
         nights = (date.fromisoformat(str(body.end_date)[:10]) - date.fromisoformat(str(body.date)[:10])).days

@@ -268,8 +268,10 @@ def test_the_booking_rules_convert_follows_keep_an_entry_off():
             assert len(_mine([e])) == 1
             other_dog = {"id": str(uuid.uuid4()), "name": "Second", "owner_id": a[0]["id"], "breed": "Mix"}
             run(server.db.dogs.insert_one(dict(other_dog)))
-            _book((a[0], other_dog), day)                           # the family's one booking that day
-            assert _mine([e]) == [], "one booking per family per day"
+            _book((a[0], other_dog), day)                           # the family's OTHER dog is booked that day
+            assert len(_mine([e])) == 1, "the limit counts each dog on its own"
+            _book(a, day, service="grooming")                       # this dog's one booking that day
+            assert _mine([e]) == [], "one booking per dog per day"
         t = server.business_today().isoformat()
         with _settings(daycare_capacity=_used(t) + run(waitlist_spots._picked_up_today(t)) + 1, closed_dates=[],
                        service_hours__daycare={"mode": "24_7"}, day_to_day__guardrails__same_day_booking_allowed=False):

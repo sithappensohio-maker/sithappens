@@ -10651,7 +10651,7 @@ def _default_settings() -> dict:
                 "min_advance_booking_hours": 0,     # 0 = same-day allowed
                 "same_day_booking_allowed": True,
                 "weekend_lead_time_hours": 0,       # extra lead time for Sat/Sun bookings
-                "max_bookings_per_client_per_day": 0,  # 0 = unlimited
+                "max_bookings_per_client_per_day": 0,  # 0 = unlimited. Counted per DOG since 2026-12-02 (the key kept its name)
                 "max_consecutive_boarding_nights": 0,  # 0 = unlimited
                 "max_dogs_per_kennel": 1,
                 "staff_dog_ratio_warn_at": 10,      # warn (don't block) if ratio exceeds 1:N

@@ -102,7 +102,7 @@ async def _convert_would_book(entry: dict, settings: dict, dog: dict, client: di
     still be offered; the family must be past its Meet & Greet and not
     marked rejected; the dog's vaccines must pass; the dog must not already
     have this service those days; the Day-to-Day guardrails (same-day,
-    notice, weekend lead time, per-client-per-day, longest stay) must allow
+    notice, weekend lead time, per-dog-per-day, longest stay) must allow
     it."""
     body = _booking_for(entry)
     try:

@@ -123,7 +123,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Daily daycare cap, kennel slots, room labels.",
           badges: ["Live", "Admin-only"] },
         { id: "_d2d_guardrails", label: "Booking Guardrails", icon: "fa-shield",
-          desc: "Lead times, max bookings/client, kennel limits, same-day rules, check-in/out windows.",
+          desc: "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
           badges: ["Live", "Admin-only"], d2dSection: "guardrails" },
         { id: "rules", label: "Booking Rules (legacy)", icon: "fa-clipboard-list",
           desc: "Lead times, advance windows, reschedule limits, deposit thresholds.",
@@ -2702,7 +2702,7 @@ const SECTION_TITLES = {
 const SECTION_BLURBS = {
   money:       "Tipping, late-pickup fees, deposits, three-tier cancellation fees, no-show penalties, expiry windows, rounding.",
   seasonal:    "Holiday surcharges, peak-season ranges, holiday lockouts, vacation auto-responder.",
-  guardrails:  "Lead times, max bookings per client, kennel limits, same-day rules, check-in/out windows.",
+  guardrails:  "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
   comms:       "Reminder lead time, review-request delay, quiet hours, reply-to address, footer signature.",
   loyalty:     "Bronze/Silver/Gold/Platinum visit thresholds, streak targets, trophy reward value, referral reward type & amount.",
   compliance:  "Per-service vaccine matrix, block-on-expiry behavior, waiver re-sign frequency & scope, doc upload requirements.",

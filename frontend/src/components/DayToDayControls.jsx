@@ -274,9 +274,9 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
           <Field label="Weekend lead time (hours)" type="number" value={g.weekend_lead_time_hours}
                  onChange={(v) => set("guardrails", "weekend_lead_time_hours", v)} testId="d2d-wknd-lead"
                  hint="Extra lead time for Sat/Sun bookings." />
-          <Field label="Max bookings / client / day" type="number" value={g.max_bookings_per_client_per_day}
+          <Field label="Max bookings per dog per day" type="number" value={g.max_bookings_per_client_per_day}
                  onChange={(v) => set("guardrails", "max_bookings_per_client_per_day", v)} testId="d2d-max-bkpd"
-                 hint="0 = unlimited." />
+                 hint="0 = unlimited. Each dog is counted on its own, so a family with two dogs isn't blocked." />
           <Field label="Max consecutive boarding nights" type="number" value={g.max_consecutive_boarding_nights}
                  onChange={(v) => set("guardrails", "max_consecutive_boarding_nights", v)} testId="d2d-max-bnights"
                  hint="0 = unlimited." />
