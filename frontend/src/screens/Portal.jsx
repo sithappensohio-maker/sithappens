@@ -62,7 +62,7 @@ import PortalTrainingTipCard from "../components/PortalTrainingTipCard";
 import PortalEngagementHub from "../components/PortalEngagementHub";
 import PortalNeedsAttentionCard from "../components/PortalNeedsAttentionCard";
 import PortalSuccessPanel from "../components/PortalSuccessPanel";
-import { CLIENT_LABELS, bookingStatusLabel } from "../lib/clientLabels";
+import { CLIENT_LABELS, bookingStatusLabel, portalLabel, portalNoBookingsMessage } from "../lib/clientLabels";
 import ServicesByCategory from "../components/ServicesByCategory";
 import { DogFactCard } from "../components/DogFactCard";
 import { DailyTriviaCard } from "../components/DailyTriviaCard";
@@ -807,10 +807,10 @@ export default function Portal() {
     if (m && feat[m] === false) return false;
     return (cpc.sections || {})[name] !== false;
   };
-  const label = (key, fallback) => {
-    const v = (cpc.labels || {})[key];
-    return (typeof v === "string" && v.trim()) ? v : fallback;
-  };
+  // The owner's wording from Settings → Client Portal Controls; an old built-in default
+  // still saved there counts as blank (see lib/clientLabels).
+  const label = (key, fallback) => portalLabel(cpc.labels, key, fallback);
+  const noBookingsText = portalNoBookingsMessage(cpc.empty_states);
   // Admin announcement banner — only show when enabled AND inside the
   // optional date window. Empty start/end means no lower/upper bound.
   const _ann = cpc.announcement || {};
@@ -2551,7 +2551,7 @@ export default function Portal() {
                   <>
                     {monthDropdown}
                     <div className="bg-bgPanel border border-bgHover rounded-xl p-6 text-center text-gray-500 uppercase font-black text-xs" data-testid="bookings-empty">
-                      {bookingsTab === "upcoming" ? (cpc.empty_states?.no_bookings || "No upcoming bookings — book a service above.") : bookingsTab === "past" ? (cpc.empty_states?.no_bookings || "No past bookings yet.") : bookingsMonth ? "No bookings that month." : (cpc.empty_states?.no_bookings || "No bookings yet.")}
+                      {bookingsTab === "upcoming" ? (noBookingsText || "No upcoming bookings — book a service above.") : bookingsTab === "past" ? (noBookingsText || "No past bookings yet.") : bookingsMonth ? "No bookings that month." : (noBookingsText || "No bookings yet.")}
                     </div>
                   </>
                 );

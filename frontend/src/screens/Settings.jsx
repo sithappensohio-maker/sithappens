@@ -24,6 +24,7 @@ import PublicWebsitePanel from "../components/PublicWebsitePanel";
 import ThemeGallery from "../components/ThemeGallery";
 import { VAX_OPTIONS } from "../lib/vaccineOptions";
 import CapacityPanel from "../components/CapacityPanel";
+import { PORTAL_OLD_DEFAULTS, portalNoBookingsMessage } from "../lib/clientLabels";
 
 // Section 6 — Common Settings shortcuts. Each entry just points at an
 // existing subsection id (or, for Shop Categories, the external
@@ -103,10 +104,10 @@ export default function Settings({ initialSection = null, onSectionChange = () =
       blurb: "Hours, capacity, booking rules, and recurring schedules.",
       subsections: [
         { id: "feature_visibility", label: "Feature Visibility", icon: "fa-toggle-on",
-          desc: "Turn major app features (Daycare, Boarding, Training, Grooming, Photography, Retail, Rewards, Trivia, Homework, Staff Portal, Messaging, Payment Plans, Manual Payments, Waitlist) on or off app-wide. Disabled features hide from the portal, nav, dashboard, and booking.",
+          desc: "On/off switches for client booking of each service, Rewards, Trivia, School Practice, Online School, Client Messaging, the Waitlist and the Staff screen. Each switch says exactly what it hides.",
           badges: ["Live", "Admin-only"] },
         { id: "client_portal_controls", label: "Client Portal Controls", icon: "fa-mobile-screen-button",
-          desc: "Show or hide portal sections, edit client-facing labels, post an announcement banner, and customize empty-state copy. The portal now chooses the most important client action automatically.",
+          desc: "Hide parts of the client portal, post an announcement banner, and set the booking-locked and no-bookings messages. The portal picks the client's most important next step by itself.",
           badges: ["Live", "Client-facing"] },
         { id: "booking_flow_controls", label: "Booking Flow Controls", icon: "fa-calendar-check",
           desc: "Rules for every active bookable service, with category defaults underneath: online booking, approval, instant confirmation, same-day access, lead time, and advance-booking window.",
@@ -803,56 +804,51 @@ function Badge({ label }) {
 // consumers (admin nav, portal, dashboard, booking wizard) gate render
 // via the `useFeature(key)` hook in /lib/theme.js.
 // ────────────────────────────────────────────────────────────────────────
+// Each "desc" and "affects" says what the switch really does (checked against
+// the code 2026-12-02). The Retail, Payment Plans and Manual Payments switches
+// were removed then: nothing read them, so they turned nothing off.
 const FEATURE_VISIBILITY_META = [
-  // service features
+  // service features: these stop CLIENTS booking the service. Staff can still book it.
   { id: "daycare",         label: "Daycare",         icon: "fa-sun",            color: "shPrimary",
-    desc: "Day boarding. Disable to hide from booking, portal credits, dashboard stats, and reports filter.",
-    affects: ["Booking wizard", "Portal credits", "Dashboard stats", "Quick links", "Reports"] },
+    desc: "Disable to stop clients booking daycare online and to hide the daycare prepaid-visits tile in their portal. Staff can still book it.",
+    affects: ["Client booking", "Portal prepaid-visits tile"] },
   { id: "boarding",        label: "Boarding",        icon: "fa-moon",           color: "shAccent",
-    desc: "Overnight boarding. Disable to hide from booking, portal credits, kennel board, dashboard stats.",
-    affects: ["Booking wizard", "Portal credits", "Kennel board", "Dashboard stats", "Reports"] },
+    desc: "Disable to stop clients booking boarding online and to hide the boarding prepaid-visits tile in their portal. Staff can still book it.",
+    affects: ["Client booking", "Portal prepaid-visits tile"] },
   { id: "training",        label: "Training",        icon: "fa-graduation-cap", color: "purple-400",
-    desc: "Training sessions. Disable to hide from booking, portal credits, homework, training programs.",
-    affects: ["Booking wizard", "Portal credits", "Homework", "Programs", "Reports"] },
+    desc: "Disable to stop clients booking training sessions online and to hide the training prepaid-visits tile in their portal. Programs and practice are not affected.",
+    affects: ["Client booking", "Portal prepaid-visits tile"] },
   { id: "grooming",        label: "Grooming",        icon: "fa-scissors",       color: "shSecondary",
-    desc: "Bath, nails, grooming services. Disable to hide from booking and dashboard stats.",
-    affects: ["Booking wizard", "Dashboard stats", "Reports"] },
+    desc: "Disable to stop clients booking baths and nail trims online. Staff can still book them.",
+    affects: ["Client booking"] },
   { id: "photography",     label: "Photography",     icon: "fa-camera",         color: "shSecondary",
-    desc: "Photography sessions. Disable to hide from booking, portal CTA, and quick links.",
-    affects: ["Booking wizard", "Portal", "Quick links", "Reports"] },
-  // monetization features
-  { id: "retail",          label: "Retail",          icon: "fa-shop",           color: "shPrimary",
-    desc: "Retail sales / point-of-sale. Disable to hide retail nav, sales buttons, and inventory.",
-    affects: ["Admin nav", "Booking detail", "Reports"] },
-  { id: "payment_plans",   label: "Payment Plans",   icon: "fa-file-invoice-dollar", color: "shAccent",
-    desc: "Installment plans for boarding & big-ticket. Disable to hide plan-creation UI and admin shelf.",
-    affects: ["Booking detail", "Admin nav", "Reports"] },
-  { id: "manual_payments", label: "Manual Payments", icon: "fa-money-bills",    color: "shPrimary",
-    desc: "Cash, check, and other offline payment recording. Disable if you only accept card payments.",
-    affects: ["Payments shelf", "Booking checkout"] },
+    desc: "Disable to stop clients booking photo sessions online and to hide Photography from their portal menu and the public homepage. Photo Specials are separate.",
+    affects: ["Client booking", "Portal menu", "Public homepage"] },
   // engagement features
   { id: "rewards",         label: "Rewards / Trophies", icon: "fa-trophy",      color: "shAccent",
-    desc: "Client-facing trophies, milestones, referrals. Disable to hide trophy nav and portal section.",
-    affects: ["Admin nav", "Portal", "Quick links"] },
+    desc: "Disable to hide the Rewards and Trophies screens, the portal's trophy wall, Refer-a-Friend and portal trivia, and to stop Shop purchases building toward a free credit.",
+    affects: ["Admin menu", "Portal", "Shop reward credits"] },
   { id: "trivia",          label: "Trivia",          icon: "fa-question",       color: "shSecondary",
-    desc: "Daily trivia mini-game on the client portal. Disable to hide the trivia widget.",
-    affects: ["Portal", "Quick links"] },
+    desc: "Disable to hide daily trivia from the client portal. Staff trivia on the Today screen has its own switch under Today Screen.",
+    affects: ["Portal"] },
   { id: "homework",        label: "School Practice",        icon: "fa-book-open",      color: "purple-400",
-    desc: "Practice assignments, Practice Coach, and step tracking used by School programs. Disable to hide Practice from School and the portal.",
-    affects: ["Admin nav", "Portal", "Quick links"] },
+    desc: "Disable to hide the practice panel and its links from the client portal. The staff Practice tab stays.",
+    affects: ["Portal"] },
   { id: "online_school",   label: "Online School",   icon: "fa-laptop-file",    color: "shAccent",
     desc: "Self-paced online courses and hybrid training. Disable to turn them off everywhere: the portal, the public site, the shop, staff screens and new enrollments. Online and hybrid students lose course access; in-person training is not affected.",
     affects: ["Portal", "Public site", "Shop", "Training", "Program Studio"] },
   // portals & comms
-  { id: "staff_portal",    label: "Staff Portal",    icon: "fa-id-badge",       color: "shSecondary",
-    desc: "Employee clock-in, schedule, payroll surface. Disable to hide the staff portal entry point.",
-    affects: ["Admin nav", "Login routing"] },
+  // The key is still "staff_portal", but what it hides is the admin Staff screen, not the
+  // employees' own portal: employees can log in and clock in whatever this is set to.
+  { id: "staff_portal",    label: "Staff Screen",    icon: "fa-id-badge",       color: "shSecondary",
+    desc: "The admin Staff screen: team, time clocks and payroll. Disable to hide it from the admin menu and to stop the pay-day reminder on Today. Employees can still log in and clock in.",
+    affects: ["Admin menu", "Pay-day reminder"] },
   { id: "client_messaging",label: "Client Messaging",icon: "fa-comments",       color: "shPrimary",
-    desc: "Two-way client/admin chat. Disable to hide Messages from portal and admin nav.",
-    affects: ["Admin nav", "Portal", "Quick links"] },
+    desc: "Two-way chat between clients and staff. Disable to hide Messages from the client portal and the admin menu.",
+    affects: ["Admin menu", "Portal"] },
   { id: "waitlist",        label: "Waitlist",        icon: "fa-hourglass-half", color: "shAccent",
-    desc: "Auto-waitlist when a service is full. Disable to hide waitlist nav and CTAs.",
-    affects: ["Booking wizard", "Admin nav", "Reports"] },
+    desc: "Disable to stop offering the waitlist when a day is full and to hide the Waitlist tab under Schedule.",
+    affects: ["Client booking", "Schedule"] },
 ];
 
 function FeatureVisibilityPanel() {
@@ -918,9 +914,8 @@ function FeatureVisibilityPanel() {
               App-Wide Feature <span className="text-shPrimary">Switches.</span>
             </h2>
             <p className="text-[13px] text-shTextMuted mt-2 max-w-2xl">
-              Turn major app features on or off. Disabled features hide from the admin nav, client portal,
-              dashboard, booking wizard, and reports filter. Historical data stays in the database — it just
-              stops appearing in new flows.
+              Turn features on or off. Each switch says exactly what it hides or stops. Nothing is deleted:
+              past bookings and records stay where they are.
             </p>
           </div>
           <span className="text-[11px] font-black uppercase tracking-widest px-3 py-1.5 rounded-full border bg-shPrimary/15 text-shPrimary border-shPrimary/40"
@@ -1010,31 +1005,37 @@ function FeatureVisibilityPanel() {
 // settings.client_portal_controls — re-uses the existing /api/settings
 // endpoint, no duplicate panel created.
 // ────────────────────────────────────────────────────────────────────────
+// Each "desc" says what the switch really hides (checked against Portal.jsx
+// 2026-12-02). "Service prices" and "Upcoming bookings" were removed then:
+// nothing in the portal read them.
 const CPC_SECTION_META = [
-  { id: "credits",             label: "Credits",                    masterFeature: null,
-    desc: "Daycare/training/boarding credit tiles." },
-  { id: "prices",              label: "Service prices",             masterFeature: null,
-    desc: "Show pricing in the portal services modal + booking wizard." },
+  { id: "credits",             label: "Prepaid visits card",        masterFeature: null,
+    desc: "The prepaid-visits card. The My Profile, Buy Prepaid Visits and My Bookings buttons sit on this card, so hiding it hides them too." },
   { id: "dog_facts",           label: "Dog Fact of the Day",        masterFeature: null,
-    desc: "Daily fun-fact widget on the portal home." },
+    desc: "The daily dog fact on the portal home." },
   { id: "trivia_rewards",      label: "Trivia & Rewards",           masterFeature: "rewards",
-    desc: "Trivia widget + Trophy Wall. Hidden if Rewards or Trivia is OFF in Feature Visibility." },
+    desc: "The trivia card and the Trophy Wall. Locked when Rewards is off in Feature Visibility." },
   { id: "training_tip",        label: "Training Tip of the Day",    masterFeature: null,
-    desc: "One daily training tip on the portal home. Tips tagged audience=staff are hidden from clients." },
+    desc: "The daily training tip on the portal home. Tips marked staff-only are never shown to clients." },
   { id: "booking_history",     label: "Booking history",            masterFeature: null,
-    desc: "Past completed/cancelled bookings list." },
-  { id: "upcoming_bookings",   label: "Upcoming bookings",          masterFeature: null,
-    desc: "Pending + approved bookings card." },
-  { id: "profile_quick_links", label: "Profile quick links",        masterFeature: null,
-    desc: "Quick-link tile grid (services, vaccines, recurring, etc.)." },
-  { id: "waiver_documents",    label: "Waiver & documents",         masterFeature: null,
-    desc: "Waiver section + uploaded files panel." },
-  { id: "vaccines_compliance", label: "Vaccines / compliance",      masterFeature: null,
-    desc: "Vaccine status pills + upload CTA." },
+    desc: "The Past tab in My Bookings." },
+  { id: "profile_quick_links", label: "More Options card",          masterFeature: null,
+    desc: "The More Options card: your website, photo gallery, refer-a-friend, services and programs." },
+  { id: "waiver_documents",    label: "Waiver status card",         masterFeature: null,
+    desc: "The waiver status card. Uploaded files and signed agreements still show." },
+  { id: "vaccines_compliance", label: "Upload Records shortcut",    masterFeature: null,
+    desc: "The Upload Records shortcut. Each dog's vaccine status always shows." },
   { id: "messages",            label: "Client messages",            masterFeature: "client_messaging",
-    desc: "Two-way chat button + modal. Hidden if Client Messaging is OFF in Feature Visibility." },
-  { id: "help_button",         label: "Help / How-to button",       masterFeature: null,
-    desc: "'How to Use' tutorial drawer link in the portal header." },
+    desc: "The Messages button and chat. Locked when Client Messaging is off in Feature Visibility." },
+  { id: "help_button",         label: "Help / How-to",              masterFeature: null,
+    desc: "The How to Use links and the Need Help card." },
+];
+
+// The only two headings the portal reads from here. Blank = the app's own wording. An old
+// built-in default still saved in a box (PORTAL_OLD_DEFAULTS) is shown, and treated, as blank.
+const CPC_LIVE_LABELS = [
+  { key: "credits",     name: "Prepaid-visits card heading", fallback: "Prepaid visits" },
+  { key: "my_bookings", name: "My Bookings button",          fallback: "My Bookings" },
 ];
 
 const CPC_ANNOUNCEMENT_STYLES = [
@@ -1116,8 +1117,8 @@ function ClientPortalControlsPanel() {
               What clients <span className="text-shPrimary">see &amp; do.</span>
             </h2>
             <p className="text-[13px] text-shTextMuted mt-2 max-w-2xl leading-snug">
-              Tune what the client portal shows and the wording on common buttons + empty states.
-              The new smart overview automatically surfaces the most important action; Feature Visibility remains the master switch.
+              Hide parts of the client portal, post an announcement, and set a few pieces of wording.
+              The portal picks the client&apos;s most important next step by itself; Feature Visibility is the master switch.
             </p>
           </div>
           <button onClick={saveAll} disabled={!dirty || saving} data-testid="cpc-save"
@@ -1218,17 +1219,21 @@ function ClientPortalControlsPanel() {
       {/* ── Labels ───────────────────────────────────────────────────── */}
       <div className="bg-[var(--sh-card-base)] border border-shBorder rounded-2xl p-5">
         <p className="text-[11px] font-black uppercase tracking-[0.3em] text-shSecondary mb-3">
-          <i className="fas fa-font mr-1.5"/>Client-facing labels
+          <i className="fas fa-font mr-1.5"/>Your wording for two portal headings
         </p>
+        <p className="text-[11px] text-shTextMuted mb-3">Leave a box blank to use the app&apos;s own wording, shown in grey.</p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {Object.entries(cpc.labels || {}).map(([k, v]) => (
-            <div key={k}>
-              <label className="text-[11px] text-shTextMuted font-black uppercase tracking-widest">{k.replace(/_/g, " ")}</label>
-              <input value={v || ""} onChange={e => setLabel(k, e.target.value)}
-                     data-testid={`cpc-label-${k}`}
-                     className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-[13px] text-shText"/>
-            </div>
-          ))}
+          {CPC_LIVE_LABELS.map(({ key, name, fallback }) => {
+            const v = (cpc.labels || {})[key];
+            return (
+              <div key={key}>
+                <label className="text-[11px] text-shTextMuted font-black uppercase tracking-widest">{name}</label>
+                <input value={!v || v === PORTAL_OLD_DEFAULTS[key] ? "" : v} placeholder={fallback} onChange={e => setLabel(key, e.target.value)}
+                       data-testid={`cpc-label-${key}`}
+                       className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-[13px] text-shText"/>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -1246,18 +1251,13 @@ function ClientPortalControlsPanel() {
         </div>
         <div>
           <p className="text-[11px] font-black uppercase tracking-[0.3em] text-shSecondary mb-2">
-            <i className="fas fa-circle-info mr-1.5"/>Empty-state copy
+            <i className="fas fa-circle-info mr-1.5"/>&ldquo;No bookings&rdquo; message
           </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {Object.entries(cpc.empty_states || {}).map(([k, v]) => (
-              <div key={k}>
-                <label className="text-[11px] text-shTextMuted font-black uppercase tracking-widest">{k.replace(/_/g, " ")}</label>
-                <input value={v || ""} onChange={e => setEmpty(k, e.target.value)}
-                       data-testid={`cpc-empty-${k}`}
-                       className="w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-[13px] text-shText"/>
-              </div>
-            ))}
-          </div>
+          <p className="text-[11px] text-shTextMuted mb-2">Shown in My Bookings when a client has nothing to list. Blank = the app&apos;s own wording.</p>
+          <input value={portalNoBookingsMessage(cpc.empty_states)} onChange={e => setEmpty("no_bookings", e.target.value)}
+                 placeholder="No upcoming bookings — book a service above."
+                 data-testid="cpc-empty-no_bookings"
+                 className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded px-3 py-2 text-[13px] text-shText"/>
         </div>
       </div>
     </div>
