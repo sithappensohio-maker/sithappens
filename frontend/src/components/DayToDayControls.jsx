@@ -149,12 +149,12 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
                onChange={(v) => set("money", "tip_allow_custom", v)} testId="d2d-tip-custom"
                hint="Off = only the preset percentages above, no typed-in amount." />
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Late pickup fee ($/15 min)" type="number" value={m.late_pickup_fee_per_15min}
+          <Field label="Daycare late pickup fee ($/15 min)" type="number" value={m.late_pickup_fee_per_15min}
                  onChange={(v) => set("money", "late_pickup_fee_per_15min", v)} testId="d2d-late-fee"
-                 hint="Per 15 min past closing or declared pickup time. 0 = off." />
-          <Field label="Late pickup grace minutes" type="number" value={m.late_pickup_grace_min}
+                 hint="Daycare only: per 15 min past the pickup time on the booking. 0 = off. Boarding uses its own pickup rule in Booking Rules." />
+          <Field label="Daycare late pickup grace minutes" type="number" value={m.late_pickup_grace_min}
                  onChange={(v) => set("money", "late_pickup_grace_min", v)} testId="d2d-late-grace"
-                 hint="No fee charged within this grace window." />
+                 hint="No daycare late fee within this many minutes of the pickup time." />
         </div>
         <div className="grid grid-cols-3 gap-3">
           <Field label="Free cancel ≥ N hours" type="number" value={m.cancellation_tier1_hours}
@@ -580,7 +580,7 @@ function OperatorQuickControls({ d2d }) {
       label: "Money & Checkout",
       lines: [
         ["Tipping at checkout", m.tipping_enabled ? `On · ${(m.tip_presets_pct || []).join("/")}%` : "Off", m.tipping_enabled ? "shPrimary" : null],
-        ["Late pickup fee", m.late_pickup_fee_per_15min ? `$${m.late_pickup_fee_per_15min}/15min` : "Off"],
+        ["Daycare late pickup fee", m.late_pickup_fee_per_15min ? `$${m.late_pickup_fee_per_15min}/15min` : "Off"],
         ["No-show fee", "Not available yet", "shAccent"],
       ],
       cta: { label: "Configure money rules", cat: "pricing", sub: "_d2d_money" },

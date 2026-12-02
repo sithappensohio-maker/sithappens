@@ -738,8 +738,9 @@ def money_modifier_breakdown(
 
     Shared by checkout and the checkout preview endpoint so the operator sees
     the same number the backend will save. (The per-15-minute late fee here is
-    the "client shows up after their DECLARED pickup time" charge, distinct
-    from the boarding late-pickup daycare day.)
+    the "client shows up after their DECLARED pickup time" charge for DAYCARE
+    only. Boarding is never charged it: a late boarding pickup follows the
+    boarding pickup rule, the late-pickup daycare day or an extra night.)
 
     The seasonal surcharge covers the nights the stay covers (`stay_end` for an
     early checkout, so only the nights stayed). A holiday on ANY of those nights
@@ -796,10 +797,12 @@ def money_modifier_breakdown(
             (booking.get("multi_dog_discount") or {}).get("pre_applied")
         )
         per_15 = float(money.get("late_pickup_fee_per_15min", 0) or 0)
-        if per_15 > 0 and not extra_group_dog:
+        # Daycare only (owner decision 2026-12-02). Boarding has its own pickup rule: free,
+        # then the late-pickup charge, then one more night. The two never both apply.
+        if per_15 > 0 and not extra_group_dog and booking.get("service_type") == "daycare":
             grace = int(money.get("late_pickup_grace_min", 10) or 0)
             pickup_time = (booking.get("pickup_time") or "").strip()
-            pickup_date = booking.get("end_date") if booking.get("service_type") == "boarding" else booking.get("date")
+            pickup_date = booking.get("date")
             if pickup_time and pickup_date:
                 declared = datetime.fromisoformat(f"{pickup_date}T{pickup_time}:00").replace(tzinfo=_business_tz)
                 checkout_raw = checkout_ts or _now_iso_fn()

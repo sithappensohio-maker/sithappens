@@ -24,8 +24,12 @@ def test_a_dog_collected_the_morning_after_its_stay_ends_pays_no_late_fee():
     assert _breakdown(booking, morning)["late_pickup_fee"] == 0
 
 
-def test_a_dog_collected_late_on_its_own_end_day_still_pays_the_late_fee():
+def test_a_daycare_dog_collected_late_on_its_own_day_pays_the_late_fee_and_a_boarder_does_not():
+    # The per-15-minute fee is for daycare only (owner decision 2026-12-02); a boarder
+    # collected late on its end day follows boarding's own pickup rule instead.
     today = datetime.now(server.BUSINESS_TZ).date().isoformat()
-    booking = {"service_type": "boarding", "date": today, "end_date": today, "pickup_time": "17:00"}
     evening = datetime.now(server.BUSINESS_TZ).replace(hour=19, minute=0, second=0, microsecond=0).isoformat()
-    assert _breakdown(booking, evening)["late_pickup_fee"] > 0
+    daycare = {"service_type": "daycare", "date": today, "pickup_time": "17:00"}
+    assert _breakdown(daycare, evening)["late_pickup_fee"] > 0
+    boarding = {"service_type": "boarding", "date": today, "end_date": today, "pickup_time": "17:00"}
+    assert _breakdown(boarding, evening)["late_pickup_fee"] == 0
