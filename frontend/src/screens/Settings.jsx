@@ -127,7 +127,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
           badges: ["Live", "Admin-only"], d2dSection: "guardrails" },
         { id: "rules", label: "Booking Rules (legacy)", icon: "fa-clipboard-list",
-          desc: "Lead times, advance windows, reschedule limits, deposit thresholds.",
+          desc: "How far ahead clients can book, the online-cancel cutoff, daycare half-day pricing, boarding pickup times and late-pickup charge, and the multi-dog discount.",
           badges: ["Live", "Client-facing"] },
         { id: "_d2d_services", label: "Service Operational Defaults", icon: "fa-paw",
           desc: "Training session length, graduation thresholds, photography SLA, grooming durations.",
@@ -157,7 +157,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           desc: "Grandfathered pricing groups (Founding Clients, Staff Pricing, etc.) — set a fixed price for a service, credit pack, or product across every client assigned to the tier at once.",
           badges: ["Live", "Admin-only"] },
         { id: "_d2d_money", label: "Money Rules", icon: "fa-dollar-sign",
-          desc: "Tipping, late-pickup fees, cancellation tiers, deposits, no-show fee, rounding.",
+          desc: "Tipping at checkout, the daycare late-pickup fee, rounding, and a balance limit for new bookings.",
           badges: ["Live", "Client-facing"], d2dSection: "money" },
         { id: "_d2d_seasonal", label: "Holiday & Peak-Season Pricing", icon: "fa-calendar-star",
           desc: "Holiday surcharges, peak-season ranges, holiday lockouts, vacation auto-message.",
@@ -2440,30 +2440,23 @@ function RulesPanel({ s, save, saving }) {
           <Field label="Max advance booking (days)" type="number" value={r.max_advance_days||0} onChange={(v)=>set("max_advance_days", parseInt(v)||0)} testId="max-advance" />
           <Field label="Cancellation cutoff (hours)" type="number" value={r.cancellation_cutoff_hours||0} onChange={(v)=>set("cancellation_cutoff_hours", parseInt(v)||0)} testId="cancel-cutoff" />
         </div>
-        <label className="flex items-center gap-3 mt-4 cursor-pointer">
-          <input type="checkbox" checked={!!r.auto_approve} onChange={(e)=>set("auto_approve", e.target.checked)} data-testid="auto-approve" className="accent-shPrimary w-4 h-4" />
-          <span className="text-[15px] font-black uppercase tracking-widest text-shTextMuted">Auto-approve client bookings (skip pending step)</span>
-        </label>
-      </Section>
-
-      <Section title="Credit Costs (per day / per night)">
-        <div className="grid grid-cols-3 gap-4">
-          <Field label="Daycare" type="number" value={r.daycare_cost||0} onChange={(v)=>set("daycare_cost", parseInt(v)||0)} testId="cost-daycare" />
-          <Field label="Boarding (per night)" type="number" value={r.boarding_cost_per_night||0} onChange={(v)=>set("boarding_cost_per_night", parseInt(v)||0)} testId="cost-boarding" />
-          <Field label="Training" type="number" value={r.training_cost||0} onChange={(v)=>set("training_cost", parseInt(v)||0)} testId="cost-training" />
-        </div>
+        <p className="text-[13px] text-shTextMuted mt-3 normal-case" data-testid="rules-approval-pointer">
+          Whether a client booking needs your approval is set per service in Booking Flow Controls.
+        </p>
       </Section>
 
       <Section title="Stay-duration pricing (auto-bill at check-out)"
                subtitle="Daycare can price from elapsed hours. Boarding bills overnight nights; pickup between the two cutoffs below adds a daycare-rate fee, pickup after the later one bills a full extra boarding night.">
+        {/* This switch only turns the daycare half-day rule on or off. The boarding pickup
+            times and late-pickup charge below always apply, so they are never greyed out. */}
         <label className="flex items-center gap-3 cursor-pointer mb-4">
           <input type="checkbox" checked={r.stay_pricing_enabled !== false}
                  onChange={(e)=>set("stay_pricing_enabled", e.target.checked)}
                  data-testid="stay-pricing-enabled"
                  className="accent-shPrimary w-4 h-4" />
-          <span className="text-[15px] font-black uppercase tracking-widest text-shTextMuted">Auto-price stays at check-out (recommended)</span>
+          <span className="text-[15px] font-black uppercase tracking-widest text-shTextMuted">Bill short daycare stays as a half day</span>
         </label>
-        <div className={`grid grid-cols-1 sm:grid-cols-4 gap-4 ${r.stay_pricing_enabled !== false ? "" : "opacity-50 pointer-events-none"}`}>
+        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 ${r.stay_pricing_enabled !== false ? "" : "opacity-50 pointer-events-none"}`} data-testid="stay-daycare-fields">
           <Field label="Daycare half-day rate (% of full)"
                  type="number"
                  value={r.half_day_pct ?? 50}
@@ -2474,6 +2467,8 @@ function RulesPanel({ s, save, saving }) {
                  value={r.daycare_half_day_max_hours ?? 5}
                  onChange={(v)=>set("daycare_half_day_max_hours", Math.max(0, parseFloat(v)||0))}
                  testId="stay-daycare-half-h" />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" data-testid="stay-boarding-fields">
           <Field label="Boarding free pickup until"
                  type="time"
                  value={r.boarding_free_pickup_cutoff || "12:00"}
@@ -2505,7 +2500,7 @@ function RulesPanel({ s, save, saving }) {
                    onChange={(v)=>set("boarding_late_pickup_flat_fee", Math.max(0, parseFloat(v)||0))}
                    testId="boarding-late-pickup-flat-fee" />
           )}
-          <Field label="Grace period past checkout (minutes)"
+          <Field label="Grace minutes after the free pickup time"
                  type="number"
                  value={r.boarding_late_pickup_grace_minutes ?? 0}
                  onChange={(v)=>set("boarding_late_pickup_grace_minutes", Math.max(0, parseInt(v)||0))}
@@ -2642,7 +2637,7 @@ const SECTION_TITLES = {
   finance:     "Finance Defaults",
 };
 const SECTION_BLURBS = {
-  money:       "Tipping, late-pickup fees, deposits, three-tier cancellation fees, no-show penalties, expiry windows, rounding.",
+  money:       "Tipping at checkout, the daycare late-pickup fee, rounding, and a balance limit for new bookings.",
   seasonal:    "Holiday surcharges, peak-season ranges, holiday lockouts, vacation auto-responder.",
   guardrails:  "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
   comms:       "Reminder lead time, review-request delay, quiet hours, reply-to address, footer signature.",

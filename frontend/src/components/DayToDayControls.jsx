@@ -155,23 +155,11 @@ export default function DayToDayControls({ d2d, setD2d, section }) {
                  onChange={(v) => set("money", "late_pickup_grace_min", v)} testId="d2d-late-grace"
                  hint="No daycare late fee within this many minutes of the pickup time." />
         </div>
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="Free cancel ≥ N hours" type="number" value={m.cancellation_tier1_hours}
-                 onChange={(v) => set("money", "cancellation_tier1_hours", v)} testId="d2d-cancel-t1h" />
-          <Field label="Tier 2 cutoff (hours)" type="number" value={m.cancellation_tier2_hours}
-                 onChange={(v) => set("money", "cancellation_tier2_hours", v)} testId="d2d-cancel-t2h"
-                 hint="Between tier-1 and tier-2 hours, bill tier-2 %." />
-          <Field label="Tier 3 charge (%)" type="number" value={m.cancellation_tier3_pct}
-                 onChange={(v) => set("money", "cancellation_tier3_pct", v)} testId="d2d-cancel-t3p"
-                 hint="Below tier-2 hours, bill this %." />
-          <Field label="Tier 1 charge (%)" type="number" value={m.cancellation_tier1_pct}
-                 onChange={(v) => set("money", "cancellation_tier1_pct", v)} testId="d2d-cancel-t1p" />
-          <Field label="Tier 2 charge (%)" type="number" value={m.cancellation_tier2_pct}
-                 onChange={(v) => set("money", "cancellation_tier2_pct", v)} testId="d2d-cancel-t2p" />
+        {/* The five cancellation-fee tiers were removed 2026-12-02: the business charges no
+            cancellation fees, and no screen has offered one since 2026-09-26. */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Field label="No-show charge (%)" type="number" value={m.no_show_fee_pct}
                  onChange={(v) => set("money", "no_show_fee_pct", v)} testId="d2d-noshow" disabled unsupported />
-        </div>
-        <div className="grid grid-cols-3 gap-3">
           <Field label="Boarding deposit (%)" type="number" value={m.boarding_deposit_pct}
                  onChange={(v) => set("money", "boarding_deposit_pct", v)} testId="d2d-board-dep" disabled unsupported
                  hint="Required upfront when booking is placed." />
