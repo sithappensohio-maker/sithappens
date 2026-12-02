@@ -5,7 +5,8 @@ next due date. Marking it paid logs an expense through the normal expense
 path (same validation and register-day lock as any expense), tagged with the
 bill and the due date it paid, and moves the bill to its next due date. The
 newest payment can be undone: the expense is deleted and the due date goes
-back. The Today feed lists bills overdue or due within DUE_SOON_DAYS.
+back. A payment already in the expense list can be marked paid without
+logging a second expense (`already_logged`). The Today feed lists bills overdue or due within DUE_SOON_DAYS.
 """
 import calendar
 import hashlib
@@ -98,6 +99,9 @@ def make_bills_domain(*, api, db, business_today, now_iso, require_admin_and_per
         payment_method: Optional[Method] = None
         notes: Optional[str] = Field(default="", max_length=500)
         from_cash_drawer: bool = False   # cash taken out of the register drawer (lowers its expected cash)
+        # The payment was already typed into the expense list by hand: move the bill to its
+        # next due date and log nothing, so the payment isn't counted twice.
+        already_logged: bool = False
 
     class BillUndoIn(BaseModel):
         expense_id: str = Field(min_length=1)   # the payment the screen offered to undo
@@ -213,6 +217,8 @@ def make_bills_domain(*, api, db, business_today, now_iso, require_admin_and_per
                                           {"$set": {"next_due": following, "updated_at": now_iso()}})
         if moved.modified_count != 1:
             raise stale
+        if body.already_logged:
+            return {"bill": _status(await _bill(bill_id), business_today()), "expense": None}
         notes = f"Bill due {due}" + (f" — {body.notes.strip()}" if (body.notes or "").strip() else "")
         method = body.payment_method or bill.get("payment_method") or "card"
         expense = None

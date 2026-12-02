@@ -114,6 +114,28 @@ def test_paying_the_same_due_date_twice_logs_it_once():
     assert _get(admin, bill["id"])["next_due"] == "2026-12-01"
 
 
+def test_a_payment_already_in_the_expense_list_moves_the_bill_and_logs_nothing():
+    _fresh()
+    admin = _user()
+    bill = _add(admin, "Loan", date(2026, 11, 1), amount=420.0)
+    first = _pay(admin, bill, 420.0)                      # November, logged the normal way
+    assert first.status_code == 200
+    bill = _get(admin, bill["id"])                        # now due Dec 1
+
+    res = _pay(admin, bill, 420.0, already_logged=True)   # December was typed into expenses by hand
+    assert res.status_code == 200, res.text
+    assert res.json()["expense"] is None
+    assert res.json()["bill"]["next_due"] == "2027-01-01"
+    assert run(server.db.expenses.count_documents({"description": {"$regex": f"^{TAG}"}})) == 1
+
+    listed = _get(admin, bill["id"])
+    # November's payment is still the last one logged, but it can't be undone from here:
+    # undoing it would put the bill back to Nov 1 and delete a real expense.
+    assert listed["last_payment"]["bill_due_date"] == "2026-11-01" and listed["can_undo"] is False
+    assert _undo(admin, bill, first.json()["expense"]["id"]).status_code == 409
+    assert _pay(admin, bill, 420.0, already_logged=True).status_code == 409   # a second click moves it once
+
+
 def test_a_closed_register_day_refuses_the_payment_and_the_bill_stays_due():
     _fresh()
     admin = _user()

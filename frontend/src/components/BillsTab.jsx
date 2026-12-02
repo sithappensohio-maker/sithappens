@@ -9,7 +9,8 @@ import { dayLabel } from "./PaydayCard";
 
 /* Finance → Bills: recurring bills with due dates. Mark paid logs the payment
  * as an expense (POST /admin/bills/{id}/pay) and moves the bill to its next
- * due date; the newest payment can be undone. */
+ * due date; the newest payment can be undone. A payment already typed into
+ * the expense list can be marked paid without logging a second expense. */
 
 const FREQUENCIES = [["monthly", "Every month"], ["weekly", "Every week"], ["quarterly", "Every 3 months"], ["yearly", "Every year"]];
 const METHODS = [["card", "Card"], ["transfer", "Bank transfer"], ["check", "Check"], ["cash", "Cash"], ["venmo", "Venmo"], ["paypal", "PayPal"], ["other", "Other"]];
@@ -98,13 +99,30 @@ function PayForm({ bill, busy, onPay, onCancel }) {
   // after another device paid it, the server refuses instead of paying the next one.
   const [f, setF] = useState(() => ({ due_date: bill.next_due, amount: bill.amount, paid_date: todayISO(),
     payment_method: bill.payment_method || "card", from_cash_drawer: false, notes: "" }));
+  // The payment was typed into the expense list by hand: move the bill on, log nothing.
+  const [alreadyLogged, setAlreadyLogged] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const amount = parseAmount(f.amount);
   return (
     <div className="mt-3 bg-shPrimary/5 border border-shPrimary/30 rounded-lg p-3 space-y-3" data-testid="bill-pay-form">
-      <p className="text-[13px] text-shTextMuted">
-        Adds this payment to your expense list and moves {bill.name} to its next due date.
+      <p className="text-[13px] text-shTextMuted" data-testid="bill-pay-explain">
+        {alreadyLogged
+          ? `Moves ${bill.name} to its next due date. Nothing is added to your expense list.`
+          : `Adds this payment to your expense list and moves ${bill.name} to its next due date.`}
       </p>
+      <label className="flex items-center gap-2 text-[13px] text-shText">
+        <input type="checkbox" checked={alreadyLogged} onChange={(e) => setAlreadyLogged(e.target.checked)} data-testid="bill-pay-already-logged"/>
+        This payment is already in my expenses (don&apos;t add it again)
+      </label>
+      {alreadyLogged ? (
+        <div className="flex flex-wrap gap-2">
+          <button disabled={busy} onClick={() => onPay({ due_date: f.due_date, amount: Number(bill.amount) || 0, paid_date: todayISO(), already_logged: true })}
+                  className={primaryBtn} data-testid="bill-pay-save">
+            {busy ? "Saving…" : "Mark paid, no new expense"}
+          </button>
+          <button onClick={onCancel} className={ghostBtn} data-testid="bill-pay-cancel">Cancel</button>
+        </div>
+      ) : (<>
       <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 gap-2">
         <label className={fieldLabel}>Amount paid
           <input type="text" inputMode="decimal" value={f.amount} onChange={set("amount")} className={`${input} mt-1`} data-testid="bill-pay-amount"/>
@@ -133,6 +151,7 @@ function PayForm({ bill, busy, onPay, onCancel }) {
         </button>
         <button onClick={onCancel} className={ghostBtn} data-testid="bill-pay-cancel">Cancel</button>
       </div>
+      </>)}
     </div>
   );
 }
@@ -191,6 +210,11 @@ export default function BillsTab({ onExpensesChanged }) {
 
   const pay = (bill, body) => run(`pay-${bill.id}`, async () => {
     const { data } = await api.post(`/admin/bills/${bill.id}/pay`, body);
+    if (body.already_logged) {
+      toast.success(`${bill.name} marked paid. Nothing added to expenses. Next due ${dayLabel(data.bill.next_due)}.`);
+      closeFormsFor(bill);
+      return;
+    }
     toast.success(`Logged ${money(body.amount)} for ${bill.name}. Next due ${dayLabel(data.bill.next_due)}.`);
     closeFormsFor(bill);
     onExpensesChanged?.();

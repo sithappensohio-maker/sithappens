@@ -97,6 +97,25 @@ test("mark paid sends the due date it pays, the amount actually paid and today's
   expect(changed).toHaveBeenCalledTimes(1);   // Finance re-reads its expense list and totals
 });
 
+test("a payment already in the expense list is marked paid without logging another expense", async () => {
+  api.post.mockResolvedValue({ data: { bill: { ...RENT, next_due: "2026-12-01" }, expense: null } });
+  await mount();
+  await click(byTestId("bill-pay-b1"));
+  expect(byTestId("bill-pay-explain").textContent).toContain("Adds this payment to your expense list");
+  await click(byTestId("bill-pay-already-logged"));
+  expect(byTestId("bill-pay-explain").textContent).toContain("Nothing is added to your expense list");
+  expect(byTestId("bill-pay-amount")).toBeNull();   // nothing to log, so nothing to fill in
+  expect(byTestId("bill-pay-save").textContent).toBe("Mark paid, no new expense");
+  await click(byTestId("bill-pay-save"));
+
+  expect(api.post).toHaveBeenCalledWith("/admin/bills/b1/pay", {
+    due_date: "2026-11-01", amount: 1200, paid_date: todayISO(), already_logged: true,
+  });
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Nothing added to expenses"));
+  expect(byTestId("bill-pay-form")).toBeNull();
+  expect(changed).not.toHaveBeenCalled();           // the expense list didn't change
+});
+
 test("an amount that isn't a number says so and can't be logged", async () => {
   await mount();
   await click(byTestId("bill-pay-b1"));
