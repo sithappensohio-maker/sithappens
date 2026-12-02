@@ -268,6 +268,17 @@ def register_public_site_routes(
         row.pop("source_ip", None)
         return row
 
+    def _daycare_hours(s: dict) -> dict:
+        """The hours daycare can actually be booked: its own row for each day, or the
+        business day where it has none (the rule booking uses). The homepage's daycare
+        card printed Business Hours, which can differ from these."""
+        business = s.get("business_hours") or {}
+        daycare = (s.get("service_hours") or {}).get("daycare")
+        if not isinstance(daycare, dict) or daycare.get("mode") == "24_7":
+            return business
+        return {day: (daycare[day] if isinstance(daycare.get(day), dict) else row)
+                for day, row in {**business, **daycare}.items() if isinstance(row, dict)}
+
     @api.get("/public/site")
     async def public_site():
         """Everything the logged-out website needs about the business: contact
@@ -282,6 +293,7 @@ def register_public_site_routes(
         return {
             "site": _public_site_info(s, default_settings),
             "business_hours": s.get("business_hours") or {},
+            "daycare_hours": _daycare_hours(s),
             "photography_page": s.get("photography_page") or {"headline": "Capture the moments worth keeping."},
             "meet_greet_enabled": bool((s.get("meet_greet") or {}).get("enabled", True)),
             "feature_visibility": {**_default_feature_visibility(), **(s.get("feature_visibility") or {})},

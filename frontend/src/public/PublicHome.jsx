@@ -48,6 +48,8 @@ export default function PublicHome() {
   const boardingFrom = lowestPrice(services, "boarding");
   const photoFrom = lowestPrice(services, "photography");
   const rows = hoursRows(data?.business_hours);
+  // The daycare card shows when daycare can be booked, which can differ from Business Hours.
+  const daycareRows = hoursRows(data?.daycare_hours || data?.business_hours);
   const stay = data?.stay || null;
 
   const previewPrograms = useMemo(() => {
@@ -224,7 +226,7 @@ export default function PublicHome() {
               ))}
               {paymentNote(daycareServices) && <li className="text-[12px] text-gray-400 pt-1" data-testid="site-daycare-payment"><i className="fas fa-wallet text-shGreen mr-1.5" />{paymentNote(daycareServices)}</li>}
               {(stay?.daycare?.lines || []).map((l) => <li key={l} className="text-[12px] text-gray-400 pt-1"><i className="fas fa-circle-info text-shGreen mr-1.5" />{l}</li>)}
-              {rows.length > 0 && <li className="text-[12px] text-gray-400 pt-1"><i className="fas fa-clock text-shGreen mr-1.5" />Hours: {rows.map((r) => `${r.days} ${r.hours}`).join(" · ")}</li>}
+              {daycareRows.length > 0 && <li className="text-[12px] text-gray-400 pt-1" data-testid="site-daycare-hours"><i className="fas fa-clock text-shGreen mr-1.5" />Hours: {daycareRows.map((r) => `${r.days} ${r.hours}`).join(" · ")}</li>}
             </ul>
           </div>
           <div className="sh-site-card" style={{ "--card-accent": "var(--sh-orange)" }} data-testid="site-boarding-card">

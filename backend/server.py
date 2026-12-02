@@ -33768,11 +33768,12 @@ async def admin_marketing_qr(
     _: dict = Depends(require_admin),
 ):
     """High-resolution QR code pointing at the public app URL — for printing on flyers/cards.
-    Optional `ref` query param is appended to the URL for tracking (e.g. ?ref=flyer1).
+    An optional tag is appended to the URL as ?src=<tag> (e.g. ?src=flyer1).
     Returns a PNG with strong error-correction so partial damage on print still scans."""
     import qrcode
     from qrcode.constants import ERROR_CORRECT_H
     from io import BytesIO
+    from urllib.parse import quote
     from fastapi.responses import Response, FileResponse
 
     target_url = (os.environ.get("APP_PUBLIC_URL") or "").rstrip("/")
@@ -33780,7 +33781,9 @@ async def admin_marketing_qr(
         raise HTTPException(status_code=500, detail="APP_PUBLIC_URL is not configured.")
     if ref:
         sep = "&" if "?" in target_url else "?"
-        target_url = f"{target_url}{sep}ref={ref}"
+        # Sent as src=, never ref=: ref is the referral-code parameter, which skips the
+        # public homepage and opens sign-up with the tag treated as a referral code.
+        target_url = f"{target_url}{sep}src={quote(ref, safe='')}"
 
     # Pick a box_size that lands close to the requested pixel size.
     # A v2 (25x25) QR with border 4 gives 33 modules; box_size = size/33.
