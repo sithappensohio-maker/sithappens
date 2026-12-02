@@ -294,7 +294,7 @@ function LabelsModal({ labels, onClose, onSaved }) {
           <h4 className="text-lg font-black text-shText uppercase italic tracking-tight">Kennel Board Labels</h4>
           <button onClick={onClose} className="text-shTextMuted hover:text-shText"><i className="fas fa-times"/></button>
         </div>
-        <p className="text-[13px] text-shTextMuted mb-4">One label per line. These populate the dropdowns on every assignment card.</p>
+        <p className="text-[13px] text-shTextMuted mb-4">One label per line. These populate the dropdowns on every assignment card. The kennels here are also the Kennel choices when staff book a boarding stay.</p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {Object.entries({kennels: "Kennels", rooms: "Rooms", crates: "Crates", yard_groups: "Yard groups", training_groups: "Training groups"}).map(([k, l]) => (

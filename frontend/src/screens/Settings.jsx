@@ -23,6 +23,7 @@ import OnlineSchoolRemovalCard from "../components/OnlineSchoolRemovalCard";
 import PublicWebsitePanel from "../components/PublicWebsitePanel";
 import ThemeGallery from "../components/ThemeGallery";
 import { VAX_OPTIONS } from "../lib/vaccineOptions";
+import CapacityPanel from "../components/CapacityPanel";
 
 // Section 6 — Common Settings shortcuts. Each entry just points at an
 // existing subsection id (or, for Shop Categories, the external
@@ -99,7 +100,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
       label: "Business Operations",
       icon: "fa-clipboard-check",
       accent: "shSecondary",
-      blurb: "Hours, capacity, kennels, booking rules, and recurring schedules.",
+      blurb: "Hours, capacity, booking rules, and recurring schedules.",
       subsections: [
         { id: "feature_visibility", label: "Feature Visibility", icon: "fa-toggle-on",
           desc: "Turn major app features (Daycare, Boarding, Training, Grooming, Photography, Retail, Rewards, Trivia, Homework, Staff Portal, Messaging, Payment Plans, Manual Payments, Waitlist) on or off app-wide. Disabled features hide from the portal, nav, dashboard, and booking.",
@@ -119,8 +120,8 @@ export default function Settings({ initialSection = null, onSectionChange = () =
         { id: "hours", label: "Hours & Closures", icon: "fa-clock",
           desc: "Weekly business hours, holiday closures, blackout dates.",
           badges: ["Live", "Client-facing"] },
-        { id: "capacity", label: "Capacity & Kennels", icon: "fa-warehouse",
-          desc: "Daily daycare cap, kennel slots, room labels.",
+        { id: "capacity", label: "Capacity", icon: "fa-warehouse",
+          desc: "How many dogs daycare takes a day and boarding takes a night. Kennel names are edited on the Kennel Board.",
           badges: ["Live", "Admin-only"] },
         { id: "_d2d_guardrails", label: "Booking Guardrails", icon: "fa-shield",
           desc: "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
@@ -2402,42 +2403,6 @@ function DayRow({ day, val, onChange, testPrefix }) {
         <input type="checkbox" checked={!!val.closed} onChange={(e)=>onChange("closed", e.target.checked)} data-testid={`${testPrefix}-closed`} className="accent-shAccent" />
         Closed
       </label>
-    </div>
-  );
-}
-
-function CapacityPanel({ s, save, saving }) {
-  const [dcCap, setDcCap] = useState(s.daycare_capacity);
-  const [bdCap, setBdCap] = useState(s.boarding_capacity);
-  const [kennels, setKennels] = useState(s.kennels || []);
-  const [newK, setNewK] = useState("");
-
-  return (
-    <div className="space-y-6" data-testid="capacity-panel">
-      <div className="grid grid-cols-2 gap-4">
-        <Field label="Daycare Daily Capacity" type="number" value={dcCap} onChange={(v)=>setDcCap(parseInt(v)||0)} testId="daycare-cap" />
-        <Field label="Boarding Nightly Capacity" type="number" value={bdCap} onChange={(v)=>setBdCap(parseInt(v)||0)} testId="boarding-cap" />
-      </div>
-
-      <Section title="Kennels / Rooms" subtitle="Named spaces for boarding assignment.">
-        <div className="space-y-2">
-          {kennels.map((k, i) => (
-            <div key={i} className="flex items-center gap-2 bg-[var(--sh-card-base)] rounded p-2">
-              <input value={k} onChange={(e)=>{const c=[...kennels]; c[i]=e.target.value; setKennels(c);}}
-                     className="flex-1 bg-transparent text-sm text-shText outline-none" data-testid={`kennel-${i}`} />
-              <button onClick={()=>setKennels(kennels.filter((_,j)=>j!==i))} className="text-red-400 hover:text-red-300 px-2"><i className="fas fa-trash text-xs" /></button>
-            </div>
-          ))}
-          <div className="flex gap-2 pt-2">
-            <input value={newK} onChange={(e)=>setNewK(e.target.value)} placeholder="New kennel/room name"
-                   className="flex-1 bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-sm text-shText" data-testid="new-kennel-input" />
-            <button onClick={()=>{ if(newK.trim()){ setKennels([...kennels, newK.trim()]); setNewK(""); } }} data-testid="add-kennel"
-                    className="bg-shPrimary text-bgHeader px-4 py-2 rounded font-black text-[14px] uppercase tracking-widest">+ Add</button>
-          </div>
-        </div>
-      </Section>
-
-      <SaveBar onSave={()=>save({ daycare_capacity: dcCap, boarding_capacity: bdCap, kennels })} saving={saving} />
     </div>
   );
 }

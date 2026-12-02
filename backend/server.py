@@ -11362,7 +11362,9 @@ _THEME_EXTENDED_DEFAULTS = {
 
 @api.get("/settings")
 async def fetch_settings(_: dict = Depends(require_admin_and_permission("settings"))):
-    return await get_settings()
+    s = await get_settings()
+    s["kennels"] = (await _kennel_board_labels())["kennels"]   # one kennel list: the Kennel Board's
+    return s
 
 @api.get("/branding")
 async def fetch_branding():
@@ -11525,7 +11527,8 @@ async def fetch_public_settings():
     s = await get_settings()
     return {
         "service_hours": s.get("service_hours"),
-        "kennels": s.get("kennels"),
+        # The Kennel Board's list (the only kennel list): fills the staff booking form's Kennel dropdown.
+        "kennels": (await _kennel_board_labels())["kennels"],
         "booking_rules": s.get("booking_rules"),
         "mood_tags": s.get("mood_tags"),
         "required_vaccines": s.get("required_vaccines"),
@@ -11583,6 +11586,12 @@ async def save_settings(body: SettingsIn, _: dict = Depends(require_admin_and_pe
     # ("staff_role_permissions.manager"), so no such key is taken either.
     update = {k: v for k, v in update.items()
               if k != "staff_role_permissions" and "." not in k and not k.startswith("$")}
+    if "kennels" in update:
+        # One kennel list, the Kennel Board's. A screen that still saves `kennels` here
+        # edits that list; the old top-level copy is never written again.
+        await _one_kennel_list(await get_settings())
+        await db.settings.update_one({"id": "global"}, {"$set": {
+            "kennel_board.kennels": _label_names(update.pop("kennels")), "updated_at": now_iso()}})
     if not update:
         return await get_settings()
 
@@ -57878,9 +57887,39 @@ class KennelBoardLabelsIn(BaseModel):
     training_groups: Optional[List[str]] = None
 
 
+def _label_names(vals: Any) -> List[str]:
+    return [str(v).strip() for v in vals if str(v).strip()] if isinstance(vals, list) else []
+
+
+async def _one_kennel_list(s: dict) -> dict:
+    """The saved Kennel Board labels, after the one-time carry-over of the old Settings list.
+
+    The Kennel Board's kennels are the only kennel list (owner decision 2026-12-02).
+    Settings -> Capacity used to keep a second one (settings.kennels) that fed the Kennel
+    dropdown on the staff booking form, and neither list updated the other. The first time
+    this runs, names that exist only in that old list are carried onto the board's list:
+    appended to a board list the owner has edited, or used as it is when the board was
+    still on its built-in names. An old list still holding the six built-in names has
+    nothing of the owner's in it. It runs once, so a kennel removed later stays removed.
+    """
+    saved = dict(s.get("kennel_board") or {})
+    if saved.get("settings_kennels_merged"):
+        return saved
+    old, board = _label_names(s.get("kennels")), _label_names(saved.get("kennels"))
+    sets: Dict[str, Any] = {"kennel_board.settings_kennels_merged": True}
+    if old and old != KENNEL_BOARD_DEFAULTS["kennels"]:
+        have = {n.lower() for n in board}
+        carried = board + [n for n in old if n.lower() not in have] if board else old
+        if carried != board:
+            saved["kennels"] = sets["kennel_board.kennels"] = carried
+    saved["settings_kennels_merged"] = True
+    await db.settings.update_one({"id": "global", "kennel_board.settings_kennels_merged": {"$ne": True}}, {"$set": sets})
+    return saved
+
+
 async def _kennel_board_labels() -> Dict[str, List[str]]:
     s = await get_settings()
-    saved = (s.get("kennel_board") or {})
+    saved = await _one_kennel_list(s)
     out: Dict[str, List[str]] = {}
     for k, default in KENNEL_BOARD_DEFAULTS.items():
         vals = saved.get(k)
@@ -57899,7 +57938,7 @@ async def get_kennel_board_labels(_: dict = Depends(require_employee_or_admin)):
 @api.put("/kennel-board/labels")
 async def set_kennel_board_labels(body: KennelBoardLabelsIn, _: dict = Depends(require_admin)):
     s = await get_settings()
-    current = (s.get("kennel_board") or {})
+    current = await _one_kennel_list(s)   # carry the old Settings list over first, so it can't come back after this save
     patch = body.model_dump(exclude_unset=True)
     for k, v in patch.items():
         if isinstance(v, list):

@@ -56,12 +56,13 @@ const ADMIN_SECTIONS = [
       {
         title: "Step 1 — Set your business hours & capacity",
         badges: ["Setup Only", "Admin Only"],
-        path: "Settings → Business Operations → Hours & Closures / Capacity & Kennels",
+        path: "Settings → Business Operations → Hours & Closures / Capacity",
         steps: [
           "Open Settings in the sidebar (Administration group — it starts collapsed, tap the group name to expand it).",
           "Click the Business Operations category.",
           "Open Hours & Closures — set open/close time per day for each service, plus any planned closures.",
-          "Open Capacity & Kennels — set your daily daycare cap and add every kennel/boarding suite with a label.",
+          "Open Capacity — set your daily daycare cap and nightly boarding cap.",
+          "Open the Kennel Board and click Labels — add every kennel and boarding suite. The same list is used when staff book a boarding stay.",
           "Save Changes on each subsection.",
         ],
         mistake: "Forgetting weekend hours means clients can't book Saturday/Sunday online even if you're open.",
@@ -789,7 +790,7 @@ const ADMIN_SECTIONS = [
         title: "Business Operations",
         badges: ["Reference"],
         steps: [
-          "Feature Visibility, Client Portal Controls, Booking Flow Controls, Dashboard Widget Controls, Operator Quick Controls, Hours & Closures, Capacity & Kennels, Booking Guardrails, Booking Rules (legacy), Service Operational Defaults.",
+          "Feature Visibility, Client Portal Controls, Booking Flow Controls, Dashboard Widget Controls, Operator Quick Controls, Hours & Closures, Capacity, Booking Guardrails, Booking Rules (legacy), Service Operational Defaults.",
         ],
       },
       {
