@@ -119,6 +119,28 @@ async def _get_email_settings() -> dict:
     return doc
 
 
+async def google_review_url(email_settings: Optional[dict] = None) -> str:
+    """The business's ONE Google review link.
+
+    It is set in Settings -> Review Links (settings.review_links.google_url) and
+    used by the staff "Request Review" button and the report-card email alike. The
+    Email Designer used to keep a second copy (email_settings.google_review_url); a
+    link saved only there still works, so nothing an owner already set is lost.
+    """
+    link = ""
+    if _db is not None:
+        try:
+            row = await _db.settings.find_one({"id": "global"}, {"_id": 0, "review_links.google_url": 1}) or {}
+            link = str((row.get("review_links") or {}).get("google_url") or "").strip()
+        except Exception as e:
+            logger.warning("review link lookup failed: %s", e)
+    if link:
+        return link
+    if email_settings is None:
+        email_settings = await _get_email_settings()
+    return str((email_settings or {}).get("google_review_url") or "").strip()
+
+
 _VAR_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 
@@ -2836,7 +2858,7 @@ async def _build_report_card_email_body(booking: dict, client: dict, dog: dict |
 
     # ─── Sprint 110cq — Share + review CTA footer ──────────────────────
     referral_code = (client.get("referral_code") or "").upper()
-    review_url = (settings.get("google_review_url") or "").strip()
+    review_url = await google_review_url(settings)
     share_url = APP_PUBLIC_URL or ""
     if referral_code and share_url:
         share_url_with_ref = f"{share_url}/?ref={referral_code}"

@@ -313,11 +313,13 @@ function BrandingCard() {
           </p>
           <p className="text-xs text-shTextMuted">Auto-attached to every check-out email — boarding/daycare clients are at peak gratitude when they open it, so this is your highest-converting moment for reviews + referrals.</p>
         </div>
-        <Field label="Google review link (paste from Google Business Profile)"
-               value={draft.google_review_url}
-               onChange={v => update("google_review_url", v)}
-               testId="google-review-url"
-               placeholder="https://g.page/r/.../review"/>
+        {/* The Google review link has one home, Settings → Review Links; the same link is
+            used by the staff Request Review button and this email. */}
+        <p className="text-[12px] text-shTextMuted" data-testid="google-review-url-pointer">
+          <i className="fas fa-star text-shAccent mr-1.5"/>
+          The &ldquo;Leave a review&rdquo; button in this email uses your Google review link from
+          Settings → Marketing &amp; Branding → Review Links. Leave that blank to hide the button.
+        </p>
         <div>
           <label className="block text-[12px] font-black text-shTextMuted uppercase tracking-widest mb-1">
             Pre-filled share message

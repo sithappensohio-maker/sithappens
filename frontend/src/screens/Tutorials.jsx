@@ -3,6 +3,7 @@ import PageHero from "../components/PageHero";
 import { useFeature } from "../lib/theme";
 import AdminTabs from "../components/admin/AdminTabs";
 import { EmptyState, PremiumButton, SectionCard, StatusBadge } from "../components/premium";
+import { SETTINGS_CATEGORIES } from "../lib/settingsMap";
 
 /**
  * Operator + client tutorial center.
@@ -88,9 +89,9 @@ const ADMIN_SECTIONS = [
           "Open Vaccine Requirements — toggle each vaccine you require (Rabies is on by default) and set a warning lead time.",
           "Open Waiver — paste your waiver text and tick Require for booking.",
           "Open Service & Program Agreements to add per-service or per-program agreements clients sign by typing their name; signed versions stay on file exactly as signed.",
-          "Open Compliance Rules (Operator Quick Controls) to decide hard-block vs warn-only per vaccine.",
+          "Open Vaccine Rules to require different vaccines for a particular service, and to require an approved certificate before booking.",
         ],
-        tip: "Recommended: hard block for Rabies, warn-only for everything else.",
+        tip: "A required vaccine that is missing or expired stops the booking. There is no warn-only setting.",
       },
       {
         title: "Step 4 — Set up email & notifications",
@@ -98,8 +99,8 @@ const ADMIN_SECTIONS = [
         path: "Settings → Email & Notifications",
         steps: [
           "Open Email Designer — set sender name, signature, and tweak wording on any of the email templates.",
-          "Open Email Timing & Quiet Hours — set reminder lead time and quiet hours (queued mail waits until quiet hours end).",
-          "Open Email Automation — toggle which automations fire (booking confirmations, reminders, birthday cards, practice reminders, weekly digests, review requests).",
+          "Open Reminders & Quiet Hours — turn appointment reminders on or off, set how far ahead they go, and set quiet hours (email waits until quiet hours end).",
+          "Open Automatic Emails — turn birthday cards and per-step practice emails on or off, and see the emails that always go out.",
         ],
         mistake: "Skip the Email Health check at your own risk — if the sending domain isn't verified, none of your emails reach clients.",
       },
@@ -404,7 +405,7 @@ const ADMIN_SECTIONS = [
           "Clients can upload certificates from the portal's quick-upload wizard; those land as uploads for you to approve in bulk from Vaccine Alerts.",
           "Vaccine Alerts lists every dog that's missing, expired, or expiring within your warning window (every dog, no cap); dismiss an alert for a period if you're waiting on paperwork.",
           "Dogs without a current waiver or unsigned service agreements are flagged — message the client a re-sign link.",
-          "Compliance behavior (hard block / warn-only / grace period) is configured in Settings → Clients, Dogs & Compliance → Compliance Rules.",
+          "Which vaccines are required, and whether a certificate is needed to book, is set in Settings → Clients, Dogs & Compliance → Vaccine Requirements and Vaccine Rules.",
         ],
       },
       {
@@ -652,7 +653,7 @@ const ADMIN_SECTIONS = [
       {
         title: "Automatic emails",
         badges: ["Reference"],
-        path: "Settings → Email & Notifications → Email Automation",
+        path: "Settings → Email & Notifications → Automatic Emails",
         steps: [
           "The scheduler sends these without anyone opening the admin: booking confirmations and reminders, dog birthday cards (with the profile photo), vaccine-expiry reminders, practice reminders on the client's chosen days, the Sunday practice digest, the Monday trainer digest, and the monthly P&L.",
           "Each one is deduplicated, so re-running never double-sends; missed days catch up when the server comes back.",
@@ -784,69 +785,20 @@ const ADMIN_SECTIONS = [
     title: "Settings",
     icon: "fa-cog",
     color: "text-shSecondary",
-    overview: "Settings is organized into nine categories. Use the search box inside Settings to jump straight to a subsection.",
+    overview: "Settings is organized into nine categories. The search box at the top of Settings looks inside every card, so you can type the name of a setting.",
     cards: [
+      // One card per Settings category, built from the Settings menu itself
+      // (lib/settingsMap.js) so this list can never fall out of date.
+      ...SETTINGS_CATEGORIES.map((c) => ({
+        title: c.label,
+        badges: ["Reference"],
+        steps: [`${c.subsections.map((s) => s.label).join(", ")}.`],
+      })),
       {
-        title: "Business Operations",
+        title: "Finding a setting",
         badges: ["Reference"],
         steps: [
-          "Feature Visibility, Client Portal Controls, Booking Flow Controls, Today Screen, Operator Quick Controls, Hours & Closures, Capacity, Booking Guardrails, Booking Rules (legacy), Service Operational Defaults.",
-        ],
-      },
-      {
-        title: "Services & Pricing",
-        badges: ["Reference"],
-        steps: [
-          "Services & Programs (with Program Studio), Credit Packs, Payment Plans, Receipts (branding, logo, print/email behavior), Pricing Tiers, Money Rules (fees, tipping, deposits, stay-duration pricing and late pickup), Holiday & Peak-Season Pricing. Discounts & Coupons is Coming Soon.",
-        ],
-      },
-      {
-        title: "Clients, Dogs & Compliance",
-        badges: ["Reference"],
-        steps: [
-          "Vaccine Requirements, Waiver, Service & Program Agreements, Compliance Rules, Training Commands, plus links out to Intake Forms and Incidents & Safety Flags.",
-        ],
-      },
-      {
-        title: "Email & Notifications",
-        badges: ["Reference"],
-        steps: [
-          "Email Designer, Email Automation, Email Timing & Quiet Hours. Text Message Settings and Marketing Emails are Coming Soon.",
-        ],
-      },
-      {
-        title: "Marketing & Branding",
-        badges: ["Reference"],
-        steps: [
-          "Brand & Appearance, Public Service Info, Mood Tags, Portal Links, Photography Page, First Visit Card, Review Links, Marketing QR Codes.",
-        ],
-      },
-      {
-        title: "Staff & Admin",
-        badges: ["Reference"],
-        steps: [
-          "Links out to Manage Staff and Roles & Permissions, plus the Permission Matrix. Payroll Settings is Coming Soon.",
-        ],
-      },
-      {
-        title: "Finance & Bookkeeping",
-        badges: ["Reference"],
-        steps: [
-          "Income Dashboard link, Finance Defaults (fiscal year, export format, mileage rate), Payment Options (which methods clients see). Payment Processors and Refund Rules are Coming Soon — Stripe operations happen on Finance and Front Desk today.",
-        ],
-      },
-      {
-        title: "Rewards & Referrals",
-        badges: ["Reference"],
-        steps: [
-          "Links out to Rewards Center and the Trophy catalog, plus Loyalty Tiers, Streaks & Referral Rules. Streak Auto-Awards is Coming Soon (practice-streak trophies already award automatically).",
-        ],
-      },
-      {
-        title: "System & Data",
-        badges: ["Reference"],
-        steps: [
-          "My Account, Backup & Restore (download, nightly auto-backup, restore), Server Errors, Data Export (CSV), plus links out to Duplicate Check and Audit Log.",
+          "Type what you want to change in the search box at the top of Settings, for example \"late pickup\", \"birthday\" or \"kennel\". A card that says it opens another screen takes you to where that setting lives.",
         ],
       },
     ],

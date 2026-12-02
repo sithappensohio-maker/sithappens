@@ -599,6 +599,16 @@ EMAIL_TEMPLATES = [
 ]
 
 
+# Registered templates that no code sends today (settings audit 2026-12-02). They stay
+# in the registry so an override saved earlier still resolves, but the Email Designer
+# does not list them: editing the wording of an email that never goes out helps nobody.
+#   client_payment_due_soon / client_payment_overdue  no payment-plan reminder job exists
+#   admin_training_log                                 its sender has no caller
+#   client_pack_receipt                                pack sales use the standard receipt email
+# If one of these starts being sent again, take it out of this set.
+NOT_SENT = frozenset({"client_payment_due_soon", "client_payment_overdue", "admin_training_log", "client_pack_receipt"})
+
+
 def get_template(slug: str):
     """Return the registry entry for `slug`, or None if not registered."""
     for t in EMAIL_TEMPLATES:

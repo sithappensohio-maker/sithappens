@@ -72,9 +72,10 @@ describe("the sales-tax setting is somewhere a person would look", () => {
     // It used to render at the BOTTOM of Backup & Restore, under "what's in
     // a backup?", user migration and photo compression. Nobody found it, and
     // an un-ticked box there looks exactly like "tax is broken".
-    const finance = src.slice(src.indexOf('label: "Finance & Bookkeeping"'),
-                              src.indexOf('label: "Rewards & Referrals"'));
-    expect(finance).toMatch(/id: "sales_tax", label: "Sales Tax"/);
+    // The Settings menu is data now (lib/settingsMap.js), so this reads the menu itself.
+    const { SETTINGS_CATEGORIES } = require("../lib/settingsMap");
+    const finance = SETTINGS_CATEGORIES.find((c) => c.label === "Finance & Bookkeeping");
+    expect(finance.subsections.find((s) => s.id === "sales_tax")?.label).toBe("Sales Tax");
     expect(src).toMatch(/\{tab === "sales_tax" && <SalesTaxPanel \/>\}/);
   });
 

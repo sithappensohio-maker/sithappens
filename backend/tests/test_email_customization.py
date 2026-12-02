@@ -27,7 +27,7 @@ def test_list_templates_includes_registry_slugs(admin_headers):
     slugs = {t["slug"] for t in rows}
     # Spot-check a handful of well-known slugs
     for required in ["client_homework_assigned", "client_booking_approved", "admin_new_booking",
-                     "client_low_credits", "client_pack_receipt", "account_claim",
+                     "client_low_credits", "client_payment_received", "account_claim",
                      "trainer_monday_digest"]:
         assert required in slugs, f"Missing template slug: {required}"
     # Each row exposes defaults + override + variables

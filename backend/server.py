@@ -10619,73 +10619,56 @@ def _default_settings() -> dict:
         # vaccine guard, and capacity guards. New keys are nested-backfilled
         # on every `get_settings()` so existing installs gain them silently.
         "day_to_day": {
+            # Every key here is read by something. The settings audit of 2026-12-02 took
+            # out the ones that weren't: the whole "ui", "services" and "finance" blocks
+            # and 31 single keys (no-show fee, deposits, pack expiry, vacation mode,
+            # check-in windows, streak targets, referral reward shape, waiver re-sign...).
+            # A value for one of those saved on an older install is simply ignored. Do not
+            # add a key back until code reads it.
             # ── Money ──────────────────────────────────────────────────
             "money": {
                 "tipping_enabled": False,           # show tipping prompt at checkout
                 "tip_presets_pct": [15, 18, 20],    # quick-pick tip percentages
                 "tip_allow_custom": True,
-                "late_pickup_fee_per_15min": 0.0,   # $ per 15 min past closing
-                "late_pickup_grace_min": 10,        # grace period before fee kicks in
-                "cancellation_tier1_hours": 48,     # ≥ this many hours → free cancel
+                "late_pickup_fee_per_15min": 0.0,   # DAYCARE only: $ per 15 min past the booked pickup time
+                "late_pickup_grace_min": 10,        # grace period before that fee starts
+                # The cancellation tiers have no Settings fields and no screen offers a
+                # cancellation charge (the business charges none). They stay only because
+                # the cancel route still reads them when called with forfeit=true.
+                "cancellation_tier1_hours": 48,
                 "cancellation_tier1_pct": 0,
-                "cancellation_tier2_hours": 24,     # between tier1 and tier2 → tier2_pct of service
+                "cancellation_tier2_hours": 24,
                 "cancellation_tier2_pct": 50,
-                "cancellation_tier3_pct": 100,      # < tier2 hours → tier3_pct
-                "no_show_fee_pct": 100,             # % of service charged on no-show
-                "boarding_deposit_pct": 0,          # % required upfront at booking
-                "credit_pack_expiry_days": 0,       # 0 = never expire
+                "cancellation_tier3_pct": 100,
                 "round_to_dollar": False,
-                "auto_decline_if_balance_over": 0,  # $0 = off; otherwise auto-decline new bookings
+                "auto_decline_if_balance_over": 0,  # $0 = off; otherwise refuse new client bookings over it
             },
             # ── Holiday & Peak Season ─────────────────────────────────
             "seasonal": {
                 "holiday_surcharges": [],           # [{date: "2026-12-25", multiplier: 1.5, label: "Christmas Day"}]
                 "peak_season_ranges": [],           # [{start: "2026-06-15", end: "2026-08-15", multiplier: 1.25, label: "Summer Peak"}]
-                "holiday_lockout_days": 0,          # block new bookings N days before any holiday
-                "vacation_message": "",             # banner shown on portal during owner vacation
-                "vacation_start": "",               # ISO date
-                "vacation_end": "",
             },
-            # ── Booking & Capacity Guardrails ─────────────────────────
+            # ── Booking limits ────────────────────────────────────────
             "guardrails": {
-                "min_advance_booking_hours": 0,     # 0 = same-day allowed
+                "min_advance_booking_hours": 0,     # 0 = off
                 "same_day_booking_allowed": True,
-                "weekend_lead_time_hours": 0,       # extra lead time for Sat/Sun bookings
+                "weekend_lead_time_hours": 0,       # a separate minimum notice for Sat/Sun bookings
                 "max_bookings_per_client_per_day": 0,  # 0 = unlimited. Counted per DOG since 2026-12-02 (the key kept its name)
                 "max_consecutive_boarding_nights": 0,  # 0 = unlimited
                 "max_dogs_per_kennel": 1,
                 "staff_dog_ratio_warn_at": 10,      # warn (don't block) if ratio exceeds 1:N
-                "setup_cleanup_buffer_min": 0,      # minutes between back-to-back training
                 "block_bookings_if_vaccines_expired": True,
-                "check_in_window_start": "",        # HH:MM, blank = no restriction
-                "check_in_window_end": "",
-                "check_out_window_start": "",
-                "check_out_window_end": "",
             },
-            # ── Communication Lead Times ──────────────────────────────
+            # ── Email timing ──────────────────────────────────────────
             "comms": {
                 "reminder_email_hours_before": 24,
                 "appointment_reminder_enabled": True,  # training/grooming/photography/Meet & Greet, not daycare/boarding
-                "vaccine_expiry_warn_days_extended": 30,  # additional reminders (existing top-level vaccine_warning_days)
-                "inactive_client_days": 90,         # send "we miss you" after N days no visits
-                "review_request_days_after_visit": 2,
-                "birthday_email_enabled": True,
-                "report_card_auto_send": "per_session",  # per_session | weekly_digest | off
                 "quiet_hours_start": "21:00",       # emails due in quiet hours wait until they end
                 "quiet_hours_end": "08:00",
                 "quiet_hours_enabled": False,
-                "reply_to_address": "",             # blank = use system from-address
-                "email_footer_signature": "",
             },
-            # ── Trophies / Loyalty / Referrals ────────────────────────
+            # ── Shop loyalty ──────────────────────────────────────────
             "loyalty": {
-                "streak_target_daycare": 30,
-                "streak_target_training": 14,
-                "streak_target_boarding": 5,
-                "trophy_reward_value_usd": 0,       # 0 = trophy is symbolic only
-                "referral_reward_type": "credit",   # "credit" | "dollar_off" | "percent_off" | "free_session"
-                "referral_reward_amount": 1,        # interpreted based on _type
-                "referral_reward_service": "daycare",  # which credit pool gets the +1
                 # Shop purchases build up toward a free credit rather than
                 # granting one per order (owner: a whole credit per order
                 # "gives away too much") — every order's eligible total
@@ -10695,19 +10678,14 @@ def _default_settings() -> dict:
                 # remainder carries forward. 0 disables Shop rewards.
                 "shop_reward_threshold_usd": 75.0,
                 "shop_reward_service": "daycare",   # which credit pool a crossed threshold grants
+                # Once a client's lifetime visit count reaches this, every Shop
+                # checkout gets the percent below off automatically, no code to
+                # enter (owner request 2026-10-15: "regular clients with at least
+                # 10 visits auto get the 10 percent in the shop"). 0 disables it.
                 "loyalty_tier_bronze_visits": 10,
-                "loyalty_tier_silver_visits": 25,
-                "loyalty_tier_gold_visits": 50,
-                "loyalty_tier_platinum_visits": 100,
-                # Reuses the Bronze visit threshold above rather than a
-                # parallel one — once a client's lifetime visit count
-                # reaches it, every Shop checkout gets this percent off
-                # automatically, no code to enter (owner request
-                # 2026-10-15: "regular clients with at least 10 visits
-                # auto get the 10 percent in the shop"). 0 disables it.
                 "loyalty_tier_bronze_shop_discount_pct": 10,
             },
-            # ── Vaccines & Waiver ─────────────────────────────────────
+            # ── Vaccine rules ─────────────────────────────────────────
             "compliance": {
                 "vaccines_per_service": {           # if blank list → use global required_vaccines
                     "daycare": [],
@@ -10718,30 +10696,7 @@ def _default_settings() -> dict:
                 },
                 "block_on_expiry_day": True,        # False = allow day-of, block after
                 "vaccine_doc_upload_required": False,
-                "waiver_resign_frequency": "version_bump",  # "annual" | "never" | "version_bump"
-                "waiver_scope": "first_visit",      # "first_visit" | "every_visit" | "bookings_only"
             },
-            # ── Service-specific ──────────────────────────────────────
-            "services": {
-                "boarding_includes_daycare": True,  # boarding price covers daycare hours
-                "training_session_length_min": 60,
-                "training_graduation_pct_mastery": 80,
-                "training_graduation_consecutive_successes": 3,
-                "photography_default_price": 200,
-                "photography_edited_photos_included": 25,
-                "photography_delivery_sla_days": 5,
-                "grooming_bath_duration_min": 60,
-                "grooming_nailtrim_duration_min": 15,
-            },
-            # ── Finance / Bookkeeping ─────────────────────────────────
-            "finance": {
-                "fiscal_year_start_month": 1,       # 1-12
-                "bookkeeping_export_format": "csv", # "csv" | "quickbooks" | "wave"
-                "form_1099_threshold_usd": 600,
-            },
-            # The "ui" block (splatter, CTA copy, PWA name, time/date format, week start,
-            # show prices...) was removed 2026-12-02: none of it changed anything a
-            # client saw. A saved day_to_day.ui on an older install is simply ignored.
         },
         # Sprint 110di-17 — Feature Visibility. Single source of truth for
         # whether each major app feature is enabled. All default True so
@@ -55672,7 +55627,7 @@ async def create_multi_date_bookings(body: MultiDateBookingIn, user: dict = Depe
 # ============================================================
 # Email Customization (admin) + Homework Streak (portal)
 # ============================================================
-from email_templates_registry import EMAIL_TEMPLATES as _EMAIL_REGISTRY, get_template as _email_get_template  # noqa: E402
+from email_templates_registry import EMAIL_TEMPLATES as _EMAIL_REGISTRY, NOT_SENT as _EMAIL_NOT_SENT, get_template as _email_get_template  # noqa: E402
 
 
 def _email_settings_defaults() -> dict:
@@ -55725,6 +55680,8 @@ async def list_email_templates(_: dict = Depends(require_admin_and_permission("m
     out = []
     for tpl in _EMAIL_REGISTRY:
         slug = tpl["slug"]
+        if slug in _EMAIL_NOT_SENT:
+            continue   # registered, but nothing sends it: not offered for editing
         ov = overrides.get(slug, {}) or {}
         out.append({
             "slug": slug, "name": tpl["name"], "description": tpl["description"],
@@ -59102,7 +59059,10 @@ async def get_review_links(_: dict = Depends(require_employee_or_admin)):
     s = await get_settings()
     rl = s.get("review_links") or {}
     return {
-        "google_url": rl.get("google_url", ""),
+        # One Google review link for the staff button and the report-card email
+        # (email_service.google_review_url): a link saved only in the old Email
+        # Designer box shows here too.
+        "google_url": await email_service.google_review_url(),
         "facebook_url": rl.get("facebook_url", ""),
         "yelp_url": rl.get("yelp_url", ""),
         "default_message": rl.get("default_message",
@@ -59122,6 +59082,11 @@ async def set_review_links(body: ReviewLinksIn, _: dict = Depends(require_admin_
         {"$set": {"review_links": current, "updated_at": now_iso()}},
         upsert=True,
     )
+    if "google_url" in patch:
+        # The Google link lives here now. Drop the old Email Designer copy, so clearing
+        # the link here really takes the review button out of the report-card email.
+        await db.email_settings.update_one({"_id": "singleton"}, {"$set": {"google_review_url": ""}})
+        email_service.invalidate_settings_cache()
     s2 = await get_settings()
     rl2 = s2.get("review_links") or {}
     return {

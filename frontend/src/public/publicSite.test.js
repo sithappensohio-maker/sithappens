@@ -133,7 +133,9 @@ test("Settings → Public Website edits the same facts the website reads", () =>
   const settings = read("..", "screens", "Settings.jsx");
   const panel = read("..", "components", "PublicWebsitePanel.jsx");
   expect(settings).toMatch(/import PublicWebsitePanel from "\.\.\/components\/PublicWebsitePanel"/);
-  expect(settings).toMatch(/\{ id: "public_site", label: "Public Website", icon: "fa-globe",/);
+  // The Settings menu is data now (lib/settingsMap.js), so this reads the menu itself.
+  const { allSettingsCards } = require("../lib/settingsMap");
+  expect(allSettingsCards().find((c) => c.id === "public_site")).toMatchObject({ label: "Public Website", icon: "fa-globe" });
   expect(settings).toMatch(/\{tab === "public_site" && <PublicWebsitePanel \/>\}/);
   expect(panel).toMatch(/api\.get\("\/public\/site"\)/);
   expect(panel).toMatch(/api\.put\("\/settings", \{ public_site \}\)/);

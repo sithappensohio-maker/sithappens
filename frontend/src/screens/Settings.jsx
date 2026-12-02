@@ -25,6 +25,7 @@ import ThemeGallery from "../components/ThemeGallery";
 import { VAX_OPTIONS } from "../lib/vaccineOptions";
 import CapacityPanel from "../components/CapacityPanel";
 import { PORTAL_OLD_DEFAULTS, portalNoBookingsMessage } from "../lib/clientLabels";
+import { MOVED_SETTINGS_CARDS, SETTINGS_CATEGORIES, allSettingsCards, searchSettings } from "../lib/settingsMap";
 
 // Section 6 — Common Settings shortcuts. Each entry just points at an
 // existing subsection id (or, for Shop Categories, the external
@@ -43,7 +44,7 @@ const COMMON_SETTINGS_SHORTCUTS = [
   { key: "receipts", label: "Receipt Settings", icon: "fa-receipt", id: "receipts" },
   { key: "pricing_tiers", label: "Pricing Tiers", icon: "fa-users-viewfinder", id: "pricing_tiers" },
   { key: "client_portal_controls", label: "Client Portal Controls", icon: "fa-mobile-screen-button", id: "client_portal_controls" },
-  { key: "automation", label: "Email Notifications", icon: "fa-paper-plane", id: "automation" },
+  { key: "automation", label: "Automatic Emails", icon: "fa-paper-plane", id: "automation" },
 ];
 
 const DAYS = ["monday","tuesday","wednesday","thursday","friday","saturday","sunday"];
@@ -51,7 +52,9 @@ const DAYS = ["monday","tuesday","wednesday","thursday","friday","saturday","sun
 export default function Settings({ initialSection = null, onSectionChange = () => {} }) {
   const { user } = useAuth();
   const [s, setS] = useState(null);
-  const [tab, setTab] = useState(initialSection || "__overview__ops");
+  // A removed card's old id (an old bookmark) lands on the category it used to be in.
+  const landing = (section) => MOVED_SETTINGS_CARDS[section] || section;
+  const [tab, setTab] = useState(landing(initialSection) || "__overview__ops");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -85,277 +88,12 @@ export default function Settings({ initialSection = null, onSectionChange = () =
   };
 
   // ──────────────────────────────────────────────────────────────────────
-  // Sprint 110eh — Settings hub restructure.
-  // 9 master categories. Each subsection carries a description + access
-  // badges so the overview cards explain themselves. Subsections without a
-  // built panel render as "Coming soon" cards (no fake controls).
-  //
-  // IMPORTANT: This is a NAVIGATION reshuffle only. Underlying panels stay
-  // intact — `DayToDayControls` is still one mega-panel under Business
-  // Operations. The follow-up pass will split it into per-category
-  // sub-panels (Quiet Hours, Holiday Pricing, etc.).
+  // The Settings hub: nine categories, each a grid of cards. A card opens a
+  // panel here or links to a setting that lives on another screen.
   // ──────────────────────────────────────────────────────────────────────
-  const CATEGORIES = [
-    {
-      id: "ops",
-      label: "Business Operations",
-      icon: "fa-clipboard-check",
-      accent: "shSecondary",
-      blurb: "Hours, capacity, booking rules, and recurring schedules.",
-      subsections: [
-        { id: "feature_visibility", label: "Feature Visibility", icon: "fa-toggle-on",
-          desc: "On/off switches for client booking of each service, Rewards, Trivia, School Practice, Online School, Client Messaging, the Waitlist and the Staff screen. Each switch says exactly what it hides.",
-          badges: ["Live", "Admin-only"] },
-        { id: "client_portal_controls", label: "Client Portal Controls", icon: "fa-mobile-screen-button",
-          desc: "Hide parts of the client portal, post an announcement banner, and set the booking-locked and no-bookings messages. The portal picks the client's most important next step by itself.",
-          badges: ["Live", "Client-facing"] },
-        { id: "booking_flow_controls", label: "Booking Flow Controls", icon: "fa-calendar-check",
-          desc: "Rules for every active bookable service, with category defaults underneath: online booking, approval, instant confirmation, same-day access, lead time, and advance-booking window.",
-          badges: ["Live", "Per-service"] },
-        { id: "dashboard_widgets", label: "Today Screen", icon: "fa-grip",
-          desc: "Hide the optional parts of the Today screen: the owner clock, closing routine, mileage, sales tax, Tax Center, and the daily fact, tip and trivia.",
-          badges: ["Live", "Visibility-only"] },
-        { id: "day_to_day", label: "Operator Quick Controls", icon: "fa-bolt",
-          desc: "At-a-glance status of the rules you tweak most often, with deep links to each setting's true home.",
-          badges: ["Live", "Admin-only"] },
-        { id: "hours", label: "Hours & Closures", icon: "fa-clock",
-          desc: "Weekly business hours, holiday closures, blackout dates.",
-          badges: ["Live", "Client-facing"] },
-        { id: "capacity", label: "Capacity", icon: "fa-warehouse",
-          desc: "How many dogs daycare takes a day and boarding takes a night. Kennel names are edited on the Kennel Board.",
-          badges: ["Live", "Admin-only"] },
-        { id: "_d2d_guardrails", label: "Booking Guardrails", icon: "fa-shield",
-          desc: "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
-          badges: ["Live", "Admin-only"], d2dSection: "guardrails" },
-        { id: "rules", label: "Booking Rules (legacy)", icon: "fa-clipboard-list",
-          desc: "How far ahead clients can book, the online-cancel cutoff, daycare half-day pricing, boarding pickup times and late-pickup charge, and the multi-dog discount.",
-          badges: ["Live", "Client-facing"] },
-        { id: "_d2d_services", label: "Service Operational Defaults", icon: "fa-paw",
-          desc: "Training session length, graduation thresholds, photography SLA, grooming durations.",
-          badges: ["Live", "Staff-only"], d2dSection: "services" },
-      ],
-    },
-    {
-      id: "pricing",
-      label: "Services & Pricing",
-      icon: "fa-dollar-sign",
-      accent: "shPrimary",
-      blurb: "Services, programs, packs, plans, taxes, and discounts.",
-      subsections: [
-        { id: "services", label: "Services & Programs", icon: "fa-paw",
-          desc: "Daycare, boarding, grooming, training services, programs, and base prices.",
-          badges: ["Live", "Client-facing"] },
-        { id: "credit_packs", label: "Credit Packs", icon: "fa-coins",
-          desc: "Pre-paid pack catalog for daycare, training, grooming.",
-          badges: ["Live", "Client-facing"] },
-        { id: "payment_plans", label: "Payment Plans", icon: "fa-file-invoice-dollar",
-          desc: "The agreement text and business name used on payment plans. Plans themselves are made on a client's profile.",
-          badges: ["Live", "Admin-only"] },
-        { id: "receipts", label: "Receipts", icon: "fa-receipt",
-          desc: "Business info shown on receipts, thank-you/policy messages, which optional details appear, and auto-email/auto-print.",
-          badges: ["Live", "Client-facing"] },
-        { id: "pricing_tiers", label: "Pricing Tiers", icon: "fa-users-viewfinder",
-          desc: "Grandfathered pricing groups (Founding Clients, Staff Pricing, etc.) — set a fixed price for a service, credit pack, or product across every client assigned to the tier at once.",
-          badges: ["Live", "Admin-only"] },
-        { id: "_d2d_money", label: "Money Rules", icon: "fa-dollar-sign",
-          desc: "Tipping at checkout, the daycare late-pickup fee, rounding, and a balance limit for new bookings.",
-          badges: ["Live", "Client-facing"], d2dSection: "money" },
-        { id: "_d2d_seasonal", label: "Holiday & Peak-Season Pricing", icon: "fa-calendar-star",
-          desc: "Holiday surcharges, peak-season ranges, holiday lockouts, vacation auto-message.",
-          badges: ["Live", "Client-facing"], d2dSection: "seasonal" },
-        { id: "_discounts_soon", label: "Discounts & Coupons", icon: "fa-percent",
-          desc: "Multi-dog discounts, promo codes, seasonal sales.",
-          badges: ["Coming soon"], comingSoon: true },
-      ],
-    },
-    {
-      id: "compliance",
-      label: "Clients, Dogs & Compliance",
-      icon: "fa-shield-heart",
-      accent: "shAccent",
-      blurb: "Profile defaults, vaccines, waivers, behavior notes, and intake paperwork.",
-      subsections: [
-        { id: "vaccines", label: "Vaccine Requirements", icon: "fa-shield-virus",
-          desc: "Which vaccines every dog needs to book, and how many days ahead to flag one that is about to expire.",
-          badges: ["Live", "Client-facing"] },
-        { id: "waiver", label: "Waiver", icon: "fa-file-signature",
-          desc: "Liability waiver content and acceptance settings.",
-          badges: ["Live", "Client-facing"] },
-        { id: "agreements", label: "Service & Program Agreements", icon: "fa-file-contract",
-          desc: "Versioned agreements for boarding, services, and training programs. Signed snapshots stay immutable.",
-          badges: ["Live", "Client-facing"] },
-        { id: "_d2d_compliance", label: "Compliance Rules", icon: "fa-syringe",
-          desc: "Per-service vaccine matrix, block-on-expiry behavior, waiver re-sign frequency & scope.",
-          badges: ["Live", "Admin-only"], d2dSection: "compliance" },
-        { id: "commands", label: "Training Commands", icon: "fa-graduation-cap",
-          desc: "Standard commands menu for trainers, behavior tags for report cards.",
-          badges: ["Live", "Staff-only"] },
-        { id: "_intake_link", label: "Intake Forms", icon: "fa-clipboard",
-          desc: "Custom new-client intake questionnaires, daycare/boarding temperament forms, bite disclosures, and more. (Opens the Intake Forms screen.)",
-          badges: ["Live", "Client-facing"], externalTab: "intake" },
-        { id: "_incidents_link", label: "Incidents & Safety Flags", icon: "fa-triangle-exclamation",
-          desc: "Severity tiers, full type taxonomy, manager/client review toggles, plus auto-suggested safety flags on every dog. (Opens the Incidents screen.)",
-          badges: ["Live", "Admin-only"], externalTab: "incidents" },
-      ],
-    },
-    {
-      id: "comms",
-      label: "Email & Notifications",
-      icon: "fa-paper-plane",
-      accent: "shPrimary",
-      blurb: "Every email path, template, schedule, and deliverability check.",
-      subsections: [
-        { id: "email_designer", label: "Email Designer", icon: "fa-envelope-open-text",
-          desc: "Branding, signature, and per-template subject + body overrides for all 46 emails.",
-          badges: ["Live", "Client-facing"] },
-        { id: "automation", label: "Email Automation", icon: "fa-paper-plane",
-          desc: "Which automations fire and when — controlled at the global automation level.",
-          badges: ["Live", "Admin-only"] },
-        { id: "_d2d_comms", label: "Email Timing & Quiet Hours", icon: "fa-clock",
-          desc: "Reminder lead time, review-request delay, quiet hours, reply-to address, footer signature.",
-          badges: ["Live", "Client-facing"], d2dSection: "comms" },
-        { id: "_sms_soon", label: "Text Message Settings", icon: "fa-mobile-screen",
-          desc: "SMS reminders for tomorrow's appointments (Twilio).",
-          badges: ["Coming soon"], comingSoon: true },
-        { id: "_marketing_emails_soon", label: "Marketing Emails", icon: "fa-bullhorn",
-          desc: "Newsletter cadence, segmentation, broadcast composer.",
-          badges: ["Coming soon"], comingSoon: true },
-      ],
-    },
-    {
-      id: "branding",
-      label: "Marketing & Branding",
-      icon: "fa-palette",
-      accent: "shSecondary",
-      blurb: "Logo, brand colors, public copy, QR codes, and portal content.",
-      subsections: [
-        { id: "brand", label: "Brand & Appearance", icon: "fa-palette",
-          desc: "Brand colors, typography, surfaces, and the overall interface intensity. Advanced legacy theme overrides stay tucked away unless you need them.",
-          badges: ["Live", "Client-facing"] },
-        { id: "service_info", label: "Public Service Info", icon: "fa-circle-info",
-          desc: "Short descriptions of daycare, boarding and grooming for the public homepage, and of photography for the client's Photography page.",
-          badges: ["Live", "Client-facing"] },
-        { id: "tags", label: "Mood Tags", icon: "fa-tags",
-          desc: "Daily mood / personality tags trainers can stick on report cards.",
-          badges: ["Live", "Staff-only"] },
-        { id: "portal_links", label: "Portal Links", icon: "fa-link",
-          desc: "Links shown to clients in the portal: your apparel store, your website, your photography portfolio and a fallback photo gallery.",
-          badges: ["Optional", "Client-facing"] },
-        { id: "public_site", label: "Public Website", icon: "fa-globe",
-          desc: "What logged-out visitors see at sithappens.app: contact details, address, service area, homepage headline, gallery and social links. Prices and hours come from their own settings.",
-          badges: ["Live", "Client-facing"] },
-        { id: "photography_gallery", label: "Photography Page", icon: "fa-camera-retro",
-          desc: "Featured photo gallery and headline shown on the full-screen client Photography page. Packages reuse the Services & Programs catalog.",
-          badges: ["Live", "Client-facing"] },
-        { id: "portal_first_visit", label: "First Visit Card", icon: "fa-paw",
-          desc: "Edit the 'What to expect on your first visit' card shown on every new client's portal. Add, remove, or reorder bullets.",
-          badges: ["Live", "Client-facing"] },
-        { id: "review_links", label: "Review Links", icon: "fa-star",
-          desc: "Your Google and Facebook review links and the message staff copy when they ask a client for a review, from the Request Review button on a client or dog card.",
-          badges: ["Live", "Staff-only"] },
-        { id: "marketing_qr", label: "Marketing QR Codes", icon: "fa-qrcode",
-          desc: "Generate branded QR codes for flyers, business cards, kennel posters.",
-          badges: ["Optional", "Admin-only"] },
-      ],
-    },
-    {
-      id: "staff",
-      label: "Staff & Admin",
-      icon: "fa-users-gear",
-      accent: "shSecondary",
-      blurb: "Team accounts, roles, permissions, schedule visibility.",
-      subsections: [
-        { id: "_staff_link", label: "Manage Staff", icon: "fa-users",
-          desc: "Add, edit, and remove trainers, kennel-techs, and front-desk team. (Opens the Staff screen.)",
-          badges: ["Live", "Admin-only"], externalTab: "staff" },
-        { id: "_roles_link", label: "Roles & Permissions", icon: "fa-lock",
-          desc: "Owner / Manager / Trainer / Daycare / Boarding / Front Desk / Read-only with a 13-key permission matrix. (Assign roles inside the Staff screen — the role panel sits at the top.)",
-          badges: ["Live", "Admin-only"], externalTab: "staff" },
-        { id: "permission_matrix", label: "Permission Matrix", icon: "fa-table-cells-large",
-          desc: "Visual matrix of every role × permission. Toggle a checkbox to grant/revoke; saves go live on next request. Owner role is immutable (lockout protection).",
-          badges: ["Live", "Admin-only"] },
-        { id: "_payroll_soon", label: "Payroll Settings", icon: "fa-money-check",
-          desc: "Hourly rates, overtime rules, pay-period boundaries.",
-          badges: ["Coming soon"], comingSoon: true },
-      ],
-    },
-    {
-      id: "finance",
-      label: "Finance & Bookkeeping",
-      icon: "fa-chart-pie",
-      accent: "shPrimary",
-      blurb: "Income reports, payment processors, refunds, and bookkeeping exports.",
-      subsections: [
-        { id: "_income_link", label: "Income Dashboard", icon: "fa-chart-line",
-          desc: "Live P&L, weekly tallies, transaction log, and exports. (Opens the Income screen.)",
-          badges: ["Live", "Admin-only"], externalTab: "income" },
-        { id: "_d2d_finance", label: "Finance Defaults", icon: "fa-chart-pie",
-          desc: "Fiscal year start, bookkeeping export format, 1099 threshold.",
-          badges: ["Live", "Admin-only"], d2dSection: "finance" },
-        { id: "sales_tax", label: "Sales Tax", icon: "fa-percent",
-          desc: "Whether you collect sales tax and at what rate. Merchandise is taxed; services never are.",
-          badges: ["Live", "Admin-only"] },
-        { id: "payment_options", label: "Payment Options", icon: "fa-money-bill-wave",
-          desc: "The \"How to pay\" note clients see: which methods to list (Venmo, PayPal, card, cash, check), with your wording and links. It lists methods only; it does not turn card payments on or off.",
-          badges: ["Live", "Client-facing"] },
-        { id: "_processors_soon", label: "Payment Processors", icon: "fa-credit-card",
-          desc: "Stripe / processor keys, webhook health, payout schedule.",
-          badges: ["Coming soon"], comingSoon: true },
-        { id: "_refunds_soon", label: "Refund Rules", icon: "fa-rotate-left",
-          desc: "Refund windows, partial refund logic, reason codes.",
-          badges: ["Coming soon"], comingSoon: true },
-      ],
-    },
-    {
-      id: "rewards",
-      label: "Rewards & Referrals",
-      icon: "fa-trophy",
-      accent: "shAccent",
-      blurb: "Trophies, streaks, loyalty tiers, referral rules, and badges.",
-      subsections: [
-        { id: "_rewards_center_link", label: "Rewards Center", icon: "fa-gift",
-          desc: "Review real referral rewards, trivia perks, reward-credit grants, and client credit balances. (Opens the Rewards screen.)",
-          badges: ["Live", "Admin-only"], externalTab: "rewards_center" },
-        { id: "_trophies_link", label: "Trophy Wall", icon: "fa-trophy",
-          desc: "Browse, award, and revoke trophies for dogs and clients. (Opens the Trophies screen.)",
-          badges: ["Live", "Client-facing"], externalTab: "trophies" },
-        { id: "_d2d_loyalty", label: "Loyalty Tiers, Streaks & Referral Rules", icon: "fa-medal",
-          desc: "Configure loyalty tiers and referral rules. Actual pending rewards live in the Rewards Center.",
-          badges: ["Live", "Client-facing"], d2dSection: "loyalty" },
-        { id: "_streaks_soon", label: "Streak Auto-Awards", icon: "fa-fire",
-          desc: "Auto-grant a trophy when a streak crosses N consecutive visits.",
-          badges: ["Coming soon"], comingSoon: true },
-      ],
-    },
-    {
-      id: "system",
-      label: "System & Data",
-      icon: "fa-shield-halved",
-      accent: "shSecondary",
-      blurb: "Account, backups, error logs, data export, and security.",
-      subsections: [
-        { id: "account", label: "My Account", icon: "fa-user-shield",
-          desc: "Your signed-in admin profile and password.",
-          badges: ["Live", "Admin-only"] },
-        { id: "backup", label: "Backup & Restore", icon: "fa-database",
-          desc: "Snapshot the database, restore from a backup, or download a copy.",
-          badges: ["Live", "Admin-only"] },
-        { id: "errors", label: "Server Errors", icon: "fa-triangle-exclamation",
-          desc: "Recent server-side error log — useful for support.",
-          badges: ["Live", "Admin-only"] },
-        { id: "data_export", label: "Data Export", icon: "fa-cloud-arrow-down",
-          desc: "On-demand CSV exports of clients, dogs, bookings, finances, intake submissions, comms, time-clock and more.",
-          badges: ["Live", "Admin-only"] },
-        { id: "_duplicate_check_link", label: "Duplicate Check", icon: "fa-copy",
-          desc: "Safe preview-only scan for duplicate clients and dogs before credits, bookings, vaccines, or payments get split across accounts. (Opens Duplicate Check.)",
-          badges: ["Live", "Preview only"], externalTab: "duplicate_check" },
-        { id: "_audit_link", label: "Audit Log", icon: "fa-list-check",
-          desc: "Searchable trail of every admin/staff write — who did what when, with redacted payload. (Opens the Audit Log screen.)",
-          badges: ["Live", "Admin-only"], externalTab: "audit" },
-      ],
-    },
-  ];
-  const allSubs = CATEGORIES.flatMap(c => c.subsections.map(s => ({ ...s, _cat: c })));
+  // The menu itself (categories, cards, search keywords) lives in lib/settingsMap.js.
+  const CATEGORIES = SETTINGS_CATEGORIES;
+  const allSubs = allSettingsCards();
   const findCategoryOf = (tabId) =>
     CATEGORIES.find(c => c.subsections.some(s => s.id === tabId))?.id || "ops";
   const categoryForTab = (tabId) => tabId?.startsWith("__overview__")
@@ -365,15 +103,14 @@ export default function Settings({ initialSection = null, onSectionChange = () =
   const [category, setCategory] = useState(() => categoryForTab(tab));
   const [search, setSearch] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [showPlanned, setShowPlanned] = useState(false);
 
   // Phase 2 routing: browser Back/Forward can change the active Settings
   // subsection without remounting this large screen, so keep local panel
   // state synchronized to the URL-derived section from App.
   useEffect(() => {
     if (!initialSection) return;
-    setTab(initialSection);
-    setCategory(categoryForTab(initialSection));
+    setTab(landing(initialSection));
+    setCategory(categoryForTab(landing(initialSection)));
     setMobileNavOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSection]);
@@ -423,14 +160,10 @@ export default function Settings({ initialSection = null, onSectionChange = () =
   const activeCategory = CATEGORIES.find(c => c.id === category) || CATEGORIES[0];
   const activeSub = !isOverview ? allSubs.find(s => s.id === tab) : null;
 
-  // Search matches subsections by label + description (case-insensitive).
-  const q = search.trim().toLowerCase();
-  const searchHits = q.length >= 2
-    ? allSubs.filter(s =>
-        (!s.comingSoon || showPlanned) &&
-        (s.label.toLowerCase().includes(q) || (s.desc || "").toLowerCase().includes(q)),
-      )
-    : [];
+  // Search looks at each card's title, its description and the settings inside it.
+  const searchHits = searchSettings(search, allSubs);
+  // A card id that no longer exists (an old bookmark) shows its category instead of a blank page.
+  const knownTab = isOverview || !!activeSub;
 
   if (!s) return <div className="text-shTextMuted text-sm">Loading settings…</div>;
 
@@ -473,7 +206,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Search every setting…"
+            placeholder="Search settings: try &quot;late pickup&quot; or &quot;birthday&quot;"
             data-testid="settings-search"
             className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded-lg pl-9 pr-3 py-2 text-[14px] text-shText focus:border-shSecondary/60 outline-none"
           />
@@ -497,10 +230,6 @@ export default function Settings({ initialSection = null, onSectionChange = () =
             </div>
           )}
         </div>
-        <label className="flex items-center gap-2 text-[12px] font-black uppercase tracking-widest text-shTextMuted shrink-0 cursor-pointer select-none" data-testid="settings-show-planned-toggle">
-          <input type="checkbox" checked={showPlanned} onChange={(e) => setShowPlanned(e.target.checked)} className="accent-shSecondary w-4 h-4" />
-          Show planned features
-        </label>
       </div>
 
       {/* Common Settings — quick jumps to the settings operators reach for
@@ -565,8 +294,8 @@ export default function Settings({ initialSection = null, onSectionChange = () =
 
         {/* Main content */}
         <div className="flex-1 min-w-0 sh-settings-canvas overflow-x-auto">
-          {isOverview ? (
-            <CategoryOverview category={activeCategory} onOpen={openSub} showPlanned={showPlanned} />
+          {!knownTab || isOverview ? (
+            <CategoryOverview category={activeCategory} onOpen={openSub} />
           ) : (
             <>
               {/* Inline back link to the parent category overview */}
@@ -579,7 +308,14 @@ export default function Settings({ initialSection = null, onSectionChange = () =
                 <i className="fas fa-chevron-left"/> Back to {activeCategory.label}
               </button>
               {tab === "day_to_day" && <DayToDayPanel s={s} save={save} saving={saving} />}
-              {tab.startsWith("_d2d_") && <DayToDayPanel s={s} save={save} saving={saving} section={tab.replace("_d2d_", "")} />}
+              {tab === "_d2d_guardrails" && <BookingLimitsPanel s={s} save={save} saving={saving} />}
+              {tab.startsWith("_d2d_") && tab !== "_d2d_guardrails" && <DayToDayPanel s={s} save={save} saving={saving} section={tab.replace("_d2d_", "")} />}
+              {tab === "meet_greet" && <MeetNGreetPanel />}
+              {tab === "client_accounts" && <BulkClaimEmailsSection />}
+              {tab === "photo_storage" && <PhotoCompressionPanel />}
+              {tab === "year_end" && <YearEndExportsPanel />}
+              {tab === "trivia" && <TriviaPanel />}
+              {tab === "dog_facts" && <DogFactsPanel />}
               {tab === "hours" && <HoursPanel s={s} save={save} saving={saving} />}
               {tab === "brand" && (
                 <div className="space-y-6">
@@ -1781,7 +1517,7 @@ function DashboardWidgetsPanel() {
 // ────────────────────────────────────────────────────────────────────────
 const PERM_META = [
   // Friendly label, backend key (must already exist), tooltip description.
-  { key: "settings",         label: "Manage Settings",     desc: "Access Settings, including this matrix. Required for admin-level recovery." },
+  { key: "settings",         label: "Manage Settings",     desc: "Open and change Settings. This matrix itself can only be changed by the owner." },
   { key: "finance_reports",  label: "View Finance/Reports",desc: "P&L, revenue, payments, mileage, tax reports." },
   { key: "pricing",          label: "Manage Pricing",      desc: "Edit service rates, credit pack prices and discounts, and change a price at checkout." },
   { key: "clients_view",     label: "View Clients",        desc: "Read-only access to client list + profiles." },
@@ -1794,7 +1530,7 @@ const PERM_META = [
   { key: "payroll",          label: "Manage Staff/Payroll",desc: "View time clocks, run payroll, edit staff." },
   { key: "data_export",      label: "Export Data",         desc: "CSV / JSON exports for clients, dogs, finance." },
   { key: "delete_records",   label: "Delete Records",      desc: "Hard-delete clients, dogs, bookings (rarely used)." },
-  { key: "messages",         label: "Send Messages",       desc: "Reply in client message threads, broadcast announcements." },
+  { key: "messages",         label: "Send Messages",       desc: "Read and reply in client message threads. Announcements and bulk email need Manage Communications." },
   { key: "take_payments",    label: "Take Payments",       desc: "Collect payment at checkout and record top-up payments against an open invoice." },
   { key: "friends_family_bookings", label: "Friends & Family Bookings", desc: "Book dogs from different families together on one booking, with one family paying — so they get the multi-dog discount." },
   { key: "view_shop_categories",   label: "View Shop Organization",   desc: "See how Shop products, prepaid-visit packs, and training programs are grouped into categories." },
@@ -1806,6 +1542,9 @@ const PERM_META = [
   { key: "manage_communications",   label: "Manage Communications",   desc: "Announcements, bulk email, and email templates — sending, editing, and audience selection." },
   { key: "manage_staff_scheduling", label: "Manage Staff Scheduling",  desc: "Admin-side tasks, shifts, shift templates, and time-off/punch-correction review (not an individual's own self-service views)." },
   { key: "manage_training_content", label: "Manage Training Content", desc: "Training programs, homework templates, curriculum commands, and training tips." },
+  { key: "manage_training_sessions", label: "Run Training Sessions",  desc: "Log sessions, enrol a dog in a program, update goals and review practice submissions." },
+  { key: "assign_training_staff",   label: "Assign Trainers",         desc: "Choose which trainer a dog's program belongs to." },
+  { key: "manage_school",           label: "Manage Online School",    desc: "Online School administration: courses, enrolments, checkpoints and student help." },
   { key: "manage_engagement_content", label: "Manage Engagement Content", desc: "Trivia, dog facts, photography gallery, and trophy catalog administration." },
   { key: "manage_shop_media",       label: "Manage Shop Media",       desc: "Upload and delete Shop product/credit-pack/program images." },
   { key: "sell_credits",            label: "Sell Prepaid Visits",     desc: "Sell credit packs and training programs to a client — narrower than Finance/Reports, so front-desk staff can sell without seeing P&L." },
@@ -2435,16 +2174,8 @@ function RulesPanel({ s, save, saving }) {
 
   return (
     <div className="space-y-6" data-testid="rules-panel">
-      <Section title="Booking Policy">
-        <div className="grid grid-cols-2 gap-4">
-          <Field label="Max advance booking (days)" type="number" value={r.max_advance_days||0} onChange={(v)=>set("max_advance_days", parseInt(v)||0)} testId="max-advance" />
-          <Field label="Cancellation cutoff (hours)" type="number" value={r.cancellation_cutoff_hours||0} onChange={(v)=>set("cancellation_cutoff_hours", parseInt(v)||0)} testId="cancel-cutoff" />
-        </div>
-        <p className="text-[13px] text-shTextMuted mt-3 normal-case" data-testid="rules-approval-pointer">
-          Whether a client booking needs your approval is set per service in Booking Flow Controls.
-        </p>
-      </Section>
-
+      {/* "How far ahead" and the online-cancel cutoff moved to Booking Limits (Business
+          Operations) 2026-12-02: they are booking limits, not prices. */}
       <Section title="Stay-duration pricing (auto-bill at check-out)"
                subtitle="Daycare can price from elapsed hours. Boarding bills overnight nights; pickup between the two cutoffs below adds a daycare-rate fee, pickup after the later one bills a full extra boarding night.">
         {/* This switch only turns the daycare half-day rule on or off. The boarding pickup
@@ -2599,8 +2330,83 @@ function RulesPanel({ s, save, saving }) {
   );
 }
 
-// Sprint 110dm — Dedicated tab for the day-to-day operator controls so
-// admins don't have to scroll past Booking Rules to reach them.
+// Booking Limits: every limit that applies to all services, on one page with one Save.
+// The Day-to-Day booking limits (settings.day_to_day.guardrails) plus the two booking
+// limits that used to sit in "Booking Rules (legacy)" (settings.booking_rules).
+function BookingLimitsPanel({ s, save, saving }) {
+  const [d2d, setD2d] = useState(s.day_to_day || {});
+  const [rules, setRules] = useState(s.booking_rules || {});
+  const setRule = (k, v) => setRules((r) => ({ ...r, [k]: v }));
+  return (
+    <div className="space-y-6" data-testid="day-to-day-section-guardrails">
+      <div className="bg-[var(--sh-card-base)]/40 border border-shBorder rounded-lg p-4">
+        <h3 className="text-[18px] font-black text-shPrimary uppercase tracking-widest mb-1">Booking Limits</h3>
+        <p className="text-[13px] text-shTextMuted leading-relaxed">
+          Limits that apply to every service. Rules for one service (approval, same-day, minimum notice, how far ahead) are in Booking Flow Controls.
+        </p>
+      </div>
+      <DayToDayControls d2d={d2d} setD2d={setD2d} section="guardrails" />
+      <div className="bg-[var(--sh-card-base)]/40 border border-shBorder rounded-lg p-4 grid grid-cols-1 sm:grid-cols-2 gap-4" data-testid="booking-limits-policy">
+        <div>
+          <Field label="Furthest ahead a client can book (days)" type="number" value={rules.max_advance_days || 0}
+                 onChange={(v) => setRule("max_advance_days", parseInt(v) || 0)} testId="max-advance" />
+          <p className="text-[11px] text-shTextMuted mt-1">
+            0 = no limit. Used for any service with no &ldquo;Maximum advance&rdquo; of its own in Booking Flow Controls. It never limits daycare, and staff can book any date.
+          </p>
+        </div>
+        <div>
+          <Field label="Online cancel cutoff (hours before the visit)" type="number" value={rules.cancellation_cutoff_hours || 0}
+                 onChange={(v) => setRule("cancellation_cutoff_hours", parseInt(v) || 0)} testId="cancel-cutoff" />
+          <p className="text-[11px] text-shTextMuted mt-1">
+            0 = clients can cancel online any time. Inside the cutoff they are asked to contact you instead. No cancellation fee is ever charged.
+          </p>
+        </div>
+      </div>
+      <SaveBar onSave={() => save({ day_to_day: d2d, booking_rules: rules })} saving={saving} />
+    </div>
+  );
+}
+
+// Year-End Exports: the two spreadsheets an accountant asks for in January.
+function YearEndExportsPanel() {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const year = new Date().getFullYear();
+  const downloadIncomeCsv = async () => {
+    setBusy(true); setMsg("");
+    try {
+      const resp = await api.get(`/admin/income/export.csv`, { params: { year }, responseType: "blob" });
+      const url = URL.createObjectURL(resp.data);
+      const a = document.createElement("a");
+      a.href = url; a.download = `sit-happens-income-${year}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setMsg(`Income CSV for ${year} downloaded ✓`);
+    } catch (e) { console.warn("income csv failed", e); setMsg("Income export failed"); }
+    setBusy(false);
+  };
+  return (
+    <div className="space-y-6 max-w-2xl" data-testid="year-end-panel">
+      <div>
+        <h4 className="text-sm font-black text-shSecondary uppercase tracking-widest mb-2"><i className="fas fa-file-csv mr-2"/>Year-End Income Export</h4>
+        <p className="text-[14px] text-shTextMuted mb-3 leading-relaxed">
+          Every paid booking and prepaid-pack sale for {year} as a spreadsheet that opens in Excel or Sheets. Hand it to your accountant in January.
+        </p>
+        <button onClick={downloadIncomeCsv} disabled={busy} data-testid="income-csv-download"
+                className="bg-shSecondary text-bgHeader px-6 py-3 rounded font-black text-[14px] uppercase tracking-widest shadow-lg disabled:opacity-50">
+          <i className="fas fa-file-csv mr-2"/>{busy ? "Working…" : `Download ${year} Income (.csv)`}
+        </button>
+        {msg && (
+          <p className={`text-[14px] font-black uppercase tracking-widest mt-3 ${msg.includes("✓") ? "text-shPrimary" : "text-red-400"}`} data-testid="year-end-msg">{msg}</p>
+        )}
+      </div>
+      <YearEndPayrollPanel />
+    </div>
+  );
+}
+
+// One slice of settings.day_to_day (money, seasonal, comms, loyalty, compliance), or with
+// no `section` the read-only Operator Quick Controls hub.
 function DayToDayPanel({ s, save, saving, section }) {
   const [d2d, setD2d] = useState(s.day_to_day || {});
   // Sprint 110ei — When section is given, this card is just a slice of the
@@ -2629,22 +2435,16 @@ function DayToDayPanel({ s, save, saving, section }) {
 const SECTION_TITLES = {
   money:       "Money Rules",
   seasonal:    "Holiday & Peak-Season Pricing",
-  guardrails:  "Booking Guardrails",
-  comms:       "Email Timing & Quiet Hours",
-  loyalty:     "Loyalty, Streaks & Referrals",
-  compliance:  "Vaccine & Waiver Compliance",
-  services:    "Service Operational Defaults",
-  finance:     "Finance Defaults",
+  comms:       "Reminders & Quiet Hours",
+  loyalty:     "Shop Loyalty Discount",
+  compliance:  "Vaccine Rules",
 };
 const SECTION_BLURBS = {
   money:       "Tipping at checkout, the daycare late-pickup fee, rounding, and a balance limit for new bookings.",
-  seasonal:    "Holiday surcharges, peak-season ranges, holiday lockouts, vacation auto-responder.",
-  guardrails:  "Lead times, max bookings per dog, kennel limits, same-day rules, check-in/out windows.",
-  comms:       "Reminder lead time, review-request delay, quiet hours, reply-to address, footer signature.",
-  loyalty:     "Bronze/Silver/Gold/Platinum visit thresholds, streak targets, trophy reward value, referral reward type & amount.",
-  compliance:  "Per-service vaccine matrix, block-on-expiry behavior, waiver re-sign frequency & scope, doc upload requirements.",
-  services:    "Training session length, graduation thresholds, photography SLA, grooming durations.",
-  finance:     "Fiscal year start, bookkeeping export format, 1099 threshold.",
+  seasonal:    "Charge more on holidays and during peak seasons. Surcharges are added at checkout.",
+  comms:       "Appointment reminder emails and how far ahead they go, and quiet hours when no email is sent.",
+  loyalty:     "The automatic Shop discount for regular clients.",
+  compliance:  "A different vaccine list for a particular service, the expiry-day rule, and the certificate requirement.",
 };
 
 function VaccinesPanel({ s, save, saving }) {
@@ -3388,21 +3188,6 @@ function BackupPanel() {
     setBusy(false);
   };
 
-  const downloadIncomeCsv = async () => {
-    setBusy(true); setMsg("");
-    try {
-      const year = new Date().getFullYear();
-      const resp = await api.get(`/admin/income/export.csv`, { params: { year }, responseType: "blob" });
-      const url = URL.createObjectURL(resp.data);
-      const a = document.createElement("a");
-      a.href = url; a.download = `sit-happens-income-${year}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setMsg(`Income CSV for ${year} downloaded ✓`);
-    } catch (e) { console.warn("income csv failed", e); setMsg("Income export failed"); }
-    setBusy(false);
-  };
-
   // Sprint 110di-23 — Config-only download. Bundles just the settings collections.
   const downloadConfig = async () => {
     setBusy(true); setMsg("");
@@ -3504,24 +3289,13 @@ function BackupPanel() {
           financial state (expenses, retail, credit lots, credit adjustments);
           quote-request inbox, admin tasks and dismissals;
           plus staff scheduling and clocked-in time entries.
-          <br/><span className="text-shTextMuted">User logins are migrated separately via Settings → Users → Export-with-hashes.</span>
+          <br/><span className="text-shTextMuted">User logins are moved separately, with the login export at the bottom of this page.</span>
           <br/><span className="text-shAccent">Online School videos/resources are filesystem media and are not embedded in this JSON download.</span> Use Auto-Backup/School Media Recovery (or the host backup) to protect those files too.
           <br/>Download one every week or before any major change.
         </p>
         <button onClick={download} disabled={busy} data-testid="backup-download"
                 className="bg-shPrimary text-bgHeader px-6 py-3 rounded font-black text-[14px] uppercase tracking-widest shadow-lg disabled:opacity-50">
           <i className="fas fa-download mr-2"/>{busy ? "Working…" : "Download Backup (.json)"}
-        </button>
-      </div>
-
-      <div className="border-t border-shBorder pt-6">
-        <h4 className="text-sm font-black text-shSecondary uppercase tracking-widest mb-2"><i className="fas fa-file-csv mr-2"/>Year-End Income Export</h4>
-        <p className="text-[14px] text-shTextMuted mb-3 leading-relaxed">
-          Download every paid booking + credit-pack sale for the current year as a CSV — opens cleanly in Excel/Sheets. Perfect for handing your accountant in January.
-        </p>
-        <button onClick={downloadIncomeCsv} disabled={busy} data-testid="income-csv-download"
-                className="bg-shSecondary text-bgHeader px-6 py-3 rounded font-black text-[14px] uppercase tracking-widest shadow-lg disabled:opacity-50">
-          <i className="fas fa-file-csv mr-2"/>{busy ? "Working…" : `Download ${new Date().getFullYear()} Income (.csv)`}
         </button>
       </div>
 
@@ -3619,13 +3393,10 @@ function BackupPanel() {
         <p>Clients, dogs, bookings, incidents, homework, waiver signatures, and your settings. Admin login credentials are <span className="text-shText font-black">not</span> included — your password stays in the database and is never exported. Backups are plain JSON and safe to email to yourself or store in cloud storage.</p>
       </div>
 
+      {/* Moving staff logins to another server belongs with backups. The panels that used
+          to follow it here now have their own cards: Client Account Invites, Photo
+          Storage, Year-End Exports and Meet & Greet. */}
       <UserMigrationSection />
-
-      <BulkClaimEmailsSection />
-
-      <PhotoCompressionPanel />
-      <YearEndPayrollPanel />
-      <MeetNGreetPanel />
     </div>
   );
 }
@@ -4767,8 +4538,8 @@ function AutomationPanel() {
   return (
     <div className="space-y-5 max-w-2xl" data-testid="automation-panel">
       <div>
-        <h4 className="text-lg font-black text-shText uppercase italic tracking-tight">Email Automation & Notifications</h4>
-        <p className="text-[15px] text-shTextMuted font-black uppercase tracking-widest mt-1 normal-case">Background jobs that run automatically at most once per day, triggered the first time the admin dashboard loads each morning.</p>
+        <h4 className="text-lg font-black text-shText uppercase italic tracking-tight">Automatic Emails</h4>
+        <p className="text-[14px] text-shTextMuted mt-1 normal-case">Emails the app sends by itself. The server sends them once a day, in the morning. Two can be switched off here; the rest always go out.</p>
       </div>
 
       {/* Sprint 105 — Per-step homework email toggle */}
@@ -4814,7 +4585,7 @@ function AutomationPanel() {
             <p className="text-shText font-black text-[14px] uppercase tracking-widest">Vaccine Renewal Nudge</p>
             <p className="text-[14px] text-shTextMuted normal-case mt-1">30 days before any vaccine expires, the owner gets a single email listing which renewals are due with a link to upload the updated record.</p>
           </div>
-          <span className="bg-shAccent/15 text-shAccent text-[12px] font-black uppercase tracking-widest px-2 py-1 rounded">On</span>
+          <span className="bg-shAccent/15 text-shAccent text-[12px] font-black uppercase tracking-widest px-2 py-1 rounded">Always on</span>
         </div>
         <div className="bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-4 flex items-start gap-3">
           <i className="fas fa-envelope-open-text text-shSecondary text-xl mt-1 w-7 text-center"/>
@@ -4822,13 +4593,39 @@ function AutomationPanel() {
             <p className="text-shText font-black text-[14px] uppercase tracking-widest">Homework Daily Roll-up</p>
             <p className="text-[14px] text-shTextMuted normal-case mt-1">One email at the end of each day summarising every step a client checked off — grouped by dog + plan. Replaces per-step spam.</p>
           </div>
-          <span className="bg-shPrimary/15 text-shPrimary text-[12px] font-black uppercase tracking-widest px-2 py-1 rounded">On</span>
+          <span className="bg-shPrimary/15 text-shPrimary text-[12px] font-black uppercase tracking-widest px-2 py-1 rounded">Always on</span>
         </div>
+        {/* The other emails the app sends by itself. Listed so nothing goes out that this
+            page doesn't mention; they have no off switch. */}
+        {[
+          ["fa-calendar-check", "Appointment reminders", "To the client, the day before a timed appointment (training, grooming, photography, Meet & Greet, video session).", "reminders"],
+          ["fa-dumbbell", "Practice reminders", "A \"time to practice\" nudge to clients who asked for one on their practice plan.", null],
+          ["fa-calendar-week", "Weekly practice digest", "Sunday night, to each client with an active practice plan: their streaks, photos and your notes.", null],
+          ["fa-mug-hot", "Monday digest", "Monday morning, to you: the week ahead, practice streaks, reviews waiting and vaccines expiring.", null],
+          ["fa-chart-line", "Monthly P&L", "At the start of each month, to you: last month's profit and loss as a PDF.", null],
+        ].map(([icon, title, text, jump]) => (
+          <div key={title} className="bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-4 flex items-start gap-3" data-testid={`automation-row-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
+            <i className={`fas ${icon} text-shSecondary text-xl mt-1 w-7 text-center`}/>
+            <div className="flex-1">
+              <p className="text-shText font-black text-[14px] uppercase tracking-widest">{title}</p>
+              <p className="text-[14px] text-shTextMuted normal-case mt-1">{text}</p>
+            </div>
+            {jump === "reminders" ? (
+              <button type="button" data-testid="automation-open-reminders"
+                      onClick={() => window.dispatchEvent(new CustomEvent("sh:settings-jump", { detail: { cat: "comms", sub: "_d2d_comms" } }))}
+                      className="shrink-0 px-3 py-1.5 rounded text-[12px] font-black uppercase tracking-widest border border-shBorder text-shTextMuted hover:border-shSecondary hover:text-shSecondary">
+                Set in Reminders
+              </button>
+            ) : (
+              <span className="shrink-0 bg-shPrimary/15 text-shPrimary text-[12px] font-black uppercase tracking-widest px-2 py-1 rounded">Always on</span>
+            )}
+          </div>
+        ))}
       </div>
 
       <div className="bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-4">
         <p className="text-[14px] font-black text-shTextMuted uppercase tracking-widest">Manual trigger</p>
-        <p className="text-[14px] text-shTextMuted normal-case mt-1">Force-runs all daily jobs right now (clears today's "already ran" flag). Useful for testing.</p>
+        <p className="text-[14px] text-shTextMuted normal-case mt-1">Sends today's automatic emails right now instead of waiting for the morning run. An email already sent today is not sent twice.</p>
         <button onClick={run} disabled={busy} data-testid="run-daily-jobs-btn"
                 className="mt-3 bg-shSecondary text-shText px-5 py-2 rounded font-black text-[15px] uppercase tracking-widest hover:bg-shSecondary/90 disabled:opacity-50">
           {busy ? <><i className="fas fa-circle-notch fa-spin mr-2"/>Running…</> : <><i className="fas fa-play mr-2"/>Run Daily Jobs Now</>}
@@ -4850,8 +4647,6 @@ function AutomationPanel() {
         )}
       </div>
 
-      <DogFactsPanel/>
-      <TriviaPanel/>
     </div>
   );
 }
