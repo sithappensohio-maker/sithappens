@@ -116,7 +116,6 @@ export default function Settings({ initialSection = null, onSectionChange = () =
   }, [initialSection]);
 
   const openSub = (sub) => {
-    if (sub.comingSoon) return;
     if (sub.externalTab) {
       window.dispatchEvent(new CustomEvent("sh:nav", { detail: sub.externalTab }));
       return;
@@ -206,7 +205,8 @@ export default function Settings({ initialSection = null, onSectionChange = () =
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Search settings: try &quot;late pickup&quot; or &quot;birthday&quot;"
+            placeholder="Search settings…"
+            aria-label="Search settings, for example late pickup or birthday"
             data-testid="settings-search"
             className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded-lg pl-9 pr-3 py-2 text-[14px] text-shText focus:border-shSecondary/60 outline-none"
           />
@@ -461,8 +461,8 @@ function MfaSettingsPanel() {
 }
 
 // ─────────────── Category overview (card grid) ─────────────────
-function CategoryOverview({ category, onOpen, showPlanned = false }) {
-  const subsections = showPlanned ? category.subsections : category.subsections.filter(s => !s.comingSoon);
+function CategoryOverview({ category, onOpen }) {
+  const subsections = category.subsections;
   return (
     <div className="space-y-5" data-testid={`category-overview-${category.id}`}>
       <div>
@@ -478,40 +478,27 @@ function CategoryOverview({ category, onOpen, showPlanned = false }) {
   );
 }
 
+// One card: a panel inside Settings, or a link to a setting on another screen (an
+// arrow that leaves the page instead of a chevron).
 function SubsectionCard({ sub, onOpen }) {
-  const isComing = !!sub.comingSoon;
   return (
     <button
       onClick={onOpen}
-      disabled={isComing}
       data-testid={`settings-card-${sub.id}`}
-      className={`sh-settings-card text-left transition flex flex-col gap-2 ${
-        isComing
-          ? "bg-[var(--sh-card-base)]/30 border-shBorder/40 cursor-not-allowed opacity-60"
-          : "bg-[var(--sh-card-base)]/50 border-shBorder hover:border-shSecondary hover:bg-[var(--sh-card-base)]/80 hover:shadow-lg hover:-translate-y-0.5"
-      }`}
+      className="sh-settings-card text-left transition flex flex-col gap-2 bg-[var(--sh-card-base)]/50 border-shBorder hover:border-shSecondary hover:bg-[var(--sh-card-base)]/80 hover:shadow-lg hover:-translate-y-0.5"
     >
       <div className="flex items-start gap-3">
-        <div className={`w-10 h-10 rounded-lg flex items-center justify-center text-[16px] shrink-0 ${
-          isComing ? "bg-shSurfaceRaised/40 text-shTextMuted" : "bg-shSecondary/15 text-shSecondary"
-        }`}>
+        <div className="w-10 h-10 rounded-lg flex items-center justify-center text-[16px] shrink-0 bg-shSecondary/15 text-shSecondary">
           <i className={`fas ${sub.icon}`}/>
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className={`text-[15px] font-black uppercase tracking-widest ${isComing ? "text-shTextMuted" : "text-shText"}`}>{sub.label}</h3>
+            <h3 className="text-[15px] font-black uppercase tracking-widest text-shText">{sub.label}</h3>
             {(sub.badges || []).map(b => <Badge key={b} label={b} />)}
           </div>
           <p className="text-[13px] text-shTextMuted mt-1 normal-case leading-snug">{sub.desc}</p>
-          {sub.note && (
-            <p className="text-[11px] text-shAccent mt-1.5 normal-case italic">
-              <i className="fas fa-circle-info mr-1"/>{sub.note}
-            </p>
-          )}
         </div>
-        {!isComing && (
-          <i className="fas fa-chevron-right text-shTextMuted self-center"/>
-        )}
+        <i className={`fas ${sub.externalTab ? "fa-arrow-up-right-from-square" : "fa-chevron-right"} text-shTextMuted self-center`}/>
       </div>
     </button>
   );
@@ -524,7 +511,6 @@ function Badge({ label }) {
     "Client-facing": "bg-purple-500/15 text-purple-300 border-purple-500/30",
     "Staff-only":    "bg-shAccent/15 text-shAccent border-shAccent/30",
     "Admin-only":    "bg-red-500/15  text-red-400  border-red-500/30",
-    "Coming soon":   "bg-shSurfaceRaised/60  text-shTextMuted border-shBorder",
   }[label] || "bg-shSurfaceRaised/60 text-shTextMuted border-shBorder";
   return (
     <span className={`text-[9px] font-black uppercase tracking-[0.2em] px-1.5 py-0.5 rounded border ${palette}`}>
@@ -4604,9 +4590,10 @@ function AutomationPanel() {
           ["fa-mug-hot", "Monday digest", "Monday morning, to you: the week ahead, practice streaks, reviews waiting and vaccines expiring.", null],
           ["fa-chart-line", "Monthly P&L", "At the start of each month, to you: last month's profit and loss as a PDF.", null],
         ].map(([icon, title, text, jump]) => (
-          <div key={title} className="bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-4 flex items-start gap-3" data-testid={`automation-row-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
+          <div key={title} className="bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-4 flex flex-wrap items-start gap-3" data-testid={`automation-row-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
             <i className={`fas ${icon} text-shSecondary text-xl mt-1 w-7 text-center`}/>
-            <div className="flex-1">
+            {/* min width so the button drops under the text on a phone instead of running off the card */}
+            <div className="flex-1 min-w-[11rem]">
               <p className="text-shText font-black text-[14px] uppercase tracking-widest">{title}</p>
               <p className="text-[14px] text-shTextMuted normal-case mt-1">{text}</p>
             </div>
