@@ -1892,13 +1892,8 @@ function PermissionMatrixPanel() {
     setSavingRole(role); setMsg("");
     try {
       const perms = matrix[role] || {};
-      // Safety: ensure at least one non-owner role still has `settings`.
-      const stillHasSettingsSomewhere = roles.some(r => r === "owner" || (r === role ? perms.settings : matrix[r]?.settings));
-      if (!stillHasSettingsSomewhere) {
-        setMsg(`Refused — at least one non-owner role must keep "Manage Settings" so you can recover access.`);
-        setSavingRole(null);
-        return;
-      }
+      // No lockout check is needed here: the owner role always has every permission and
+      // can't be edited, so Settings can always be reached again.
       const { data } = await api.put(`/staff/roles/${role}/permissions`, { permissions: perms });
       setMatrix(p => ({ ...p, [role]: data.permissions }));
       setDirty(d => { const c = { ...d }; delete c[role]; return c; });
