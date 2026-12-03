@@ -36761,6 +36761,7 @@ async def year_overview(
             "expenses_total": prior["expenses_total"],
             "net_total": prior["net_total"],
             "gross_change_pct": _pct_change(current["completed_total"], prior["completed_total"]),
+            "expenses_change_pct": _pct_change(current["expenses_total"], prior["expenses_total"]),
             "net_change_pct": _pct_change(current["net_total"], prior["net_total"]),
         },
     }

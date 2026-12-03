@@ -494,6 +494,19 @@ export default function Income({ openCreateExpenseOnMount = false, onCreateConsu
                 )}
               </span>
             </div>
+            {/* Spending less than last year is the good direction, so the
+                colours are flipped from Gross and Net: down is green. */}
+            <div className="flex items-baseline justify-between py-2" data-testid="year-vs-last-year-expenses">
+              <span className="text-[14px] text-shTextMuted">Expenses</span>
+              <span className="text-[16px] font-black text-shText whitespace-nowrap">
+                ({fmt(yearOverview.prior_year.expenses_total)})
+                {yearOverview.prior_year.expenses_change_pct != null && (
+                  <span className={`ml-1.5 text-[12px] ${yearOverview.prior_year.expenses_change_pct <= 0 ? "text-shSecondary" : "text-red-400"}`}>
+                    <i className={`fas fa-arrow-${yearOverview.prior_year.expenses_change_pct >= 0 ? "up" : "down"}`}/> {Math.abs(yearOverview.prior_year.expenses_change_pct)}%
+                  </span>
+                )}
+              </span>
+            </div>
             <div className="flex items-baseline justify-between py-2">
               <span className="text-[14px] text-shTextMuted">Net</span>
               <span className="text-[16px] font-black text-shText whitespace-nowrap">

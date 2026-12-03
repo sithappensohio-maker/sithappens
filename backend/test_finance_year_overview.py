@@ -116,6 +116,7 @@ def test_year_overview_gross_expenses_net_best_month_best_week_and_yoy():
         assert py["expenses_total"] == 50.0
         assert py["net_total"] == 250.0
         assert py["gross_change_pct"] == round((800.0 - 300.0) / 300.0 * 100, 1)
+        assert py["expenses_change_pct"] == round((150.0 - 50.0) / 50.0 * 100, 1)
         assert py["net_change_pct"] == round((650.0 - 250.0) / 250.0 * 100, 1)
     finally:
         _cleanup()
