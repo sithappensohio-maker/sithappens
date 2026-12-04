@@ -30477,6 +30477,9 @@ CALENDAR_DEFAULT_PAST_DAYS = 120
 CALENDAR_DEFAULT_FUTURE_DAYS = 400
 
 
+CALENDAR_CHECKED_IN_COLOR = "#facc15"  # a dog that is here now (see calendar_events)
+
+
 @api.get("/events")
 async def calendar_events(_: dict = Depends(require_admin), start: Optional[str] = None, end: Optional[str] = None):
     """Calendar events for a date window. The Schedule screen passes the
@@ -30525,12 +30528,19 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
         is_video = video_sessions_domain.is_video(b)
         if is_video:
             color = "#6366f1"  # indigo — a call, not a visit
+        # Checked in and not yet gone home: the dog is here now. One color for
+        # every service (solid yellow, dark text) so "here" vs "still
+        # expected" reads at a glance (owner request 2026-12-04).
+        checked_in = bool(b.get("checked_in_at")) and not b.get("checked_out_at") and b["status"] != "completed"
+        text_color = None
         if b["status"] == "pending":
             color = "#f26522"
         elif b["status"] == "completed":
             # Muted slate so completed bookings stay visible without competing
             # with today's live queue.
             color = "#64748b"
+        elif checked_in:
+            color, text_color = CALENDAR_CHECKED_IN_COLOR, "#111827"
         # Add grooming sub-type to title so it shows on the calendar at a glance
         svc_label = b["service_type"]
         if b.get("is_meet_greet"):
@@ -30552,8 +30562,10 @@ async def calendar_events(_: dict = Depends(require_admin), start: Optional[str]
             "title": title,
             "backgroundColor": color,
             "borderColor": color,
+            **({"textColor": text_color} if text_color else {}),
             "extendedProps": {
                 "status": b["status"],
+                "checked_in": checked_in,
                 "client_id": b.get("client_id"),
                 "client_name": b["client_name"],
                 "service_type": b["service_type"],

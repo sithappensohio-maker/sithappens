@@ -43,6 +43,8 @@ function isMobile() {
 // purple, photography pink). The event title is used as the dot's title=
 // attribute so long-press / hover gives a hint of which booking it is. The
 // user opens detail by clicking the dot OR the day cell (existing behavior).
+// A dog that is checked in (here now) — the same yellow the server gives its card.
+export const CHECKED_IN_COLOR = "#facc15";
 function dotColorFor(eventLike) {
   const note = eventLike?.extendedProps?.note;   // a closed day, bill, pay day or reminder
   if (note) return (NOTE_KINDS[note.kind] || NOTE_KINDS.reminder).color;
@@ -56,10 +58,12 @@ function dotColorFor(eventLike) {
 }
 function renderMobileDot(arg) {
   const c = dotColorFor(arg.event);
+  // Here now: the service dot with a yellow ring (a solid yellow dot is a bill).
+  const ring = arg.event.extendedProps?.checked_in ? `;box-shadow:0 0 0 2px ${CHECKED_IN_COLOR}` : "";
   // Inline-style dot — render outside React's normal JSX path so FullCalendar
   // handles measurement properly. domNodes pattern is documented and safe.
   return {
-    html: `<span class="fc-mobile-dot" style="background:${c}" aria-label="${(arg.event.title || "").replace(/"/g, "&quot;")}"></span>`,
+    html: `<span class="fc-mobile-dot" style="background:${c}${ring}" aria-label="${(arg.event.title || "").replace(/"/g, "&quot;")}"></span>`,
   };
 }
 
@@ -80,6 +84,7 @@ function renderEventCard(arg) {
     <div className="sh-cal-event" title={[arg.event.title, ...lines.map((l) => `+ ${l}`)].join("\n")}>
       <div className="sh-cal-event-main">
         {showTime && <span className="fc-event-time">{arg.timeText}</span>}
+        {arg.event.extendedProps?.checked_in && <i className="fas fa-check mr-1" aria-label="Checked in" data-testid={`schedule-event-here-${arg.event.id}`}/>}
         <span className="fc-event-title">{arg.event.title}</span>
       </div>
       {lines.map((l) => (
@@ -144,12 +149,16 @@ export default function Schedule() {
       const title = `${head}${tail} (${svcLabel})`;
       // Dogs whose pickups differ can't be stretched as one card.
       const sameEnd = arr.every((e) => (e.end || "") === (arr[0].end || ""));
+      // Any dog of the family here now: the card shows as here (yellow + ✓).
+      const here = arr.find((e) => e.extendedProps?.checked_in);
       return {
         ...arr[0],
+        ...(here ? { backgroundColor: here.backgroundColor, borderColor: here.borderColor, textColor: here.textColor } : {}),
         ...(sameEnd ? {} : { durationEditable: false }),
         title,
         extendedProps: {
           ...arr[0].extendedProps,
+          checked_in: !!here,
           // Pass the full child list so onClick / day-roster can find every
           // member of the group.
           group_members: arr.map((e) => ({ id: e.id, dog_name: e.extendedProps?.dog_name })),
@@ -498,7 +507,8 @@ export default function Schedule() {
             <i className="fas fa-circle text-purple-400 ml-2 mr-1 text-[8px] align-middle"/>Training
             <i className="fas fa-circle text-pink-400 ml-2 mr-1 text-[8px] align-middle"/>Photo
             <span className="block mt-1">
-              <i className="fas fa-circle text-red-400 mr-1 text-[8px] align-middle"/>Closed
+              <i className="far fa-circle text-yellow-400 mr-1 text-[8px] align-middle"/>Ring = checked in
+              <i className="fas fa-circle text-red-400 ml-2 mr-1 text-[8px] align-middle"/>Closed
               <i className="fas fa-circle text-yellow-400 ml-2 mr-1 text-[8px] align-middle"/>Bill
               <i className="fas fa-circle text-emerald-400 ml-2 mr-1 text-[8px] align-middle"/>Pay day
               <i className="fas fa-circle text-slate-50 ml-2 mr-1 text-[8px] align-middle"/>Reminder
