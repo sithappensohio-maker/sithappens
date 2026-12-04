@@ -138,7 +138,7 @@ export default function BookingDetailModal({ booking: initial, onClose, onJumpTo
   const onPremises = booking.checked_in_at && !booking.checked_out_at;
   const done = !!booking.checked_out_at;
   const statusTone = done ? "default" : onPremises ? "green" : "orange";
-  const statusLabel = done ? "Checked out" : onPremises ? "On premises" : booking.status === "approved" ? "Scheduled" : "Awaiting approval";
+  const statusLabel = booking.status === "cancelled" ? "Cancelled" : done ? "Checked out" : onPremises ? "On premises" : booking.status === "approved" ? "Scheduled" : "Awaiting approval";
 
   // Compute totals
   const addOns = booking.add_ons || [];
@@ -226,6 +226,13 @@ export default function BookingDetailModal({ booking: initial, onClose, onJumpTo
   // screen that opened this modal asked for it (the calendar), and only once
   // the full booking has loaded (the calendar opens this with just an id).
   const canEdit = (m) => !!onEdit && !loading && !!auth?.can?.("booking_edit") && !!m?.dog_id && !m._archived;
+  // Cancel from the header: the one dog still on the booking (a booking with
+  // several dogs cancels them one at a time with each dog's Remove button).
+  // Checked-in dogs still open the cancel window — it explains checkout and
+  // only takes back a mistaken check-in.
+  const cancelTarget = dogsHere.length === 1 ? dogsHere[0] : null;
+  const canCancel = !loading && !!auth?.can?.("booking_edit") && !!cancelTarget && !cancelTarget._archived
+    && ["approved", "pending"].includes(cancelTarget.status) && !cancelTarget.checked_out_at;
   const billWaiting = waitingForBill(groupMembers) && !!auth?.can?.("take_payments");
   const dogState = (m) => (m.checked_out_at || m.status === "completed"
     ? (m.group_bill_pending || m.group_bill_claim ? "Gone home · waiting for the one bill" : "Gone home")
@@ -314,6 +321,12 @@ export default function BookingDetailModal({ booking: initial, onClose, onJumpTo
               <button onClick={() => onEdit(booking)} data-testid="booking-detail-edit"
                       className="text-[12px] font-black uppercase tracking-widest bg-shSecondary text-shText border border-shSecondary px-3 py-1.5 rounded hover:bg-shSecondary/90">
                 <i className="fas fa-pen mr-1"/>Edit booking
+              </button>
+            )}
+            {canCancel && (
+              <button onClick={() => setRemoving(cancelTarget)} data-testid="booking-detail-cancel"
+                      className="text-[12px] font-black uppercase tracking-widest bg-red-500/10 text-red-300 border border-red-500/40 px-3 py-1.5 rounded hover:bg-red-500/20">
+                <i className="fas fa-ban mr-1"/>Cancel booking
               </button>
             )}
             {booking.dog_id && (
