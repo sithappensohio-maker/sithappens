@@ -561,6 +561,26 @@ def register_photo_special_routes(
 
     # ----------------------------------------------------------------- public
 
+    @api.get("/public/photo-specials")
+    async def public_photo_specials():
+        """Published specials that still have a day ahead, soonest first: the
+        cards on the public Photography page. A short card each; the special's
+        own page has the rest."""
+        out = []
+        for sp in await db.photo_specials.find({"published": True}, {"_id": 0}).to_list(200):
+            dates = _public_dates(sp)
+            if not dates:
+                continue
+            out.append({
+                "slug": sp.get("slug"), "name": sp.get("name"), "headline": sp.get("headline") or "",
+                "location_name": sp.get("location_name") or "",
+                "first_date": dates[0], "last_date": dates[-1], "days": len(dates),
+                "booking_open": bool(sp.get("booking_open")),
+                "has_hero_image": bool(sp.get("hero_image_id")),
+                "hero_version": str(sp.get("hero_image_id") or "")[:8] or None,
+            })
+        return {"specials": sorted(out, key=lambda s: (s["first_date"], s["name"] or ""))}
+
     @api.get("/public/photo-specials/{slug}")
     async def public_photo_special(slug: str):
         sp = await _special_by({"slug": slug}, published_only=True)
@@ -915,7 +935,7 @@ def register_photo_special_routes(
     )
 
     return {
-        "public_photo_special": public_photo_special,
+        "public_photo_special": public_photo_special, "public_photo_specials": public_photo_specials,
         "public_photo_special_hero": public_photo_special_hero,
         "public_photo_special_availability": public_photo_special_availability,
         "public_photo_special_reserve": public_photo_special_reserve,

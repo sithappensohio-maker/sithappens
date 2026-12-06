@@ -17,7 +17,7 @@ ACTIONS = (
     "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
     "photo_gallery_removed", "photo_gallery_delivered", "photo_gallery_customer_emailed",
     "photo_external_sale_recorded", "photo_external_sale_edited", "photo_external_sale_deleted",
-    "photo_settings_changed",
+    "photo_settings_changed", "photo_service_cover_changed", "photo_service_cover_removed",
 )
 
 
@@ -60,6 +60,8 @@ def action_for(method: str, path: str) -> Optional[str]:
     if tail.startswith("sales"):
         return {"POST": "photo_external_sale_recorded", "DELETE": "photo_external_sale_deleted"}.get(
             method, "photo_external_sale_edited")
+    if tail.startswith("services/") and tail.endswith("/cover"):
+        return "photo_service_cover_removed" if method == "DELETE" else "photo_service_cover_changed"
     if tail.startswith("settings"):
         return "photo_settings_changed"
     return None

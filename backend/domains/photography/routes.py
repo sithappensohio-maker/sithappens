@@ -16,10 +16,11 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from domains.photography import client_sessions, external_sales, fee, fee_online, galleries, overview, questionnaire, sessions, studio_settings
+from domains.photography import client_sessions, external_sales, fee, fee_online, galleries, overview, public_page, questionnaire, sessions, studio_settings
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
 
@@ -91,6 +92,11 @@ class PhotoStudioSettingsIn(BaseModel):
 
 class PhotoGalleryNotifyIn(BaseModel):
     resend: bool = False
+
+
+class PhotoCoverIn(BaseModel):
+    """`data` is a base64 data URL (`data:image/jpeg;base64,...`), like every other picture upload."""
+    data: str = Field(min_length=10)
 
 
 def register_photography_routes(*, api, server_globals: dict) -> dict:
@@ -289,6 +295,48 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
             raise HTTPException(status_code=403, detail="Client account required")
         return {"galleries": await galleries.client_list(g, user["client_id"])}
 
+    # ------------------------------------------------ the public page
+
+    def _image(found: tuple, request: Request) -> Response:
+        data, mime, etag = found
+        headers = {"Cache-Control": "public, max-age=3600", "ETag": f'"{etag}"'}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content=data, media_type=mime, headers=headers)
+
+    async def _picture_limit(request: Request) -> None:
+        await g["_enforce_rate_limit"](request, "public_photography_media", g["_client_ip"](request), limit=300, window_seconds=60)
+
+    @api.get("/public/photography")
+    async def public_photography_page():
+        """The logged-out Photography page: session types a client can book, the
+        owner's showcase photos, and the studio's FAQ facts. No auth."""
+        return await public_page.page(g)
+
+    @api.get("/public/photography/photos/{photo_id}")
+    async def public_photography_photo(photo_id: str, request: Request):
+        """One showcase photo (never a customer's gallery), web-sized."""
+        await _picture_limit(request)
+        return _image(await public_page.showcase_image(g, photo_id), request)
+
+    @api.get("/public/photography/covers/{service_id}")
+    async def public_photography_cover(service_id: str, request: Request):
+        await _picture_limit(request)
+        return _image(await public_page.cover_image(g, service_id, public=True), request)
+
+    @api.get("/admin/photography/services/{service_id}/cover")
+    async def admin_photo_cover(service_id: str, request: Request, user: dict = Depends(settings_staff)):
+        """The cover as staff see it, including a private session type's."""
+        return _image(await public_page.cover_image(g, service_id, public=False), request)
+
+    @api.post("/admin/photography/services/{service_id}/cover")
+    async def admin_photo_cover_save(service_id: str, body: PhotoCoverIn, user: dict = Depends(settings_staff)):
+        return await public_page.save_cover(g, service_id, body.data, user)
+
+    @api.delete("/admin/photography/services/{service_id}/cover")
+    async def admin_photo_cover_remove(service_id: str, user: dict = Depends(settings_staff)):
+        return await public_page.remove_cover(g, service_id)
+
     # ------------------------------------------------------ Pixieset sales
 
     @api.get("/admin/photography/sales")
@@ -328,6 +376,8 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_overview": admin_photo_overview,
         "admin_photo_fee": admin_photo_fee, "admin_photo_fee_pay": admin_photo_fee_pay,
         "admin_photo_fee_waive": admin_photo_fee_waive, "admin_photo_fee_given_back": admin_photo_fee_given_back,
+        "public_photography_page": public_photography_page, "admin_photo_cover_save": admin_photo_cover_save,
+        "admin_photo_cover_remove": admin_photo_cover_remove,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "photo_questionnaire_questions": photo_questionnaire_questions,
         "admin_photo_session_questionnaire": admin_photo_session_questionnaire,

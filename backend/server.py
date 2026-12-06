@@ -30783,6 +30783,8 @@ BACKUP_COLLECTIONS = [
     #   Photography Studio: each session's production record, customers'
     #   gallery links, and the Pixieset orders recorded as income
     "photo_sessions", "photo_galleries", "photo_external_sales",
+    #   ...and each session type's cover picture for the public Photography page
+    "photo_service_covers",
     #   Agreements, inquiries, School feedback, trainer drafts
     "agreement_templates", "agreement_signatures", "inquiries",
     "school_experience_feedback", "school_experience_feedback_history", "training_session_drafts",
@@ -35480,6 +35482,7 @@ async def delete_service(service_id: str, force: bool = False, _: dict = Depends
         await db.services.update_one({"id": service_id}, {"$set": {"active": False}})
     else:
         await deletion_log.delete_one(db, "services", {"id": service_id})
+        await deletion_log.delete_many(db, "photo_service_covers", {"service_id": service_id})   # its cover picture goes with it
     return {"ok": True}
 
 
