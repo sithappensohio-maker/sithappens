@@ -155,14 +155,22 @@ async def fulfill_line(order: dict, line: dict) -> None:
     await fees.confirm(_g, await _session(key), was_held=was_held)
 
 
-async def _sessions_paid_by(order_id: str) -> List[dict]:
+async def _sessions_paid_by(order_id: str, line: Optional[dict] = None) -> List[dict]:
+    """The sessions an order paid for. With `line`, only the session THAT line
+    paid for: an order holding two sessions' fees must not have both cancelled
+    when one line is refunded. (A line that names no session, or one that
+    matches nothing, falls back to every session of the order, as before: a
+    refund that went through must never leave its session marked paid.)"""
     db = _g["db"]
-    return await db.photo_sessions.find({"fee.paid_order_id": order_id}, {"_id": 0, "session_key": 1, "fee": 1}).to_list(None)
+    rows = await db.photo_sessions.find({"fee.paid_order_id": order_id}, {"_id": 0, "session_key": 1, "fee": 1}).to_list(None)
+    key = (line or {}).get("photo_session_key") or key_for((line or {}).get("ref_id"))
+    mine = [r for r in rows if r["session_key"] == key] if key else []
+    return mine or rows
 
 
 async def assert_refundable(order: dict, line: dict) -> None:
     """Before an in-app Shop refund: the photographs must not have been taken."""
-    for row in await _sessions_paid_by(order["id"]):
+    for row in await _sessions_paid_by(order["id"], line):
         bookings = await _session(row["session_key"])
         if any(b.get("status") == "completed" for b in bookings):
             lead = sessions.lead_of(bookings)
@@ -176,7 +184,7 @@ async def revoke_line(order: dict, line: dict, attempt_id: str) -> None:
     it is cancelled and its time freed. Marks the line refunded so a Retry
     Fulfillment never settles it again."""
     db = _g["db"]
-    for row in await _sessions_paid_by(order["id"]):
+    for row in await _sessions_paid_by(order["id"], line):
         bookings = await _session(row["session_key"])
         live_ids = [b["id"] for b in sessions.live_of(bookings) if b.get("status") in ("approved", "pending")]
         if live_ids:

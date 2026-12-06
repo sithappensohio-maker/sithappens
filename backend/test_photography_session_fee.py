@@ -421,3 +421,28 @@ def test_a_session_with_no_session_fields_is_paid_at_checkout_exactly_as_before(
         _check_in(booked)
         done = run(server.check_out(booked["id"], server.CheckoutIn(payment_status="unpaid"), OWNER))
         assert done["actual_price"] == 80.0, "the visit itself carries the price, as it always has"
+
+
+def test_refunding_one_session_s_line_leaves_another_session_paid_by_the_same_order_alone():
+    """One card payment can cover two sessions' fees. Refunding one of them
+    must cancel that session only: the other family slot stays booked and paid."""
+    svc = _service()
+    with _family() as user:
+        day = _open_day()
+        first, second = _book(user, svc, day, "10:00"), _book(user, svc, _open_day(), "11:00")
+        order_id = f"TEST-ORDER-{uuid.uuid4().hex[:8]}"
+        for booked in (first, second):
+            run(server.db.bookings.update_one({"id": booked["id"]}, {"$unset": {fees.HOLD: ""}}))
+            run(server.db.photo_sessions.update_one({"session_key": booked["id"]}, {"$set": {
+                "fee.paid": True, "fee.paid_amount": 50.0, "fee.paid_how": "online", "fee.paid_order_id": order_id}}))
+        order = {"id": order_id}
+        line = {"item_id": "i1", "kind": "photo_session", "ref_id": f"ps:{first['id']}", "photo_session_key": first["id"]}
+        run(fee_online.assert_refundable(order, line))
+        run(fee_online.revoke_line(order, line, "attempt-1"))
+        assert _row(first)["status"] == "cancelled" and _fee(first)["refunded"] == "attempt-1"
+        assert _row(second)["status"] == "approved" and "refunded" not in _fee(second), "the other session is untouched"
+        # The second session was photographed: only ITS line is then refused a refund, not the first's.
+        run(server.db.bookings.update_one({"id": second["id"]}, {"$set": {"status": "completed"}}))
+        run(fee_online.assert_refundable(order, line))
+        other = {"item_id": "i2", "kind": "photo_session", "ref_id": f"ps:{second['id']}"}
+        assert "already happened" in _refused(lambda: run(fee_online.assert_refundable(order, other)), 409).detail
