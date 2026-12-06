@@ -1,0 +1,96 @@
+// Words and small rules the Photography Studio screens share. The server
+// decides every status (backend/domains/photography/sessions.py, fee.py);
+// this only says how each one is shown.
+
+import { shortDate } from "./bookingBlocks";
+import { formatTime12 } from "./videoSessions";
+
+export const money = (n) => `$${Number(n || 0).toFixed(2)}`;
+
+// How far the photos have got -> the badge colour (StatusBadge tones).
+const STATUS_TONE = {
+  pending_confirmation: "warning", confirmed: "info", checked_in: "info", in_progress: "special",
+  shoot_completed: "warning", editing: "warning", ready_for_upload: "warning", gallery_uploaded: "special",
+  gallery_delivered: "success", completed: "success", canceled: "error", no_show: "error",
+};
+export const statusTone = (status) => STATUS_TONE[status] || "info";
+
+// How the fee stands. Kept apart from the photo status on purpose: a session
+// can be paid and unedited, or edited and unpaid.
+const FEE = {
+  none: { label: "", tone: "info" },
+  unpaid: { label: "Fee unpaid", tone: "warning" },
+  paid: { label: "Fee paid", tone: "success" },
+  waived: { label: "Fee waived", tone: "info" },
+  refunded: { label: "Fee refunded", tone: "error" },
+};
+export const feeBadge = (state) => FEE[state] || FEE.none;
+
+export const petNames = (session) => (session?.pets || []).map((p) => p.dog_name).filter(Boolean).join(", ");
+export const clientNames = (session) => (session?.clients || []).map((c) => c.client_name).filter(Boolean).join(", ");
+export const whenLabel = (session) => (session?.date ? `${shortDate(session.date)}${session.time ? ` at ${formatTime12(session.time)}` : ""}` : "");
+
+export const PAY_WORDS = { cash: "Cash", stripe_terminal: "Card reader", check: "Check", venmo: "Venmo", paypal: "PayPal",
+  card: "Card", other: "Other", online: "Card online", split: "More than one way" };
+
+// The kinds of session the owner can offer (server: service_fields.KIND_LABELS).
+export const SESSION_KINDS = [
+  ["studio", "Studio portraits"], ["seasonal", "Seasonal portraits"], ["puppy", "Puppy portraits"],
+  ["birthday", "Birthday portraits"], ["multi_pet", "Multiple-pet portraits"], ["mini", "Holiday mini session"],
+  ["outdoor", "Outdoor photography"], ["event", "Special photography event"], ["custom", "Custom session"],
+];
+
+// A new session type's starting values (server defaults: service_fields.PhotoServiceIn).
+export const blankSessionType = () => ({
+  name: "", description: "", base_price: 50, duration_minutes: 30, active: true,
+  photo: { session_kind: "studio", included_pets: 1, max_pets: 1, extra_pet_fee: 0, buffer_before_minutes: 0,
+    buffer_after_minutes: 0, location: "", gallery_delivery_days: "", cancellation_policy: "", prep_instructions: "",
+    fee_includes: "", pay_when: "online", visibility: "public" },
+});
+
+// What is sent to PUT/POST /services for a session type: the service's own
+// fields plus its photography block. Numbers are numbers; an empty gallery
+// days means "the studio's usual".
+export function sessionTypeBody(form, existing = null) {
+  const p = form.photo || {};
+  const num = (v, fallback = 0) => (String(v ?? "").trim() === "" || Number.isNaN(Number(v)) ? fallback : Number(v));
+  const maxPets = Math.max(1, Math.round(num(p.max_pets, 1)));
+  return {
+    name: String(form.name || "").trim(),
+    description: String(form.description || "").trim(),
+    base_price: num(form.base_price),
+    service_type: "photography",
+    duration_minutes: Math.max(5, Math.round(num(form.duration_minutes, 30))),
+    capacity_per_slot: existing?.capacity_per_slot || 1,
+    active: form.active !== false,
+    color: existing?.color || "#f59e0b",
+    icon: existing?.icon || "fa-camera-retro",
+    is_addon: false,
+    addon_for: [],
+    photo: {
+      session_kind: p.session_kind || "studio",
+      included_pets: Math.min(maxPets, Math.max(1, Math.round(num(p.included_pets, 1)))),
+      max_pets: maxPets,
+      extra_pet_fee: num(p.extra_pet_fee),
+      buffer_before_minutes: Math.max(0, Math.round(num(p.buffer_before_minutes))),
+      buffer_after_minutes: Math.max(0, Math.round(num(p.buffer_after_minutes))),
+      location: String(p.location || "").trim(),
+      gallery_delivery_days: String(p.gallery_delivery_days ?? "").trim() === "" ? null : Math.max(1, Math.round(num(p.gallery_delivery_days, 14))),
+      cancellation_policy: String(p.cancellation_policy || "").trim(),
+      prep_instructions: String(p.prep_instructions || "").trim(),
+      fee_includes: String(p.fee_includes || "").trim(),
+      pay_when: p.pay_when === "at_session" ? "at_session" : "online",
+      visibility: p.visibility === "private" ? "private" : "public",
+    },
+  };
+}
+
+// A Pixieset order's worked-out numbers, the same sums as the server
+// (external_sales.totals), so the form can show them while it is typed.
+export function orderTotals(o) {
+  const n = (k) => Number(o?.[k] || 0);
+  const customerPaid = n("gross") - n("discounts") + n("sales_tax");
+  const r = (v) => Math.round(v * 100) / 100;
+  return { income: r(n("gross") - n("discounts") - n("refunds")), customer_paid: r(customerPaid),
+    net_proceeds: r(customerPaid - n("refunds") - n("costs") - n("fees")) };
+}

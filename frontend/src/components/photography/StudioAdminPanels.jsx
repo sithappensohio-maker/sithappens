@@ -1,0 +1,322 @@
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { api, formatErr } from "../../lib/api";
+import { todayISO } from "../../lib/date";
+import { feeSummary } from "../../lib/photoSessionFee";
+import { SESSION_KINDS, blankSessionType, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
+import { useConfirm } from "../../lib/useConfirm";
+import AdminSection from "../admin/AdminSection";
+import AdminTable from "../admin/AdminTable";
+import AdminMobileCard from "../admin/AdminMobileCard";
+import ModalSurface from "../premium/ModalSurface";
+import PremiumButton from "../premium/PremiumButton";
+import StatusBadge from "../premium/StatusBadge";
+
+/**
+ * The three Photography Studio panels for whoever sets the studio up:
+ *
+ *   StudioSessionTypes  the photography services clients can book, and the
+ *                       session fields each one carries
+ *   StudioSales         Pixieset orders recorded as income
+ *   StudioSettings      gallery sites, the Pixieset shortcut, the checklist
+ *
+ * Each one saves through the server's own routes; the server checks every
+ * value and its refusals are shown as it wrote them.
+ */
+const FIELD = "w-full mt-1 bg-[var(--sh-card-base)] border border-shBorder rounded-md p-3 text-shText text-[15px] min-h-[44px] focus:border-shPrimary outline-none";
+const LABEL = "block text-[13px] font-black uppercase tracking-widest text-shTextMuted";
+const said = (e, fallback) => formatErr(e.response?.data?.detail) || fallback;
+
+function Field({ label, hint, children }) {
+  return <label className={LABEL}>{label}{children}{hint && <span className="block text-[12px] font-normal normal-case tracking-normal text-shTextMuted mt-1">{hint}</span>}</label>;
+}
+
+// ───────────────────────────────────────────────── session types
+
+function SessionTypeEditor({ service, onClose, onSaved }) {
+  const starting = service
+    ? { name: service.name, description: service.description || "", base_price: service.base_price, duration_minutes: service.duration_minutes || 30,
+        active: service.active !== false, photo: { ...blankSessionType().photo, ...(service.photo || {}), gallery_delivery_days: service.photo?.gallery_delivery_days ?? "" } }
+    : blankSessionType();
+  const [form, setForm] = useState(starting);
+  const [saving, setSaving] = useState(false);
+  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
+  const setPhoto = (key, value) => setForm((f) => ({ ...f, photo: { ...f.photo, [key]: value } }));
+  const classic = !!service && !service.photo;   // priced and paid at check-out today
+  const ready = String(form.name).trim().length > 0 && Number(form.base_price) >= 0 && !saving;
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const body = sessionTypeBody(form, service);
+      if (service) await api.put(`/services/${service.id}`, body);
+      else await api.post("/services", body);
+      toast.success(service ? "Session type saved." : "Session type added.");
+      onSaved();
+    } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); }
+    setSaving(false);
+  };
+
+  return (
+    <ModalSurface title={service ? `Edit ${service.name}` : "New session type"} onClose={saving ? undefined : onClose} maxWidth="max-w-2xl" testId="photo-type-editor"
+                  footer={<div className="flex justify-end gap-2">
+                    <PremiumButton variant="ghost" type="button" onClick={onClose} disabled={saving}>Cancel</PremiumButton>
+                    <PremiumButton variant="orange" type="button" disabled={!ready} onClick={save} data-testid="photo-type-save">{saving ? "Saving…" : "Save"}</PremiumButton>
+                  </div>}>
+      <div className="space-y-4">
+        {classic && (
+          <p className="text-[14px] text-shText rounded-lg border border-shAccent/40 bg-shAccent/5 p-3" data-testid="photo-type-classic-note">
+            <i className="fas fa-circle-info text-shAccent mr-2" />This service is priced and paid at check-out today. Saving here gives it a session fee of its own instead: clients pay it when they book (or at the session), and check-out then charges nothing for the session itself. Bookings already made keep working as they were booked.
+          </p>
+        )}
+        <Field label="Name"><input className={FIELD} value={form.name} maxLength={120} onChange={(e) => set("name", e.target.value)} data-testid="photo-type-name" /></Field>
+        <Field label="Description" hint="Shown to clients when they choose a session."><textarea className={FIELD} rows={2} maxLength={500} value={form.description} onChange={(e) => set("description", e.target.value)} data-testid="photo-type-description" /></Field>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Kind"><select className={FIELD} value={form.photo.session_kind} onChange={(e) => setPhoto("session_kind", e.target.value)} data-testid="photo-type-kind">
+            {SESSION_KINDS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
+          <Field label="Session fee ($)"><input className={FIELD} type="number" inputMode="decimal" min={0} step="0.01" value={form.base_price} onChange={(e) => set("base_price", e.target.value)} data-testid="photo-type-price" /></Field>
+          <Field label="Length (minutes)"><input className={FIELD} type="number" inputMode="numeric" min={5} step={5} value={form.duration_minutes} onChange={(e) => set("duration_minutes", e.target.value)} data-testid="photo-type-minutes" /></Field>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Pets the fee covers"><input className={FIELD} type="number" inputMode="numeric" min={1} max={10} value={form.photo.included_pets} onChange={(e) => setPhoto("included_pets", e.target.value)} data-testid="photo-type-included" /></Field>
+          <Field label="Most pets in a session"><input className={FIELD} type="number" inputMode="numeric" min={1} max={10} value={form.photo.max_pets} onChange={(e) => setPhoto("max_pets", e.target.value)} data-testid="photo-type-max-pets" /></Field>
+          <Field label="Each extra pet ($)"><input className={FIELD} type="number" inputMode="decimal" min={0} step="0.01" value={form.photo.extra_pet_fee} onChange={(e) => setPhoto("extra_pet_fee", e.target.value)} data-testid="photo-type-extra-fee" /></Field>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Setup before (minutes)"><input className={FIELD} type="number" inputMode="numeric" min={0} max={120} step={5} value={form.photo.buffer_before_minutes} onChange={(e) => setPhoto("buffer_before_minutes", e.target.value)} data-testid="photo-type-before" /></Field>
+          <Field label="Cleanup after (minutes)"><input className={FIELD} type="number" inputMode="numeric" min={0} max={120} step={5} value={form.photo.buffer_after_minutes} onChange={(e) => setPhoto("buffer_after_minutes", e.target.value)} data-testid="photo-type-after" /></Field>
+          <Field label="Gallery ready in (days)" hint="Empty = the studio's usual."><input className={FIELD} type="number" inputMode="numeric" min={1} max={120} value={form.photo.gallery_delivery_days} onChange={(e) => setPhoto("gallery_delivery_days", e.target.value)} data-testid="photo-type-days" /></Field>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="When the fee is paid"><select className={FIELD} value={form.photo.pay_when} onChange={(e) => setPhoto("pay_when", e.target.value)} data-testid="photo-type-pay-when">
+            <option value="online">Online, to book (confirms straight away)</option><option value="at_session">At the session</option></select></Field>
+          <Field label="Who can book it"><select className={FIELD} value={form.photo.visibility} onChange={(e) => setPhoto("visibility", e.target.value)} data-testid="photo-type-visibility">
+            <option value="public">Clients and staff</option><option value="private">Staff only (private)</option></select></Field>
+        </div>
+        <Field label="Location"><input className={FIELD} value={form.photo.location} maxLength={160} onChange={(e) => setPhoto("location", e.target.value)} data-testid="photo-type-location" /></Field>
+        <Field label="What the fee includes" hint="Leave empty for the standard notice: digital images and prints are sold separately. Fill in only if this session includes some, e.g. “3 edited digital images”.">
+          <input className={FIELD} value={form.photo.fee_includes} maxLength={300} onChange={(e) => setPhoto("fee_includes", e.target.value)} data-testid="photo-type-includes" /></Field>
+        <Field label="Cancellation policy" hint="Shown to clients before they pay."><textarea className={FIELD} rows={2} maxLength={1500} value={form.photo.cancellation_policy} onChange={(e) => setPhoto("cancellation_policy", e.target.value)} data-testid="photo-type-policy" /></Field>
+        <Field label="How to prepare"><textarea className={FIELD} rows={2} maxLength={2000} value={form.photo.prep_instructions} onChange={(e) => setPhoto("prep_instructions", e.target.value)} data-testid="photo-type-prep" /></Field>
+        <label className="flex items-center gap-3 min-h-[44px] cursor-pointer text-[15px] text-shText">
+          <input type="checkbox" className="w-5 h-5" checked={form.active} onChange={(e) => set("active", e.target.checked)} data-testid="photo-type-active" />Offered now (untick to stop taking bookings for it)
+        </label>
+      </div>
+    </ModalSurface>
+  );
+}
+
+export function StudioSessionTypes() {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(undefined);   // undefined = closed, null = new, a service = edit
+  const load = useCallback(() => api.get("/services", { params: { include_inactive: true } })
+    .then(({ data }) => { setRows((data || []).filter((s) => s.service_type === "photography" && !s.photo_special_only && !s.is_addon)); setError(""); })
+    .catch((e) => setError(said(e, "We couldn't load the session types."))), []);
+  useEffect(() => { load(); }, [load]);
+
+  return (
+    <AdminSection title="Session types" icon="fa-tags" accent="orange" testid="photo-studio-types"
+                  action={<PremiumButton variant="orange" type="button" onClick={() => setEditing(null)} data-testid="photo-type-new"><i className="fas fa-plus" /> New</PremiumButton>}>
+      <p className="text-[14px] text-shTextMuted">What clients can book. The standard studio session&apos;s price is set here: change it whenever you like.</p>
+      {error && <p className="text-[14px] text-red-300" role="alert">{error}</p>}
+      {rows && rows.length === 0 && <p className="text-[14px] text-shTextMuted">No photography session types yet. Add your standard studio session to start.</p>}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        {(rows || []).map((s) => (
+          <div key={s.id} className="rounded-xl border border-shBorder p-4 space-y-2" data-testid={`photo-type-${s.id}`}>
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-[16px] font-black text-shText break-words min-w-0">{s.name}</p>
+              <PremiumButton variant="secondary" type="button" onClick={() => setEditing(s)} data-testid={`photo-type-edit-${s.id}`}>Edit</PremiumButton>
+            </div>
+            <p className="text-[15px] text-shAccent font-bold">{s.session_fee ? feeSummary(s) : money(s.base_price)}{s.duration_minutes ? <span className="text-shTextMuted font-normal"> · {s.duration_minutes} min</span> : null}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {s.active === false && <StatusBadge tone="error">Not offered</StatusBadge>}
+              {s.session_fee
+                ? <StatusBadge tone="success">{s.session_fee.pay_when === "online" ? "Pays online to book" : "Pays at the session"}</StatusBadge>
+                : <StatusBadge tone="warning">Paid at check-out (no session fee yet)</StatusBadge>}
+              {s.photo?.visibility === "private" && <StatusBadge tone="special">Staff only</StatusBadge>}
+              {s.session_fee && <StatusBadge tone="info">Up to {s.session_fee.max_pets} pet{s.session_fee.max_pets === 1 ? "" : "s"}</StatusBadge>}
+            </div>
+          </div>
+        ))}
+      </div>
+      {editing !== undefined && <SessionTypeEditor service={editing} onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); load(); }} />}
+    </AdminSection>
+  );
+}
+
+// ───────────────────────────────────────────────── Pixieset sales
+
+const BLANK_ORDER = { order_ref: "", order_date: "", gross: "", discounts: "", sales_tax: "", costs: "", fees: "", refunds: "", paid_out_on: "", customer_name: "", notes: "" };
+const AMOUNT_FIELDS = [["gross", "Gross sale", "The products' price, before anything comes off."], ["discounts", "Discounts", ""], ["sales_tax", "Sales tax", "Pixieset handles this. Recorded for your records only."],
+  ["costs", "Lab and shipping costs", ""], ["fees", "Processing and Pixieset fees", ""], ["refunds", "Refunded", "Product money given back, before tax."]];
+
+function OrderEditor({ order, onClose, onSaved }) {
+  const [form, setForm] = useState(order ? { ...BLANK_ORDER, ...Object.fromEntries(Object.keys(BLANK_ORDER).map((k) => [k, order[k] ?? ""])) } : { ...BLANK_ORDER, order_date: todayISO() });
+  const [saving, setSaving] = useState(false);
+  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
+  const totals = orderTotals(form);
+  const ready = String(form.order_ref).trim() && form.order_date && Number(form.gross) > 0 && !saving;
+
+  const save = async () => {
+    setSaving(true);
+    const num = (k) => Number(form[k] || 0);
+    const body = { order_ref: String(form.order_ref).trim(), order_date: form.order_date, gross: num("gross"), discounts: num("discounts"), sales_tax: num("sales_tax"),
+      costs: num("costs"), fees: num("fees"), refunds: num("refunds"), paid_out_on: form.paid_out_on || null,
+      customer_name: String(form.customer_name || "").trim(), notes: String(form.notes || "").trim(),
+      ...(order ? { booking_id: order.booking_id || null, client_id: order.client_id || null } : {}) };
+    try {
+      if (order) await api.put(`/admin/photography/sales/${order.id}`, body);
+      else await api.post("/admin/photography/sales", body);
+      toast.success(order ? "Order saved." : "Order recorded.");
+      onSaved();
+    } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); }
+    setSaving(false);
+  };
+
+  return (
+    <ModalSurface title={order ? `Order ${order.order_ref}` : "Record a Pixieset order"} onClose={saving ? undefined : onClose} maxWidth="max-w-2xl" testId="photo-order-editor"
+                  footer={<div className="flex justify-end gap-2">
+                    <PremiumButton variant="ghost" type="button" onClick={onClose} disabled={saving}>Cancel</PremiumButton>
+                    <PremiumButton variant="orange" type="button" disabled={!ready} onClick={save} data-testid="photo-order-save">{saving ? "Saving…" : "Save"}</PremiumButton>
+                  </div>}>
+      <div className="space-y-4">
+        <p className="text-[14px] text-shTextMuted">Copy the numbers from the order in Pixieset. Each order number can be recorded once.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <Field label="Order number"><input className={FIELD} value={form.order_ref} maxLength={80} onChange={(e) => set("order_ref", e.target.value)} data-testid="photo-order-ref" /></Field>
+          <Field label="Order date"><input className={FIELD} type="date" max={todayISO()} value={form.order_date} onChange={(e) => set("order_date", e.target.value)} data-testid="photo-order-date" /></Field>
+          <Field label="Customer"><input className={FIELD} value={form.customer_name} maxLength={160} onChange={(e) => set("customer_name", e.target.value)} data-testid="photo-order-customer" /></Field>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {AMOUNT_FIELDS.map(([key, label, hint]) => (
+            <Field key={key} label={`${label} ($)`} hint={hint}><input className={FIELD} type="number" inputMode="decimal" min={0} step="0.01" value={form[key]} placeholder="0.00"
+                                                                        onChange={(e) => set(key, e.target.value)} data-testid={`photo-order-${key}`} /></Field>
+          ))}
+        </div>
+        <dl className="rounded-lg border border-shBorder divide-y divide-shBorder text-[15px]" data-testid="photo-order-totals">
+          <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">Counts as income</dt><dd className="font-black text-shText">{money(totals.income)}</dd></div>
+          <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">Customer paid</dt><dd className="text-shText">{money(totals.customer_paid)}</dd></div>
+          <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">Net proceeds to you</dt><dd className="text-shText">{money(totals.net_proceeds)}</dd></div>
+        </dl>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Paid out on" hint="The day Pixieset paid this order out, when you know it."><input className={FIELD} type="date" max={todayISO()} value={form.paid_out_on || ""} onChange={(e) => set("paid_out_on", e.target.value)} data-testid="photo-order-paid-out" /></Field>
+          <Field label="Notes"><input className={FIELD} value={form.notes} maxLength={1000} onChange={(e) => set("notes", e.target.value)} data-testid="photo-order-notes" /></Field>
+        </div>
+      </div>
+    </ModalSurface>
+  );
+}
+
+export function StudioSales() {
+  const confirm = useConfirm();
+  const [range, setRange] = useState({ start: `${todayISO().slice(0, 4)}-01-01`, end: todayISO() });
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(undefined);
+  const load = useCallback(() => api.get("/admin/photography/sales", { params: range })
+    .then((res) => { setData(res.data); setError(""); })
+    .catch((e) => setError(said(e, "We couldn't load the orders."))), [range]);
+  useEffect(() => { load(); }, [load]);
+
+  const remove = async (order) => {
+    if (!(await confirm({ title: `Delete order ${order.order_ref}?`, body: `Its ${money(order.income)} comes off your income. This cannot be undone.`, confirmText: "Delete", tone: "danger" }))) return;
+    try { await api.delete(`/admin/photography/sales/${order.id}`); toast.success("Order deleted."); load(); }
+    catch (e) { toast.error(said(e, "Could not delete the order.")); }
+  };
+  const t = data?.totals;
+
+  return (
+    <AdminSection title="Pixieset sales" icon="fa-dollar-sign" accent="lime" testid="photo-studio-sales"
+                  action={<PremiumButton variant="orange" type="button" onClick={() => setEditing(null)} data-testid="photo-order-new"><i className="fas fa-plus" /> Record</PremiumButton>}>
+      <p className="text-[14px] text-shTextMuted">Downloads, prints and products customers bought on Pixieset. Recorded here so they count as income; Pixieset takes the payment and handles the sales tax.</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className={LABEL}>From<input type="date" className={FIELD} value={range.start} max={range.end} onChange={(e) => e.target.value && setRange((r) => ({ ...r, start: e.target.value }))} data-testid="photo-sales-start" /></label>
+        <label className={LABEL}>To<input type="date" className={FIELD} value={range.end} min={range.start} onChange={(e) => e.target.value && setRange((r) => ({ ...r, end: e.target.value }))} data-testid="photo-sales-end" /></label>
+      </div>
+      {error && <p className="text-[14px] text-red-300" role="alert">{error}</p>}
+      {t && (
+        <dl className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-[14px]" data-testid="photo-sales-totals">
+          {[["Orders", t.count], ["Gross sales", money(t.gross)], ["Counted as income", money(t.income)], ["Net proceeds", money(t.net_proceeds)],
+            ["Paid out", money(t.paid_out)], ["Awaiting payout", money(t.awaiting_payout)], ["Costs and fees", money(t.costs + t.fees)], ["Refunded", money(t.refunds)]].map(([k, v]) => (
+            <div key={k} className="rounded-lg border border-shBorder p-3"><dt className="text-shTextMuted text-[12px] uppercase tracking-widest font-black">{k}</dt><dd className="text-shText font-black text-[18px] mt-1">{v}</dd></div>
+          ))}
+        </dl>
+      )}
+      {t && t.not_counted_count > 0 && (
+        <p className="text-[14px] text-shTextMuted" data-testid="photo-sales-not-counted">
+          {t.not_counted_count} order{t.not_counted_count === 1 ? "" : "s"} ({money(t.income_not_counted)}) dated before {data.counted_from} {t.not_counted_count === 1 ? "is" : "are"} kept but not counted: income before that day came from your bank statements, which already include Pixieset&apos;s payouts.
+        </p>
+      )}
+      <AdminTable
+        testid="photo-sales-list"
+        emptyLabel="No Pixieset orders recorded between those dates."
+        rows={data?.sales || []}
+        columns={[{ label: "Date" }, { label: "Order" }, { label: "Customer" }, { label: "Gross" }, { label: "Income" }, { label: "Net" }, { label: "" }]}
+        renderRow={(o) => (
+          <tr key={o.id} className="border-t border-shBorder" data-testid={`photo-order-row-${o.id}`}>
+            <td className="px-3.5 py-3 whitespace-nowrap text-shText">{o.order_date}</td>
+            <td className="px-3.5 py-3 font-bold text-shText">{o.order_ref}</td>
+            <td className="px-3.5 py-3 text-shTextMuted">{o.client_name || o.customer_name || "—"}</td>
+            <td className="px-3.5 py-3 text-shText">{money(o.gross)}</td>
+            <td className="px-3.5 py-3 text-shText">{o.counts_as_income ? money(o.income) : <span className="text-shTextMuted" title={o.not_counted_reason}>not counted</span>}</td>
+            <td className="px-3.5 py-3 text-shText">{money(o.net_proceeds)}</td>
+            <td className="px-3.5 py-3 whitespace-nowrap text-right">
+              <button type="button" className="underline font-bold text-shText mr-3 min-h-[44px]" onClick={() => setEditing(o)} data-testid={`photo-order-edit-${o.id}`}>Edit</button>
+              <button type="button" className="underline text-red-300 min-h-[44px]" onClick={() => remove(o)} data-testid={`photo-order-delete-${o.id}`}>Delete</button>
+            </td>
+          </tr>
+        )}
+        renderMobileCard={(o) => (
+          <AdminMobileCard title={`Order ${o.order_ref}`} subtitle={`${o.order_date} · ${o.client_name || o.customer_name || "no customer named"}`} accent="lime"
+                           rows={[{ label: "Gross", value: money(o.gross) }, { label: "Income", value: o.counts_as_income ? money(o.income) : "not counted" }, { label: "Net proceeds", value: money(o.net_proceeds) }]}
+                           actions={<>
+                             <PremiumButton variant="secondary" type="button" onClick={() => setEditing(o)}>Edit</PremiumButton>
+                             <PremiumButton variant="ghost" type="button" onClick={() => remove(o)}>Delete</PremiumButton>
+                           </>} />
+        )}
+      />
+      {editing !== undefined && <OrderEditor order={editing} onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); load(); }} />}
+    </AdminSection>
+  );
+}
+
+// ───────────────────────────────────────────────── settings
+
+const lines = (text) => String(text || "").split("\n").map((x) => x.trim()).filter(Boolean);
+
+export function StudioSettings() {
+  const [form, setForm] = useState(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const show = (cfg) => setForm({ dashboard_url: cfg.dashboard_url || "", gallery_domains: (cfg.gallery_domains || []).join("\n"),
+    default_delivery_days: cfg.default_delivery_days, checklist: (cfg.checklist || []).join("\n") });
+  useEffect(() => { api.get("/admin/photography/settings").then(({ data }) => show(data)).catch((e) => setError(said(e, "We couldn't load the settings."))); }, []);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const { data } = await api.put("/admin/photography/settings", { dashboard_url: form.dashboard_url.trim(), gallery_domains: lines(form.gallery_domains),
+        default_delivery_days: Math.max(1, Math.round(Number(form.default_delivery_days) || 14)), checklist: lines(form.checklist) });
+      show(data);
+      toast.success("Settings saved.");
+    } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); }
+    setSaving(false);
+  };
+
+  if (!form) return error ? <p className="text-[14px] text-red-300" role="alert">{error}</p> : <p className="text-[14px] text-shTextMuted p-4"><i className="fas fa-spinner fa-spin mr-2" />Loading…</p>;
+  return (
+    <AdminSection title="Studio settings" icon="fa-sliders" accent="cyan" testid="photo-studio-settings">
+      <div className="space-y-4 max-w-2xl">
+        <Field label="Pixieset shortcut" hint="Where the “Open Pixieset” button goes. Your Pixieset sign-in is never stored here.">
+          <input className={FIELD} value={form.dashboard_url} maxLength={500} placeholder="https://galleries.pixieset.com/" onChange={(e) => setForm((f) => ({ ...f, dashboard_url: e.target.value }))} data-testid="photo-settings-dashboard" /></Field>
+        <Field label="Your gallery sites" hint="One per line. A gallery link is only accepted when it is on one of these, e.g. pixieset.com or gallery.yourstudio.com.">
+          <textarea className={FIELD} rows={3} value={form.gallery_domains} onChange={(e) => setForm((f) => ({ ...f, gallery_domains: e.target.value }))} data-testid="photo-settings-domains" /></Field>
+        <Field label="Gallery ready in (days)" hint="How long after a session its gallery is due, unless the session type says otherwise.">
+          <input className={FIELD} type="number" inputMode="numeric" min={1} max={120} value={form.default_delivery_days} onChange={(e) => setForm((f) => ({ ...f, default_delivery_days: e.target.value }))} data-testid="photo-settings-days" /></Field>
+        <Field label="Session checklist" hint="One step per line. New sessions start with these; sessions already under way keep the list they started with.">
+          <textarea className={FIELD} rows={6} value={form.checklist} onChange={(e) => setForm((f) => ({ ...f, checklist: e.target.value }))} data-testid="photo-settings-checklist" /></Field>
+        <PremiumButton variant="orange" type="button" disabled={saving} onClick={save} data-testid="photo-settings-save">{saving ? "Saving…" : "Save settings"}</PremiumButton>
+      </div>
+    </AdminSection>
+  );
+}

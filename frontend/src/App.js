@@ -13,6 +13,7 @@ import Clients from "./screens/Clients";
 import Inquiries from "./screens/Inquiries";
 import Events from "./screens/Events";
 import PhotoSpecials from "./screens/PhotoSpecials";
+import PhotographyStudio from "./screens/PhotographyStudio";
 import GiftCards from "./screens/GiftCards";
 import Dogs from "./screens/Dogs";
 import Portal from "./screens/Portal";
@@ -191,7 +192,7 @@ function AdminShell() {
   // landing workspace while Dashboard-only tools are migrated into it.
   const NAV_GROUPS = [
     { label: "Daily Work", ids: ["today", "dashboard", "action_center", "pos", "clients", "inquiries", "dogs", "messages"] },
-    { label: "Schedule", ids: ["schedule", "bookings", "waitlist", "recurring", "events", "photo_specials"] },
+    { label: "Schedule", ids: ["schedule", "bookings", "waitlist", "recurring", "events", "photo_studio", "photo_specials"] },
     { label: "Care", ids: ["runsheet", "care", "kennel", "incidents"] },
     { label: "Training", ids: ["pipeline", "school_hq", "rewards_center", "trophies"] },
     { label: "Shop", ids: ["shop_manager"] },
@@ -733,6 +734,8 @@ function AdminShell() {
           {tab === "inquiries" && navAllowed("inquiries") && <Inquiries can={can} onOpenClient={(id)=>navigateAdmin("clients", {kind:"client", id, mode:"open"})} />}
           {tab === "events" && navAllowed("events") && <Events can={can} />}
           {tab === "photo_specials" && navAllowed("photo_specials") && <PhotoSpecials can={can} />}
+          {tab === "photo_studio" && navAllowed("photo_studio") && <PhotographyStudio can={can}
+            onNewSession={()=>setGlobalModal("new_booking")} onOpenCalendar={()=>setTab("schedule")} />}
           {tab === "gift_cards" && navAllowed("gift_cards") && <GiftCards />}
           {tab === "dogs" && navAllowed("dogs") && <Dogs focusId={searchTarget?.kind==="dog"?searchTarget.id:null} focusMode={searchTarget?.mode || "scroll"} onConsumed={clearSearchTarget} openCreateOnMount={pendingCreateTab === "dogs"} onCreateConsumed={()=>setPendingCreateTab(null)} userId={user?.id}
             can={can}
@@ -915,6 +918,7 @@ export const NAV_ITEMS = [
     { id: "waitlist", label: "Waitlist", icon: "fa-hourglass-half", perm: "booking_edit", feature: "waitlist", sidebar: false },
     { id: "recurring", label: "Recurring", icon: "fa-rotate", sidebar: false },
     { id: "events", label: "Events", icon: "fa-calendar-day", perm: "manage_events" },
+    { id: "photo_studio", label: "Photography", icon: "fa-camera", perm: "photo_sessions", feature: "photography" },
     { id: "photo_specials", label: "Photo Specials", icon: "fa-camera-retro", perm: "manage_events" },
     { id: "gift_cards", label: "Gift Cards", icon: "fa-gift", perm: "finance_reports" },
     { id: "clients", label: "Clients", icon: "fa-users", perm: "clients_view" },
