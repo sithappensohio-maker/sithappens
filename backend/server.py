@@ -4189,6 +4189,9 @@ async def _assert_capacity_available(
     start = _hhmm_to_min(body.time or "")
     if start is None or duration <= 0:
         return
+    # A photography session type's setup and cleanup time is part of what it needs free.
+    buffer_before, buffer_after = photo_service_fields.buffers(selected_service)
+    start, duration = start - buffer_before, duration + buffer_before + buffer_after
     exact_service_id = (selected_service or {}).get("id") or body.service_id
     slot_capacity = max(1, int((selected_service or {}).get("capacity_per_slot") or 1))
     same_service_overlaps = 0
@@ -4583,6 +4586,11 @@ async def _create_booking_impl(body: BookingIn, user: dict = Depends(get_current
     }
     if is_staff and body.check_in_now:
         doc["checked_in_at"] = now_iso()
+    # A photography session type's setup/cleanup time, saved with the booking so
+    # every later time check (time_pool) keeps it clear, even if the service changes.
+    photo_before, photo_after = photo_service_fields.buffers(selected_service)
+    if photo_before or photo_after:
+        doc["buffer_before_minutes"], doc["buffer_after_minutes"] = photo_before, photo_after
     # NOTE: credits are no longer deducted at booking time or on approval —
     # they're only deducted at checkout (see check_out()). This makes credit
     # use predictable and prevents accidental deductions for bookings that get
@@ -4937,6 +4945,14 @@ async def create_booking_group(body: BookingGroupIn, user: dict = Depends(get_cu
         if d.dog_id in seen_ids:
             raise HTTPException(status_code=400, detail="Duplicate dog in group — each dog can only appear once")
         seen_ids.add(d.dog_id)
+    # A photography session type says how many pets one session takes.
+    if body.service_type == "photography" and body.service_id:
+        photo_limit = photo_service_fields.max_pets(await db.services.find_one({"id": body.service_id}, {"_id": 0, "photo": 1, "name": 1}))
+        if photo_limit and len(body.dogs) > photo_limit:
+            raise BookingBlocked(
+                400, f"This session takes up to {photo_limit} pet{'s' if photo_limit != 1 else ''}, and {len(body.dogs)} were picked. "
+                     "Please choose fewer pets, or a session type for more.",
+                code="too_many_pets", action="pick_service", max_pets=photo_limit)
     owner_of = {x["id"]: x.get("owner_id") for x in await db.dogs.find({"id": {"$in": list(seen_ids)}}, {"_id": 0, "id": 1, "owner_id": 1}).to_list(20)}
     # Different families only as a friends & family group, with one family paying (else refused).
     ff_group = await friends_family.plan(body, user, owner_of) if len(set(owner_of.values()) - {None, ""}) > 1 else None
@@ -6155,13 +6171,15 @@ async def list_time_slots(
     if service_id:
         selected = await db.services.find_one(
             {"id": service_id, "active": True, "service_type": service_type},
-            {"_id": 0, "id": 1, "name": 1, "duration_minutes": 1, "capacity_per_slot": 1},
+            {"_id": 0, "id": 1, "name": 1, "duration_minutes": 1, "capacity_per_slot": 1, "photo": 1},
         )
     if not duration or duration <= 0:
         duration = int((selected or {}).get("duration_minutes") or 0)
         if not duration or duration <= 0:
             duration = await _get_default_duration(service_type)
     slot_capacity = max(1, int((selected or {}).get("capacity_per_slot") or 1))
+    # Setup and cleanup time around a photography session (the same rule the booking applies).
+    buffer_before, buffer_after = photo_service_fields.buffers(selected)
 
     # Resolve the day's open/close from settings (with safe fallback to 08–18
     # in case the settings schema is missing for some reason).
@@ -6228,7 +6246,7 @@ async def list_time_slots(
         blocked_by = None
         same_service_used = 0
         for b in existing:
-            if not _slot_overlaps(total, duration, b["start"], b["minutes"]):
+            if not _slot_overlaps(total - buffer_before, duration + buffer_before + buffer_after, b["start"], b["minutes"]):
                 continue
             if service_id and b.get("service_id") == service_id:
                 same_service_used += 1
@@ -35320,7 +35338,8 @@ async def list_services(
         if booking_guards.video_session_only(it):   # booked from Video Sessions, never from a service picker
             it[booking_guards.VIDEO_SESSION_ONLY] = True
     if user.get("role") == "client":
-        items = [it for it in items if not it.get("photo_special_only") and not it.get(booking_guards.VIDEO_SESSION_ONLY)]
+        items = [it for it in items if not it.get("photo_special_only") and not it.get(booking_guards.VIDEO_SESSION_ONLY)
+                 and not photo_service_fields.is_private(it)]   # a private photography session type: staff book it
     # Sprint 110bv — when a client browses, rewrite catalog prices to their
     # locked-in legacy rates so the portal never shows the wrong price.
     if user.get("role") == "client" and user.get("client_id"):
@@ -35360,7 +35379,7 @@ async def list_eligible_addons(
 async def public_list_services():
     items = await db.services.find(
         {"active": True, "$or": [{"is_addon": {"$ne": True}}, {"is_addon": {"$exists": False}}],
-         **booking_guards.NOT_PHOTO_SPECIAL_ONLY},
+         **booking_guards.NOT_PHOTO_SPECIAL_ONLY, **photo_service_fields.NOT_PRIVATE},
         {"_id": 0, "id": 1, "name": 1, "description": 1, "base_price": 1,
          "service_type": 1, "color": 1, "icon": 1, "duration_minutes": 1},
     ).sort("name", 1).to_list(500)

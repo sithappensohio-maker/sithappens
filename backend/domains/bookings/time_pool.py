@@ -80,7 +80,8 @@ async def appointments(db, day: str, *, settings: Optional[dict],
     defaults: Dict[str, int] = {}
     async for b in db.bookings.find(q, {"_id": 0, "id": 1, "time": 1, "duration_minutes": 1, "service_type": 1,
                                         "service_id": 1, "dog_id": 1, "dog_name": 1, "photo_special_id": 1,
-                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "video": 1, "checked_out_at": 1, "group_id": 1}):
+                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "video": 1, "checked_out_at": 1, "group_id": 1,
+                                        "buffer_before_minutes": 1, "buffer_after_minutes": 1}):
         if b.get("checked_out_at"):
             continue          # gone home early: the time is free again
         start = _hhmm(b.get("time"))
@@ -101,9 +102,22 @@ async def appointments(db, day: str, *, settings: Optional[dict],
                 if st not in defaults:
                     defaults[st] = int(await default_minutes(st) or 0)
                 minutes = defaults[st]
+            # Setting up before and cleaning up after (a photography session
+            # type's own buffers, saved on the booking when it was made) hold
+            # the operator's time just as the session does.
+            before, after = buffer_minutes(b.get("buffer_before_minutes")), buffer_minutes(b.get("buffer_after_minutes"))
+            if minutes > 0:
+                start, minutes = start - before, minutes + before + after
         if minutes > 0:
             out.append({**b, "start": start, "minutes": minutes})
     return out
+
+
+def buffer_minutes(raw) -> int:
+    try:
+        return max(0, min(120, int(raw or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 @asynccontextmanager
