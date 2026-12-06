@@ -45,9 +45,9 @@ is deleted, stops counting or comes to $0. A refund entered later lowers that
 same row, in the order's own month, rather than adding a negative row.
 
 Sales tax is recorded on the order but not put on the income row, so it is
-NOT added to the Ohio sales-tax tracker. Whether Pixieset remits that tax or
-passes it to the studio to remit is the owner's to confirm; until then it is
-shown on the order and nowhere else.
+NOT added to the Ohio sales-tax tracker. Owner's decision (2026-12-06):
+Pixieset handles the tax on its orders, so the studio neither collects nor
+remits it. It is shown on the order, for the record, and nowhere else.
 """
 from __future__ import annotations
 

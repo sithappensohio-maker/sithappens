@@ -92,6 +92,15 @@ def status_of(bookings: List[dict], row: Optional[dict], tracking_since: str = "
     return "confirmed"
 
 
+def fee_state(fee: Optional[dict]) -> str:
+    """How a session's fee stands (the one rule; fee.state_of is this)."""
+    if not fee:
+        return "none"
+    if fee.get("refunded"):
+        return "refunded"
+    return "paid" if fee.get("paid") else "waived" if fee.get("waived") else "unpaid"
+
+
 def next_stage(status: str) -> Optional[str]:
     """The stage the quick "advance" button moves to, or None when there isn't one."""
     if status in ("confirmed", "checked_in"):
@@ -156,6 +165,9 @@ def view(bookings: List[dict], row: Optional[dict], *, service: Optional[dict], 
         "deliver_by": due, "deliver_by_set": bool(row.get("deliver_by")),
         "overdue": bool(due and status in IN_PRODUCTION and due < today),
         "gallery_count": gallery_count,
+        # Payment status, apart from the production status above: none | unpaid | paid | waived | refunded.
+        "fee_state": fee_state(row.get("fee")), "fee_price": round(float((row.get("fee") or {}).get("price") or 0), 2),
+        "holding": any(b.get("photo_hold_until") for b in bookings),   # a client is still paying for it
     }
     if detail:
         checklist = row.get("checklist")

@@ -19,7 +19,7 @@ from typing import List, Optional
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from domains.photography import external_sales, fee, fee_online, galleries, questionnaire, sessions, studio_settings
+from domains.photography import external_sales, fee, fee_online, galleries, overview, questionnaire, sessions, studio_settings
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
 
@@ -117,6 +117,11 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     # ------------------------------------------------------------ sessions
 
+    @api.get("/admin/photography/overview")
+    async def admin_photo_overview(user: dict = Depends(sessions_staff)):
+        """The studio's first screen. Money tiles only for someone who may see photography money."""
+        return await overview.build(g, with_money=bool(g["_perms_for"](user).get("photo_finance")))
+
     @api.get("/admin/photography/sessions")
     async def admin_photo_sessions(start: str = Query(...), end: str = Query(...), user: dict = Depends(sessions_staff)):
         """Every photography session between two dates."""
@@ -191,8 +196,9 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         """Staff handed back what the app could not send back itself, for a cancelled session."""
         _need(user, "take_payments")
         done = await fee.give_back(g, booking_id, user, method=body.method, workstation_id=body.workstation_id)
-        return {**await _fee_view(booking_id, staff=True),
-                "given_back": {"amount": done["amount"], "pos_open_drawer_token": done["open_drawer_token"]}}
+        back = {"amount": done["amount"], "pos_open_drawer_token": done["open_drawer_token"]}
+        # `taken` as well: the desk's one payment screen reads the same key for money in either direction.
+        return {**await _fee_view(booking_id, staff=True), "given_back": back, "taken": back}
 
     @api.get("/portal/photography/sessions/{booking_id}/fee")
     async def portal_photo_fee(booking_id: str, user: dict = Depends(get_current_user)):
@@ -297,6 +303,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_session_notes": admin_photo_session_notes,
         "admin_photo_session_checklist": admin_photo_session_checklist,
         "admin_photo_session_deadline": admin_photo_session_deadline,
+        "admin_photo_overview": admin_photo_overview,
         "admin_photo_fee": admin_photo_fee, "admin_photo_fee_pay": admin_photo_fee_pay,
         "admin_photo_fee_waive": admin_photo_fee_waive, "admin_photo_fee_given_back": admin_photo_fee_given_back,
         "portal_photo_fee": portal_photo_fee,

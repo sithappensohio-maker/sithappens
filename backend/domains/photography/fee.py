@@ -224,11 +224,7 @@ async def load(g: dict, booking_id: str) -> tuple:
 
 def state_of(fee: dict) -> str:
     """none | unpaid | paid | waived | refunded"""
-    if not fee:
-        return "none"
-    if fee.get("refunded"):
-        return "refunded"
-    return "paid" if fee.get("paid") else "waived" if fee.get("waived") else "unpaid"
+    return sessions.fee_state(fee)
 
 
 def owed_back(fee: dict, bookings: List[dict]) -> float:
