@@ -20,7 +20,10 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from domains.photography import client_sessions, external_sales, fee, fee_online, galleries, overview, public_page, questionnaire, sessions, studio_settings
+from domains.photography import (
+    client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page, questionnaire, report,
+    sessions, studio_settings,
+)
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
 
@@ -31,6 +34,11 @@ class PhotoFeeWaiveIn(BaseModel):
 
 class PhotoStageIn(BaseModel):
     stage: str = Field(default="", max_length=40)   # one of sessions.STAGES, or "" to follow the booking again
+
+
+class PhotoMoveIn(BaseModel):
+    date: str = Field(min_length=8, max_length=10)
+    time: str = Field(min_length=4, max_length=5)   # "14:30"
 
 
 class PhotoNotesIn(BaseModel):
@@ -133,6 +141,11 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         """The studio's first screen. Money tiles only for someone who may see photography money."""
         return await overview.build(g, with_money=bool(g["_perms_for"](user).get("photo_finance")))
 
+    @api.get("/admin/photography/report")
+    async def admin_photo_report(start: str = Query(...), end: str = Query(...), user: dict = Depends(sessions_staff)):
+        """Sessions, galleries and (for someone who may see photography money) fees and Pixieset sales for a period."""
+        return await report.build(g, start, end, with_money=bool(g["_perms_for"](user).get("photo_finance")))
+
     @api.get("/admin/photography/sessions")
     async def admin_photo_sessions(start: str = Query(...), end: str = Query(...), user: dict = Depends(sessions_staff)):
         """Every photography session between two dates."""
@@ -156,6 +169,13 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     @api.post("/admin/photography/sessions/{booking_id}/stage")
     async def admin_photo_session_stage(booking_id: str, body: PhotoStageIn, user: dict = Depends(sessions_staff)):
         await sessions.set_stage(g, booking_id, body.stage, user)
+        return await _session_view(booking_id, user)
+
+    @api.post("/admin/photography/sessions/{booking_id}/move")
+    async def admin_photo_session_move(booking_id: str, body: PhotoMoveIn, user: dict = Depends(sessions_staff)):
+        """A new day or time for the whole session (every pet together). The customer is emailed."""
+        _need(user, "booking_edit")
+        await moving.move(g, booking_id, body.date, body.time, user)
         return await _session_view(booking_id, user)
 
     @api.put("/admin/photography/sessions/{booking_id}/notes")
@@ -370,10 +390,10 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     return {
         "admin_photo_sessions": admin_photo_sessions, "admin_photo_production": admin_photo_production,
         "admin_photo_session": admin_photo_session, "admin_photo_session_stage": admin_photo_session_stage,
-        "admin_photo_session_notes": admin_photo_session_notes,
+        "admin_photo_session_notes": admin_photo_session_notes, "admin_photo_session_move": admin_photo_session_move,
         "admin_photo_session_checklist": admin_photo_session_checklist,
         "admin_photo_session_deadline": admin_photo_session_deadline,
-        "admin_photo_overview": admin_photo_overview,
+        "admin_photo_overview": admin_photo_overview, "admin_photo_report": admin_photo_report,
         "admin_photo_fee": admin_photo_fee, "admin_photo_fee_pay": admin_photo_fee_pay,
         "admin_photo_fee_waive": admin_photo_fee_waive, "admin_photo_fee_given_back": admin_photo_fee_given_back,
         "public_photography_page": public_photography_page, "admin_photo_cover_save": admin_photo_cover_save,

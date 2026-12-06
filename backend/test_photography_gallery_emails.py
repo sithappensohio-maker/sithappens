@@ -190,10 +190,11 @@ def test_an_email_held_overnight_says_waiting_and_goes_once_in_the_morning():
         row = _waiting(gal["id"])[0]
         assert LINK not in str(row) and PIN not in str(row), "the queue never holds the private link either"
     with _mail() as sent:
+        # Only this customer's mail is counted: the queue may hold other tests' emails.
         run(email_service.process_email_outbox(server.db))
-        assert len(sent) == 1 and sent[0]["to"] == [customer["email"]]
+        assert len([m for m in sent if m["to"] == [customer["email"]]]) == 1
         run(email_service.process_email_outbox(server.db))
-        assert len(sent) == 1
+        assert len([m for m in sent if m["to"] == [customer["email"]]]) == 1
     assert run(galleries.for_session(G, gal["booking_id"], with_link=False))[0]["notification"]["state"] == "sent"
 
 

@@ -96,6 +96,7 @@ from domains.photography import audit as photography_audit, service_fields as ph
 from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
 from domains.photography import external_sales as photo_external_sales   # Pixieset orders recorded as income
 from domains.photography import galleries as photo_galleries   # the daily "gallery closing soon" reminder
+from domains.photography import session_emails as photo_session_emails   # a session is booked, coming up, moved, cancelled
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -4771,6 +4772,8 @@ async def create_booking(body: BookingIn, user: dict = Depends(get_current_user)
     doc = await bookings_domain_services.create_booking(body, user)
     if photo_fee.is_fee_session(doc):   # open (or re-price) the session's one fee
         await photo_fee.ensure(globals(), await photo_sessions_domain.session_bookings(globals(), doc["id"]))
+        if not _booking_group_ctx.get():   # a group is confirmed once, when its last dog is in (create_booking_group)
+            await photo_session_emails.confirmed_for(globals(), doc["id"], user if user.get("role") != "client" else None)
     return doc
 
 
@@ -5071,6 +5074,8 @@ async def create_booking_group(body: BookingGroupIn, user: dict = Depends(get_cu
     if ff_group:
         await friends_family.stamp(created, ff_group, body.service_type)
     await booking_group_pricing.apply_group_pricing(created, body, group_id)
+    if created and photo_fee.is_fee_session(created[0]):   # one confirmation for the whole photo session
+        await photo_session_emails.confirmed_for(globals(), created[0]["id"], user if user.get("role") != "client" else None)
 
     # ONE summary email for portal-originated group bookings.
     if user.get("role") != "admin" and created and client_doc_for_summary:
@@ -5109,7 +5114,9 @@ async def reschedule_booking(booking_id: str, body: RescheduleIn, _: dict = Depe
         raise HTTPException(status_code=404, detail="Booking not found")
     update = await booking_spans.dates_update(
         db, booking, {"date": body.date, "end_date": body.end_date}, today=business_today().isoformat())
-    return await _update_booking_with_capacity(booking, update)
+    out = await _update_booking_with_capacity(booking, update)
+    await photo_session_emails.after_move(globals(), booking, _)   # a photo session's customer is told its new day
+    return out
 
 
 # ────────────────────── Recurring Schedule Templates ──────────────────────
@@ -5349,6 +5356,10 @@ async def approve_booking(booking_id: str, user: dict = Depends(require_admin)):
     await db.bookings.update_one({"id": booking_id}, {"$set": update})
     booking.update(update)
     # Best-effort confirmation email to the client
+    if photo_fee.is_fee_session(booking):
+        # A studio photo session has its own confirmation: one for the whole session, once.
+        await photo_session_emails.confirmed_for(globals(), booking_id, user)
+        return booking
     try:
         client_doc = await db.clients.find_one({"id": booking["client_id"]}, {"_id": 0})
         if client_doc:
@@ -5887,6 +5898,7 @@ async def cancel_booking(booking_id: str, forfeit: bool = False, user: dict = De
     photo_refund = await photo_fee.after_closed(globals(), booking_id, user)
     if photo_refund and isinstance(out, dict):
         out["refund"] = photo_refund   # tells the screen how the refund went
+    await photo_session_emails.after_cancel(globals(), booking_id, user)   # the customer is told, with what happens to the fee
     return out
 
 
@@ -13204,7 +13216,9 @@ async def patch_booking(booking_id: str, body: BookingPatchIn, _: dict = Depends
                 )
         capacity_fields = {"kennel", "time", "dropoff_time", "pickup_time", "date", "end_date"}
         if capacity_fields.intersection(update):
-            return await _update_booking_with_capacity(booking, update)
+            out = await _update_booking_with_capacity(booking, update)
+            await photo_session_emails.after_move(globals(), booking, _)   # a photo session's customer is told its new time
+            return out
         await db.bookings.update_one({"id": booking_id}, {"$set": update})
         booking.update(update)
     return booking
@@ -31079,6 +31093,8 @@ def _scheduler_jobs() -> List[job_scheduler.Job]:
         ("video_clip_prune", lambda: _run_once_per_business_day("video_clip_prune", lambda: video_session_clips.prune(globals()))),
         # One "closing soon" email before a published photo gallery's expiry date.
         ("photo_gallery_expiry", lambda: _run_once_per_business_day("photo_gallery_expiry", lambda: photo_galleries.run_expiry_reminders(globals()))),
+        # One reminder per photography session (not one per dog), with how to get ready.
+        ("photo_session_reminders", lambda: _run_once_per_business_day("photo_session_reminders", lambda: photo_session_emails.run_reminders(globals()))),
     ]
 
 

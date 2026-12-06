@@ -11,7 +11,7 @@ PREFIX = "/admin/photography/"
 
 ACTIONS = (
     "photo_session_status_changed", "photo_session_notes_edited", "photo_session_checklist_changed",
-    "photo_session_questionnaire_saved",
+    "photo_session_questionnaire_saved", "photo_session_moved",
     "photo_fee_paid", "photo_fee_waived", "photo_fee_given_back",
     "photo_gallery_deadline_changed",
     "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
@@ -37,6 +37,8 @@ def action_for(method: str, path: str) -> Optional[str]:
             return "photo_fee_given_back"
         if tail.endswith("/stage"):
             return "photo_session_status_changed"
+        if tail.endswith("/move"):
+            return "photo_session_moved"
         if tail.endswith("/notes"):
             return "photo_session_notes_edited"
         if tail.endswith("/questionnaire"):

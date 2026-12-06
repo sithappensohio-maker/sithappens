@@ -287,11 +287,11 @@ async def confirm(g: dict, bookings: List[dict], *, was_held: bool) -> None:
     and (for one a client booked and has just paid for) tell the owner, who
     was not told while it was only a hold. Never fails the payment."""
     db = g["db"]
+    from domains.photography import session_emails   # late: it imports this module
+    await session_emails.confirmed(g, bookings)       # once per session; never raises
     try:
         lead = sessions.lead_of(bookings)
         client = await db.clients.find_one({"id": lead.get("client_id")}, {"_id": 0})
-        if client and client.get("email") and lead.get("status") == "approved":
-            await g["notify_client_booking_approved"](lead, client)
         if client and was_held:
             await g["notify_admin_new_booking"](lead, client)
     except Exception as exc:

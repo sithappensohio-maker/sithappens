@@ -26,11 +26,12 @@ import pytest
 from fastapi import HTTPException
 
 import _test_env  # noqa: F401 — must run before `import server`
+import email_service
 import server
 from _test_loop import run
 from domains.photography import fee as fees, fee_online, service_fields, sessions
 from test_video_session_in_person import DESK, TRAINER, _expected_cash, reader, register_open  # noqa: F401
-from test_video_session_payment import OWNER, _checkout, _land, _refused, sent, stripe_and_settings  # noqa: F401
+from test_video_session_payment import OWNER, _checkout, _land, _refused, stripe_and_settings  # noqa: F401
 from test_video_session_refund import stripe_refunds  # noqa: F401
 
 TAG = "TEST_PHOTO_FEE"
@@ -81,8 +82,26 @@ def _family(dogs=("Biscuit",)):
             run(server.db[coll].delete_many({"client_id": cid}))
         run(server.db.retail_sales.delete_many({"shop_order_id": {"$in": orders}}))
         run(server.db.photo_sessions.delete_many({"session_key": {"$in": keys}}))
+        # The session's emails: what went (notification_log) and what is still waiting (email_outbox).
+        run(server.db.notification_log.delete_many({"session_key": {"$in": keys}}))
+        run(server.db.email_outbox.delete_many({"on_success.meta.session_key": {"$in": keys}}))
         run(server.db.dogs.delete_many({"owner_id": cid}))
         run(server.db.clients.delete_many({"id": cid}))
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Emails caught instead of sent, each stamped as delivered the way a real
+    send is, so "this goes once" is decided by the real rule (the stamp)."""
+    out = []
+
+    async def capture(*, slug, to_email, ctx=None, rows=None, on_success=None, **kw):
+        out.append({"slug": slug, "to": to_email, "ctx": ctx or {}, "rows": dict(rows or [])})
+        if on_success:
+            await email_service._apply_outbox_success(on_success)
+        return True
+    monkeypatch.setattr(email_service, "_dispatch", capture)
+    return out
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -161,7 +180,7 @@ def test_a_client_books_holds_the_time_and_paying_online_confirms_it_once(sent):
         assert (income["source_kind"], income["amount"], income["tax_amount"], income["photo_session_key"]) == ("photo_session_fee", 50.0, 0.0, booked["id"])
         assert server._finance_income_category(income) == "photography_sessions"
         assert server.FINANCE_INCOME_CATEGORY_LABELS["photography_sessions"] == "Photography Sessions"
-        assert [m["slug"] for m in sent].count("client_booking_approved") == 1
+        assert [m["slug"] for m in sent].count("photo_session_confirmed") == 1
 
         after = run(server.portal_photo_fee(booked["id"], user))
         assert (after["state"], after["pay"], after["hold_until"]) == ("paid", None, None)
@@ -173,7 +192,7 @@ def test_a_client_books_holds_the_time_and_paying_online_confirms_it_once(sent):
         run(server._apply_shop_payment(attempt, session))
         run(fee_online.fulfill_line(order, order["lines"][0]))
         assert _fee(booked) == paid and len(_income(user)) == 1
-        assert [m["slug"] for m in sent].count("client_booking_approved") == 1
+        assert [m["slug"] for m in sent].count("photo_session_confirmed") == 1
         # ...and it can't be paid a second time.
         assert "already paid" in _refused(lambda: _checkout(user, [_line(booked)]), 409).detail
 
@@ -281,7 +300,7 @@ def test_a_pay_at_the_session_fee_is_taken_at_the_desk_and_checkout_then_charges
         assert paid["taken"]["amount"] == 50.0 and paid["taken"]["change"] == 10.0 and paid["taken"]["pos_open_drawer_token"]
         assert _income(user) == [("photo_session_fee", 50.0, "cash")]
         assert round(_expected_cash(register_open) - before, 2) == 50.0, "the cash is in the drawer's count"
-        assert [m["slug"] for m in sent].count("client_booking_approved") == 1
+        assert [m["slug"] for m in sent].count("photo_session_confirmed") == 1
 
         receipt = run(server._build_tab_payment_receipt_payload(paid["receipt_id"]))
         assert receipt["payment_amount"] == 50.0 and receipt["change_given"] == 10.0 and receipt["payment_method"] == "Cash"

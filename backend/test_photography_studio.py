@@ -451,6 +451,7 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
     sid, gid = str(uuid.uuid4()), str(uuid.uuid4())
     named = {
         ("POST", f"/api/admin/photography/sessions/{sid}/stage"): "photo_session_status_changed",
+        ("POST", f"/api/admin/photography/sessions/{sid}/move"): "photo_session_moved",
         ("PUT", f"/api/admin/photography/sessions/{sid}/notes"): "photo_session_notes_edited",
         ("PUT", f"/api/admin/photography/sessions/{sid}/questionnaire"): "photo_session_questionnaire_saved",
         ("POST", f"/api/admin/photography/sessions/{sid}/fee/pay"): "photo_fee_paid",
