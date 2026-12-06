@@ -47,7 +47,12 @@ PAID_AHEAD_KIND = "booking_addons"
 # a service paid ahead too: its own row, filed the same way. The booking never
 # carries money, so "Session done" adds nothing and it is counted once.
 VIDEO_SESSION_KIND = "video_session"
-OWN_ROW_KINDS = ENTITLEMENT_KINDS + (PAID_AHEAD_KIND, VIDEO_SESSION_KIND)
+# A photography session's fee paid online (domains/photography/fee_online.py): a
+# service paid ahead, like the video session, but filed under its own
+# source_kind so Finance shows it as Photography Sessions.
+PHOTO_SESSION_KIND = "photo_session"
+PHOTO_SESSION_INCOME_KIND = "photo_session_fee"   # = domains/photography/fee.INCOME_KIND
+OWN_ROW_KINDS = ENTITLEMENT_KINDS + (PAID_AHEAD_KIND, VIDEO_SESSION_KIND, PHOTO_SESSION_KIND)
 SETTLE_MINUTES = 10                # leave orders being paid right now to their own webhook
 INCOME_REF_INDEX = ("shop_income_ref", {"unique": True, "partialFilterExpression": {"shop_income_ref": {"$type": "string"}}})
 
@@ -82,6 +87,10 @@ def _unit_rows(order: dict, base: dict) -> List[dict]:
                 row.update(source_kind="tab_payment", category="Video Help Session",
                            description=f"Video Help Session paid online · {tag}", notes=tag,
                            video_booking_id=line.get("video_booking_id"))
+            elif line["kind"] == PHOTO_SESSION_KIND:
+                row.update(source_kind=PHOTO_SESSION_INCOME_KIND, category="Photography session",
+                           description=f"Photography session fee paid online · {tag}", notes=tag,
+                           photo_session_key=line.get("photo_session_key"), photo_booking_id=line.get("photo_booking_id"))
             elif line["kind"] == "credit_pack":
                 row.update(source_kind="credit_pack_sale", pack_id=line.get("ref_id"), pack_name=line.get("name"),
                            description=f"Credit Pack · {line.get('name')}", note=tag)
@@ -156,7 +165,8 @@ async def _insert_missing_units(db, rows: List[dict]) -> int:
 
 
 _ANCHOR_UNIT_FIELDS = ("source_kind", "description", "tax_amount", "tax_rate_pct", "shop_income_ref", "pack_id",
-                       "pack_name", "note", "program_id", "category", "notes", "video_booking_id")
+                       "pack_name", "note", "program_id", "category", "notes", "video_booking_id",
+                       "photo_session_key", "photo_booking_id")
 
 
 async def _split_whole(db, anchor: dict, rows: List[dict]) -> bool:

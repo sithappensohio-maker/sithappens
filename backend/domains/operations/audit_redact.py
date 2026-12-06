@@ -32,6 +32,10 @@ _EXACT = {
     "token", "access_token", "refresh_token", "challenge_token",
     "secret", "api_key", "credit_card", "card_number", "cvv", "ssn",
     "pin", "mfa_code", "recovery_code", "recovery_codes",
+    # The address of a customer's private photo gallery (domains/photography/
+    # galleries.py). Anyone holding the link can open the gallery, so the
+    # Audit Log records that a link was saved, never the link.
+    "gallery_link",
 }
 _SUFFIXES = ("_pin", "_pin_hash", "_password", "_token", "_secret")
 

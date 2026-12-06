@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, API_BASE } from "../lib/api";
 import NeonEdge from "./premium/NeonEdge";
 import NeonIconStage from "./premium/NeonIconStage";
 import SectionCard from "./premium/SectionCard";
 import PremiumButton from "./premium/PremiumButton";
 import EmptyState from "./premium/EmptyState";
 import { accentRgb } from "./premium/tokens";
+import { feeSummary, forgetSessionBeingPaid, money, rememberSessionBeingPaid, sessionBeingPaid } from "../lib/photoSessionFee";
+import { payForVideoSession as payAtShopCheckout } from "./video/VideoBookModal";
+import MyPhotoGalleries from "./photography/MyPhotoGalleries";
+import MyPhotoSessions, { PhotoFaq } from "./photography/MyPhotoSessions";
 
 /* Photography Phase 1 — dedicated full-screen client Photography page.
  * Reuses the existing photography booking service/pricing, the existing
@@ -134,8 +138,100 @@ function Lightbox({ photos, index, onClose, onPrev, onNext }) {
   );
 }
 
-export default function PortalPhotography({ pubSettings, client, services = [], onBookSession, onAskAboutPhotography }) {
+/**
+ * Back from the card page after paying a session fee. The address the Shop
+ * returns to says only that a checkout ended, never that money arrived, so
+ * this asks the server about the session itself until it says "paid".
+ *   checking -> paid | unpaid (finish paying) | gone (the hold ran out)
+ */
+const RETURN_POLLS = 16; // about 40 seconds at 2.5s
+
+function PhotoSessionReturn({ onSettled = () => {} }) {
+  const [view, setView] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const payKey = useRef(null);
+  // The sessions list below re-reads itself once the payment's outcome is known.
+  const settled = useRef(onSettled);
+  settled.current = onSettled;
+
+  useEffect(() => {
+    const bookingId = sessionBeingPaid();
+    const params = new URLSearchParams(window.location.search);
+    const orderId = params.get("shop_order");
+    forgetSessionBeingPaid();
+    if (!bookingId || !orderId) return undefined;
+    const backedOut = params.get("stripe") === "cancel";
+    params.delete("shop_order");
+    params.delete("stripe");
+    const rest = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : ""));
+    if (backedOut) api.post(`/shop/orders/${encodeURIComponent(orderId)}/cancel-checkout`).catch(() => {});
+
+    let tries = 0;
+    let timer = null;
+    const stop = () => { if (timer) clearInterval(timer); };
+    const ask = () => api.get(`/portal/photography/sessions/${bookingId}/fee`)
+      .then(({ data }) => {
+        if (data.state === "paid") { stop(); setView({ phase: "paid", fee: data }); settled.current(); return; }
+        tries += 1;
+        if (backedOut || tries >= RETURN_POLLS) { stop(); setView({ phase: "unpaid", fee: data, bookingId }); settled.current(); return; }
+        setView({ phase: "checking" });
+      })
+      .catch((e) => { stop(); setView({ phase: e?.response?.status === 404 ? "gone" : "unknown" }); settled.current(); });
+    setView({ phase: "checking" });
+    ask();
+    timer = setInterval(ask, 2500);
+    return stop;
+  }, []);
+
+  if (!view) return null;
+  const finish = async () => {
+    setBusy(true);
+    try {
+      rememberSessionBeingPaid(view.bookingId);
+      await payAtShopCheckout(view.fee.pay, payKey); // leaves for the card page
+    } catch {
+      setBusy(false);
+      setView({ phase: "gone" });
+    }
+  };
+  const until = view.fee?.hold_until
+    ? new Date(view.fee.hold_until).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+  return (
+    <SectionCard accent={view.phase === "paid" ? "lime" : "orange"} intensity="standard" data-testid="photography-payment-return" data-phase={view.phase}>
+      {view.phase === "checking" && <p className="text-[15px] text-shText"><i className="fas fa-spinner fa-spin mr-2" />Checking your payment…</p>}
+      {view.phase === "paid" && (
+        <p className="text-[15px] text-shText"><i className="fas fa-circle-check text-shPrimary mr-2" />
+          <span className="font-black">Payment received. You&apos;re booked!</span> We&apos;ve emailed you the details.</p>
+      )}
+      {view.phase === "unpaid" && (
+        <div className="space-y-3">
+          <p className="text-[15px] text-shText"><i className="fas fa-circle-exclamation text-shOrange mr-2" />
+            <span className="font-black">Your session isn&apos;t paid for yet, so it isn&apos;t confirmed.</span>
+            {until ? ` We're holding your time until ${until}.` : ""}</p>
+          {view.fee?.pay && (
+            <PremiumButton variant="orange" disabled={busy} onClick={finish} data-testid="photography-finish-paying">
+              {busy ? "Opening the card page…" : `Finish paying ${money(view.fee.pay.amount)}`}
+            </PremiumButton>
+          )}
+        </div>
+      )}
+      {view.phase === "gone" && (
+        <p className="text-[15px] text-shText"><i className="fas fa-circle-exclamation text-shOrange mr-2" />
+          The hold on your time ran out, so nothing was booked. If your card was charged it will be refunded. Please book again.</p>
+      )}
+      {view.phase === "unknown" && (
+        <p className="text-[15px] text-shText"><i className="fas fa-circle-exclamation text-shOrange mr-2" />
+          We couldn&apos;t check your payment just now. Refresh this page in a minute, or message us.</p>
+      )}
+    </SectionCard>
+  );
+}
+
+export default function PortalPhotography({ pubSettings, client, services = [], onBookSession, onAskAboutPhotography, onManageBookings = null }) {
   const [photos, setPhotos] = useState([]);
+  const [studio, setStudio] = useState(null);          // the studio's own numbers and wording, for the FAQ
+  const [sessionsVersion, setSessionsVersion] = useState(0);
   const [lightboxIndex, setLightboxIndex] = useState(null);
 
   useEffect(() => {
@@ -160,6 +256,10 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
 
   return (
     <div className="space-y-6 sm:space-y-8 pb-8" data-testid="portal-photography-page">
+      <PhotoSessionReturn onSettled={() => setSessionsVersion((n) => n + 1)} />
+      {/* The client's own delivered galleries come first: it is what they came for. */}
+      <MyPhotoGalleries />
+      <MyPhotoSessions refreshKey={sessionsVersion} onManage={onManageBookings} onStudio={setStudio} />
       {/* Hero */}
       <NeonEdge accentRgb={accentRgb("orange")} intensity="hero" className="p-5 sm:p-10 sh-theme-section-header-client">
         <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 sm:gap-8 text-center sm:text-left">
@@ -224,12 +324,20 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {services.map((svc) => (
               <SectionCard key={svc.id} accent="orange" intensity="standard" className="flex flex-col" data-testid={`photography-package-${svc.id}`}>
+                {svc.photo_cover_id && (
+                  <img src={`${API_BASE}/public/photography/covers/${svc.id}?v=${String(svc.photo_cover_id).slice(0, 8)}`} alt="" loading="lazy"
+                       className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`photography-package-cover-${svc.id}`} />
+                )}
                 <p className="text-shText font-bold text-[15px] tracking-tight">{svc.name}</p>
                 {svc.description && <p className="text-shTextMuted text-[13px] mt-1.5 leading-relaxed flex-1">{svc.description}</p>}
                 <div className="flex items-center justify-between mt-4">
                   <div>
-                    <p className="text-shAccent font-bold text-xl">${Number(svc.base_price || 0).toFixed(2)}</p>
+                    <p className="text-shAccent font-bold text-xl" data-testid={`photography-package-price-${svc.id}`}>
+                      {svc.session_fee ? feeSummary(svc) : `$${Number(svc.base_price || 0).toFixed(2)}`}
+                    </p>
                     {svc.duration_minutes ? <p className="text-[11px] text-shTextMuted uppercase tracking-widest">{svc.duration_minutes} min</p> : null}
+                    {svc.session_fee?.payment?.short ? <p className="text-[12px] text-shTextMuted mt-1">{svc.session_fee.payment.short}</p> : null}
+                    {svc.session_fee?.available_words ? <p className="text-[12px] text-shTextMuted mt-1" data-testid={`photo-service-season-${svc.id}`}>Offered {svc.session_fee.available_words}</p> : null}
                   </div>
                 </div>
                 <PremiumButton variant="orange" onClick={() => onBookSession(svc.id)} className="mt-3 w-full justify-center" data-testid={`photography-book-package-${svc.id}`}>
@@ -240,6 +348,8 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
           </div>
         )}
       </div>
+
+      <PhotoFaq studio={studio} />
 
       {/* Already had a session? */}
       <SectionCard accent="orange" intensity="subtle" data-testid="photography-client-gallery-section">

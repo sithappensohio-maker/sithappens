@@ -82,7 +82,8 @@ function ConfirmDialog({
 }) {
   const toneCfg = TONES[tone] || TONES.danger;
   return (
-    <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[80]" data-testid="confirm-dialog">
+    // Above every window in the app (lib/confirmOnTop.test.js): a question asked from inside a window must be seen.
+    <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[200]" data-testid="confirm-dialog">
       <div className={`sh-modal-surface border ${toneCfg.border} rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-2xl animate-slide-in`}>
         <div className="flex items-center gap-3 mb-3">
           <div className={`${toneCfg.chip} w-11 h-11 rounded-xl flex items-center justify-center text-lg flex-none`}>
@@ -127,7 +128,7 @@ function PromptDialog({
   const [value, setValue] = useState(defaultValue ?? "");
   const toneCfg = TONES[tone] || TONES.info;
   return (
-    <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[80]" data-testid="prompt-dialog">
+    <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[200]" data-testid="prompt-dialog">
       <div className={`sh-modal-surface border ${toneCfg.border} rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-2xl animate-slide-in`}>
         <div className="flex items-center gap-3 mb-3">
           <div className={`${toneCfg.chip} w-11 h-11 rounded-xl flex items-center justify-center text-lg flex-none`}><i className={`fas ${icon}`}/></div>

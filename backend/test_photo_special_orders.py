@@ -202,3 +202,75 @@ def test_orders_are_the_shared_engine_not_a_copy():
     for src in (specials, events):
         assert "register_photo_order_routes(" in src
         assert "_create_pos_sale" not in src or "create_pos_sale=create_pos_sale" in src
+
+
+def test_other_dogs_ride_on_one_reservation_and_one_time_slot(monkeypatch):
+    """A family bringing more than one dog to the same portrait books ONE time
+    and names the others. It is a note for the photographer: no second
+    booking, no second slot."""
+    import email_service
+    sent = []
+
+    async def capture(*, slug, to_email, ctx=None, rows=None, **kw):
+        sent.append({"slug": slug, "rows": dict(rows or [])})
+        return True
+    monkeypatch.setattr(email_service, "_dispatch", capture)
+    owner = _staff()
+
+    def reserve(special, time):
+        body = server.PhotoSpecialReserveIn(date=special["dates"][0], time=time, first_name="Pat", last_name="Order", email=_email(),
+                                            phone=f"330555{uuid.uuid4().int % 10_000:04d}", dog_name="Biscuit", other_dogs="  Max   and Coco ")
+        return run(server.public_photo_special_reserve(special["slug"], body, _Req()))["reservation"]
+
+    # Off unless the owner turns it on: one dog per appointment, and a name sent anyway is not kept.
+    strict = _create(owner)
+    assert run(_http.get(f"/api/public/photo-specials/{strict['slug']}")).json()["allow_other_dogs"] is False
+    kept = run(server.db.bookings.find_one({"id": reserve(strict, "09:00")["booking_id"]}, {"_id": 0}))
+    assert "photo_special_other_dogs" not in kept and sent[-1]["rows"]["Dog"] == "Biscuit"
+
+    sp = _create(owner, allow_other_dogs=True)
+    assert run(_http.get(f"/api/public/photo-specials/{sp['slug']}")).json()["allow_other_dogs"] is True
+    day = sp["dates"][0]
+    res = reserve(sp, "09:00")
+    assert "other_dogs" not in res, "the public reply stays the five fields it has always been"
+    booked = run(server.db.bookings.find({"photo_special_id": sp["id"]}, {"_id": 0}).to_list(10))
+    assert len(booked) == 1 and booked[0]["dog_name"] == "Biscuit" and booked[0]["photo_special_other_dogs"].startswith("Max")
+    assert sent[-1]["rows"]["Dog"].startswith("Biscuit (with Max"), "the confirmation names every dog coming"
+    roster = run(_http.get(f"/api/admin/photo-specials/{sp['id']}/reservations", headers=_auth(owner))).json()
+    assert roster["reservations"][0]["other_dogs"].startswith("Max")
+    today = run(_http.get(f"/api/admin/photo-specials/today?date={day}", headers=_auth(owner))).json()
+    row = next(t for s in today["specials"] if s["special"]["id"] == sp["id"] for t in s["timeline"] if t.get("booking_id"))
+    assert row["other_dogs"].startswith("Max")
+    # A reservation without any says nothing, and stores nothing.
+    plain = _reserve(sp, time="09:15")
+    assert "photo_special_other_dogs" not in run(server.db.bookings.find_one({"id": plain["booking_id"]}, {"_id": 0}))
+    # More than one reservation per time is not something a special can be set to: the database takes one.
+    refused = run(_http.post("/api/admin/photo-specials", json=_special_body(dogs_per_slot=2), headers=_auth(owner)))
+    assert refused.status_code == 422 and "one reservation per time slot" in refused.json()["detail"]
+
+
+def test_a_special_counts_how_it_went_from_its_reservations_and_orders():
+    owner = _staff()
+    sp = _create(owner)
+    came, missed, cancelled, coming = (_reserve(sp, time=t) for t in ("09:00", "09:15", "09:30", "09:45"))
+    run(server.db.bookings.update_one({"id": came["booking_id"]}, {"$set": {"checked_in_at": server.now_iso()}}))
+    assert run(_http.post(f"/api/admin/photo-specials/{sp['id']}/reservations/{missed['booking_id']}/no-show", headers=_auth(owner))).status_code == 200
+    run(server.db.bookings.update_one({"id": cancelled["booking_id"]}, {"$set": {"status": "cancelled"}}))
+    base = f"/api/admin/photo-specials/{sp['id']}/photo-orders"
+    order = run(_http.post(base, json={"booking_id": came["booking_id"], "primary_contact": "Pat Order", "email": _email(), "dogs": ["Biscuit"],
+                                       "shot_ref": "IMG_1", "package_key": "5-digitals-8x10"}, headers=_auth(owner))).json()["order"]
+
+    def stats():
+        return run(_http.get(f"/api/admin/photo-specials/{sp['id']}/reservations", headers=_auth(owner))).json()["stats"]
+    assert stats() == {"reserved": 4, "came": 1, "no_show": 1, "cancelled": 1, "still_to_come": 1, "unmarked": 0,
+                       "orders": 1, "revenue": 0.0, "orders_unpaid": 1, "came_and_bought": 0}
+    # Paid: it counts as revenue, and as someone who came and bought.
+    run(server.db.photo_special_orders.update_one({"id": order["id"]}, {"$set": {"status": "paid", "total": 60.0}}))
+    after = stats()
+    assert (after["revenue"], after["orders_unpaid"], after["came_and_bought"]) == (60.0, 0, 1)
+    # The numbers are for the whole special, whichever day the list is showing.
+    one_day = run(_http.get(f"/api/admin/photo-specials/{sp['id']}/reservations?date=2020-01-01", headers=_auth(owner))).json()
+    assert one_day["reservations"] == [] and one_day["stats"]["reserved"] == 4
+    # A reservation whose day went by with nobody marking it is shown as such, not as "came".
+    run(server.db.bookings.update_one({"id": coming["booking_id"]}, {"$set": {"date": "2020-01-01"}}))
+    assert (stats()["still_to_come"], stats()["unmarked"]) == (0, 1)

@@ -47,9 +47,10 @@ from domains.bookings import guards as booking_guards
 from domains.bookings import time_pool
 
 from domains.photo_orders.engine import (
-    PhotoOrderIn, PhotoPackageIn, clean_order_prefix, normalize_packages, public_packages,
+    PAID_STATUSES, PhotoOrderIn, PhotoPackageIn, clean_order_prefix, normalize_packages, public_packages,
     register_photo_order_routes,
 )
+from domains.photo_orders.shared_gallery import register_shared_gallery_routes
 
 PORTRAIT_SERVICE_SLUG = booking_guards.PHOTO_SPECIAL_ONLY_SLUG
 PORTRAIT_SERVICE_NAME = "Portrait Session"
@@ -60,6 +61,7 @@ PORTRAIT_SERVICE_DURATION_MIN = 15
 PORTRAIT_SERVICE_BASE_PRICE = 0.0
 
 VACCINE_EXCEPTION = "photo_special"
+OTHER_DOGS = "photo_special_other_dogs"   # on the booking: other dogs of the same family in this portrait
 ACTIVE_BOOKING_STATUSES = ["pending", "approved", "completed"]
 IMAGE_ALLOWED_MIME = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -151,6 +153,9 @@ class PhotoSpecialIn(BaseModel):
     end_time: str = Field(default="15:00", max_length=5)
     slot_minutes: int = Field(default=15, ge=5, le=240)
     dogs_per_slot: int = Field(default=1, ge=1, le=6)
+    # Off (the default): one dog per appointment, as it has always been. On: a
+    # family may name other dogs of theirs coming to the SAME portrait.
+    allow_other_dogs: bool = False
     max_bookings: Optional[int] = Field(default=None, ge=0, le=10000)
     booking_open: bool = True
     published: bool = False
@@ -174,6 +179,10 @@ class ReserveIn(BaseModel):
     dog_name: str = Field(min_length=1, max_length=60)
     breed: str = Field(default="", max_length=80)
     dog_notes: str = Field(default="", max_length=600)
+    # A family bringing more than one dog to the same portrait names the
+    # others here. One reservation, one time slot: the others are a note for
+    # the photographer, not more bookings.
+    other_dogs: str = Field(default="", max_length=120)
     idempotency_key: Optional[str] = Field(default=None, max_length=80)
     website: str = Field(default="", max_length=200)  # honeypot — humans never see it
 
@@ -183,6 +192,7 @@ class ManualReservationIn(BaseModel):
     time: str = Field(min_length=3, max_length=5)
     dog_id: str = Field(min_length=1, max_length=64)
     notes: str = Field(default="", max_length=600)
+    other_dogs: str = Field(default="", max_length=120)
 
 
 def register_photo_special_routes(
@@ -448,6 +458,7 @@ def register_photo_special_routes(
             "slot_minutes": sp.get("slot_minutes"),
             "booking_open": bool(sp.get("booking_open")),
             "has_hero_image": bool(sp.get("hero_image_id")),
+            "allow_other_dogs": bool(sp.get("allow_other_dogs")),
         }
 
     async def _resolve_owner_and_dog(body: ReserveIn) -> tuple:
@@ -522,6 +533,50 @@ def register_photo_special_routes(
             await db.dogs.update_one({"id": dog["id"]}, {"$set": {"notes": _clean(body.dog_notes, 600)}})
         return client, dog
 
+    async def _ordered_ids(special_id: str) -> set:
+        """Reservations a photo order was taken for at the desk."""
+        return {o["booking_id"] async for o in db.photo_special_orders.find(
+            {"photo_special_id": special_id, "booking_id": {"$type": "string"}}, {"_id": 0, "booking_id": 1}) if o.get("booking_id")}
+
+    def _came(b: dict, ordered: set) -> bool:
+        """The ONE rule for "this reservation really came": staff saw them.
+        They were checked in, checked out, or had a photo order taken at the
+        desk. A reservation made on the public form proves nothing by itself:
+        anyone can make one, so its day arriving is never enough (it decides
+        who is emailed the special's shared gallery)."""
+        return (b.get("status") in ACTIVE_BOOKING_STATUSES and not b.get("no_show")
+                and bool(b.get("checked_in_at") or b.get("status") == "completed" or b.get("id") in ordered))
+
+    async def _stats(special_id: str) -> dict:
+        """How the special went, over every day of it: counted from the same
+        reservations and photo orders the lists show. Nothing is stored."""
+        rows = await db.bookings.find(
+            {"photo_special_id": special_id},
+            {"_id": 0, "id": 1, "date": 1, "status": 1, "no_show": 1, "checked_in_at": 1}).to_list(10000)
+        today = _today()
+        out = {"reserved": len(rows), "came": 0, "no_show": 0, "cancelled": 0, "still_to_come": 0, "unmarked": 0}
+        came_ids = set()
+        ordered = await _ordered_ids(special_id)
+        for r in rows:
+            if r.get("no_show"):
+                out["no_show"] += 1
+            elif r.get("status") not in ACTIVE_BOOKING_STATUSES:
+                out["cancelled"] += 1
+            elif _came(r, ordered):
+                out["came"] += 1
+                came_ids.add(r["id"])
+            elif (r.get("date") or "") >= today:
+                out["still_to_come"] += 1
+            else:
+                out["unmarked"] += 1      # its day went by and nobody checked it in, cancelled it or marked a no-show
+        orders = await photo_order_api["photo_orders_summary"](special_id)
+        paid = await db.photo_special_orders.find(
+            {"photo_special_id": special_id, "status": {"$in": list(PAID_STATUSES)}}, {"_id": 0, "booking_id": 1}).to_list(10000)
+        out.update({"orders": orders["orders"], "revenue": orders["revenue"], "orders_unpaid": orders["unpaid"],
+                    # Of the reservations that came, how many went on to buy photos.
+                    "came_and_bought": len({o.get("booking_id") for o in paid if o.get("booking_id") in came_ids})})
+        return out
+
     def _reservation_row(b: dict, dog: Optional[dict] = None) -> dict:
         vax = (dog or {}).get("vaccines") or {}
         return {
@@ -536,6 +591,7 @@ def register_photo_special_routes(
             "checked_in_at": b.get("checked_in_at"),
             "no_show": bool(b.get("no_show")),
             "notes": b.get("notes") or "",
+            "other_dogs": b.get(OTHER_DOGS) or "",   # more dogs of the same family in this portrait
             # Front Desk still sees the truth about this dog even though the
             # reservation was allowed without it. Informational only.
             "vaccines_on_file": bool(vax),
@@ -553,6 +609,12 @@ def register_photo_special_routes(
     def _special_fields(body: PhotoSpecialIn, existing: Optional[dict]) -> dict:
         """The saved shape of a special. Packages are normalised so each keeps
         the hidden register product it already sells through."""
+        if int(body.dogs_per_slot or 1) != 1:
+            # The database allows one reservation per time (ps_slot_unique), so a
+            # second one at the same time would be accepted here and refused there.
+            raise HTTPException(status_code=422, detail=(
+                "A Photo Special takes one reservation per time slot. A family bringing more than one dog "
+                "books one time and lists the other dogs on the reservation."))
         out = body.model_dump()
         out["photos_title"] = _clean(body.photos_title, 80)
         out["order_prefix"] = clean_order_prefix(body.order_prefix, "SH-PS")
@@ -560,6 +622,26 @@ def register_photo_special_routes(
         return out
 
     # ----------------------------------------------------------------- public
+
+    @api.get("/public/photo-specials")
+    async def public_photo_specials():
+        """Published specials that still have a day ahead, soonest first: the
+        cards on the public Photography page. A short card each; the special's
+        own page has the rest."""
+        out = []
+        for sp in await db.photo_specials.find({"published": True}, {"_id": 0}).to_list(200):
+            dates = _public_dates(sp)
+            if not dates:
+                continue
+            out.append({
+                "slug": sp.get("slug"), "name": sp.get("name"), "headline": sp.get("headline") or "",
+                "location_name": sp.get("location_name") or "",
+                "first_date": dates[0], "last_date": dates[-1], "days": len(dates),
+                "booking_open": bool(sp.get("booking_open")),
+                "has_hero_image": bool(sp.get("hero_image_id")),
+                "hero_version": str(sp.get("hero_image_id") or "")[:8] or None,
+            })
+        return {"specials": sorted(out, key=lambda s: (s["first_date"], s["name"] or ""))}
 
     @api.get("/public/photo-specials/{slug}")
     async def public_photo_special(slug: str):
@@ -664,6 +746,8 @@ def register_photo_special_routes(
                 # without vaccine documentation BECAUSE it is a photo special; it
                 # says nothing about the dog and nothing about any other service.
                 "vaccine_booking_exception": VACCINE_EXCEPTION,
+                # Only where this special says a family may bring more than one dog to a portrait.
+                **({OTHER_DOGS: _clean(body.other_dogs, 120)} if sp.get("allow_other_dogs") and _clean(body.other_dogs, 120) else {}),
                 # No actual_price. The Register decides what is owed, after the
                 # session, when the customer picks a package.
             }
@@ -679,7 +763,8 @@ def register_photo_special_routes(
         try:
             # The confirmation always goes to the address typed on this form —
             # the person who booked (it is the one on file when it matched).
-            await notify_client_booking_approved(booking, {**client, "email": str(body.email).strip().lower()})
+            said = ({**booking, "dog_name": f"{booking['dog_name']} (with {booking[OTHER_DOGS]})"} if booking.get(OTHER_DOGS) else booking)
+            await notify_client_booking_approved(said, {**client, "email": str(body.email).strip().lower()})
         except Exception as e:
             logger.warning("photo_specials: confirmation email failed for %s: %s", booking["id"], e)
 
@@ -830,6 +915,7 @@ def register_photo_special_routes(
         ).to_list(3000)}
         return {
             "special": {**sp, "dates": _special_dates(sp)},
+            "stats": await _stats(special_id),
             "reservations": [{**_reservation_row(b, dogs.get(b.get("dog_id"))), "photo_orders": by_booking.get(b.get("id"), []),
                               "client_email": (contacts.get(b.get("client_id")) or {}).get("email") or "",
                               "client_phone": (contacts.get(b.get("client_id")) or {}).get("phone") or ""} for b in rows],
@@ -862,6 +948,7 @@ def register_photo_special_routes(
                 "status": "approved", "notes": _clean(body.notes, 600),
                 "created_at": now_iso(), "photo_special_id": special_id,
                 "vaccine_booking_exception": VACCINE_EXCEPTION,
+                **({OTHER_DOGS: _clean(body.other_dogs, 120)} if _clean(body.other_dogs, 120) else {}),
             }
             try:
                 await db.bookings.insert_one(dict(booking))
@@ -914,8 +1001,37 @@ def register_photo_special_routes(
         pos_sale_model=pos_sale_model, pos_line_model=pos_line_model, pos_tender_model=pos_tender_model,
     )
 
+    async def _gallery_people(sp: dict) -> List[dict]:
+        """Who came to this special, for its shared gallery: the reservations
+        staff saw (`_came`), one entry per family, naming all of that family's
+        dogs. Someone who only reserved on the public form is never on it."""
+        rows = await db.bookings.find(
+            {"photo_special_id": sp["id"], "status": {"$in": ACTIVE_BOOKING_STATUSES}, "no_show": {"$ne": True}},
+            {"_id": 0, "id": 1, "status": 1, "no_show": 1, "checked_in_at": 1, "client_id": 1, "client_name": 1,
+             "dog_name": 1, OTHER_DOGS: 1}).sort([("date", 1), ("time", 1)]).to_list(5000)
+        ordered = await _ordered_ids(sp["id"])
+        dogs: Dict[str, List[str]] = {}
+        names: Dict[str, str] = {}
+        for r in rows:
+            if not r.get("client_id") or not _came(r, ordered):
+                continue
+            names.setdefault(r["client_id"], r.get("client_name") or "")
+            for dog in (r.get("dog_name"), r.get(OTHER_DOGS)):
+                if dog and dog not in dogs.setdefault(r["client_id"], []):
+                    dogs[r["client_id"]].append(dog)
+        on_file = {c["id"]: c async for c in db.clients.find(
+            {"id": {"$in": list(names)}, "deleted_at": booking_guards.LIVE}, {"_id": 0, "id": 1, "name": 1, "email": 1})}
+        return [{"key": cid, "email": (on_file.get(cid) or {}).get("email") or "",
+                 "name": (on_file.get(cid) or {}).get("name") or names[cid], "pets": ", ".join(dogs.get(cid) or [])}
+                for cid in names if cid in on_file]
+
+    shared_gallery_api = register_shared_gallery_routes(
+        api=api, db=db, logger=logger, manage=manage, base="/admin/photo-specials", owner_kind="photo_special",
+        load_owner=_load_special, recipients=_gallery_people)
+
     return {
-        "public_photo_special": public_photo_special,
+        **{f"photo_special_{name}": fn for name, fn in shared_gallery_api.items()},
+        "public_photo_special": public_photo_special, "public_photo_specials": public_photo_specials,
         "public_photo_special_hero": public_photo_special_hero,
         "public_photo_special_availability": public_photo_special_availability,
         "public_photo_special_reserve": public_photo_special_reserve,

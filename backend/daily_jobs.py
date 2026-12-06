@@ -283,6 +283,10 @@ async def run_appointment_reminder_job(db) -> dict:
     async for booking in cursor:
         if not (booking.get("time") or "").strip():
             continue  # nothing to remind about without a set time
+        if booking.get("photo_fee_session"):
+            # A studio photo session is reminded as one session, not once per dog,
+            # by its own job (domains/photography/session_emails.run_reminders).
+            continue
         if booking.get("is_video_session"):
             v = booking.get("video") or {}
             if not (v.get("free") or v.get("paid")):

@@ -38,6 +38,11 @@ const CARD_SETTLED = /card charge has been refunded|could not be refunded automa
  */
 export default function VideoTakePaymentModal({
   session, mode = "take", presetMethod = "", presetPay = null, autoCharge = false, onClose, onDone,
+  // The same window takes a photography session's fee (components/photography):
+  // only where the money is sent, and the two sentences that say what it is
+  // for, differ. Left out, this is the video session's own window, unchanged.
+  endpoints = null,   // { take, giveBack } — full API paths
+  copy = null,        // { take, giveBack } — the sentence under the heading; { paid } — the words once it is taken
 }) {
   const givingBack = mode === "give_back";
   const amount = givingBack ? session.owed_back : session.price;
@@ -62,12 +67,13 @@ export default function VideoTakePaymentModal({
     setSaving(true);
     try {
       const path = givingBack ? "money-given-back" : "pay";
-      const { data } = await api.post(`/admin/video-sessions/${session.id}/${path}`, payBody(pay, { givingBack, providerRef, total: amount }));
+      const url = (givingBack ? endpoints?.giveBack : endpoints?.take) || `/admin/video-sessions/${session.id}/${path}`;
+      const { data } = await api.post(url, payBody(pay, { givingBack, providerRef, total: amount }));
       afterDeskMoney(data.taken);
       if (givingBack) toast.success(`Recorded: ${money(data.taken?.amount)} given back.`);
       else {
         const change = Number(data.taken?.change || 0);
-        toast.success(`Paid. The session is confirmed.${change > 0.005 ? ` Change to give: ${money(change)}.` : ""}`);
+        toast.success(`${copy?.paid || "Paid. The session is confirmed."}${change > 0.005 ? ` Change to give: ${money(change)}.` : ""}`);
       }
       onDone?.(data);
     } catch (e) {
@@ -169,8 +175,8 @@ export default function VideoTakePaymentModal({
       </p>
       <p className="text-[14px] text-shTextMuted mt-1 mb-4">
         {givingBack
-          ? `They paid ${money(amount)} by ${payWord(session.paid_how) || "hand"} and the session was cancelled. Hand it back, then record it here: it comes off today's income.`
-          : `A video session is ${money(amount)}. Taking it here confirms the session and emails them the call link.`}
+          ? (copy?.giveBack || `They paid ${money(amount)} by ${payWord(session.paid_how) || "hand"} and the session was cancelled. Hand it back, then record it here: it comes off today's income.`)
+          : (copy?.take || `A video session is ${money(amount)}. Taking it here confirms the session and emails them the call link.`)}
       </p>
       <VideoPayFields amount={amount} value={pay} onChange={setPay} givingBack={givingBack} locked={busyOnReader}
                       readerNote="Press the button below, then have them tap, insert or swipe their card on the reader."

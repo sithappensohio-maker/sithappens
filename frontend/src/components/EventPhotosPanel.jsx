@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { toast } from "sonner";
+import SharedEventGallery from "./photography/SharedEventGallery";
 
 export const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 export const TENDER_METHODS = [["cash", "Cash"], ["card", "Card"], ["check", "Check"], ["venmo", "Venmo"], ["paypal", "PayPal"], ["other", "Other"]];
@@ -410,7 +411,12 @@ export default function EventPhotosPanel({ event, can }) {
         dogs: (r.dogs || []).map((d) => d.name).join(", "), contestant_numbers: (r.dogs || []).map((d) => d.contestant_number).filter(Boolean) },
     }));
   }, [event.id]);
-  return <PhotoOrdersPanel owner={event} base={`/admin/events/${event.id}`} can={can} search={search}
-                           searchLabel="Find a registered household" searchPlaceholder="Name, phone, confirmation # or dog"
-                           linkedLabel="Linked to their registration" subtitle="Ring up at the booth, deliver within the week." />;
+  return (
+    <div className="space-y-4">
+      <PhotoOrdersPanel owner={event} base={`/admin/events/${event.id}`} can={can} search={search}
+                        searchLabel="Find a registered household" searchPlaceholder="Name, phone, confirmation # or dog"
+                        linkedLabel="Linked to their registration" subtitle="Ring up at the booth, deliver within the week." />
+      <SharedEventGallery base={`/admin/events/${event.id}`} comeWord="were checked in" />
+    </div>
+  );
 }

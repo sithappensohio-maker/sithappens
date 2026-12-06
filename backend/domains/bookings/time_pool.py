@@ -26,6 +26,9 @@ LIVE = ("pending", "approved", "completed")
 MEET_GREET_MINUTES = 30
 VIDEO_FLAG = "is_video_session"   # a Video Help Session (domains/video_sessions): stored as "other", like a Meet & Greet
 VIDEO_MINUTES = 60
+# A photography session a client booked to pay online and has not paid for yet
+# holds its time until this moment (domains/photography/fee.py).
+PHOTO_HOLD = "photo_hold_until"
 
 
 def _hhmm(value) -> Optional[int]:
@@ -60,6 +63,14 @@ def video_hold_lapsed(booking: dict, now_iso: Optional[str] = None) -> bool:
     return str(until) <= (now_iso or datetime.now(timezone.utc).isoformat())
 
 
+def photo_hold_lapsed(booking: dict, now_iso: Optional[str] = None) -> bool:
+    """An unpaid photography session whose hold ran out. It no longer holds
+    its time (domains/photography/fee.py deletes it). The hold is taken off
+    the row when the fee is paid, so a row that still has one is unpaid."""
+    until = (booking or {}).get(PHOTO_HOLD)
+    return bool(until) and str(until) <= (now_iso or datetime.now(timezone.utc).isoformat())
+
+
 def pool_key(day: str) -> str:
     """The lease every timed booking of one day shares."""
     return f"timepool:{day}"
@@ -80,7 +91,8 @@ async def appointments(db, day: str, *, settings: Optional[dict],
     defaults: Dict[str, int] = {}
     async for b in db.bookings.find(q, {"_id": 0, "id": 1, "time": 1, "duration_minutes": 1, "service_type": 1,
                                         "service_id": 1, "dog_id": 1, "dog_name": 1, "photo_special_id": 1,
-                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "video": 1, "checked_out_at": 1, "group_id": 1}):
+                                        "is_meet_greet": 1, VIDEO_FLAG: 1, "video": 1, "checked_out_at": 1, "group_id": 1,
+                                        "buffer_before_minutes": 1, "buffer_after_minutes": 1, PHOTO_HOLD: 1}):
         if b.get("checked_out_at"):
             continue          # gone home early: the time is free again
         start = _hhmm(b.get("time"))
@@ -95,15 +107,30 @@ async def appointments(db, day: str, *, settings: Optional[dict],
             minutes = int(b.get("duration_minutes") or 0) or VIDEO_MINUTES
             b["service_id"] = None     # one call at a time
         else:
+            if photo_hold_lapsed(b):
+                continue      # never paid for: the time is free again
             minutes = int(b.get("duration_minutes") or 0)
             if minutes <= 0:
                 st = b.get("service_type") or ""
                 if st not in defaults:
                     defaults[st] = int(await default_minutes(st) or 0)
                 minutes = defaults[st]
+            # Setting up before and cleaning up after (a photography session
+            # type's own buffers, saved on the booking when it was made) hold
+            # the operator's time just as the session does.
+            before, after = buffer_minutes(b.get("buffer_before_minutes")), buffer_minutes(b.get("buffer_after_minutes"))
+            if minutes > 0:
+                start, minutes = start - before, minutes + before + after
         if minutes > 0:
             out.append({**b, "start": start, "minutes": minutes})
     return out
+
+
+def buffer_minutes(raw) -> int:
+    try:
+        return max(0, min(120, int(raw or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 @asynccontextmanager

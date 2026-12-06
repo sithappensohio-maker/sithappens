@@ -436,6 +436,9 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
     payment_plans_total = _pl_cat_total(pl_cat_rows.get("payment_plans", []))
     account_payments_total = _pl_cat_total(pl_cat_rows.get("account_payments", []))
     video_sessions_total = _pl_cat_total(pl_cat_rows.get("video_sessions", []))
+    # Photography: session fees, and Pixieset sales recorded as income (domains/photography).
+    photography_sessions_total = _pl_cat_total(pl_cat_rows.get("photography_sessions", []))
+    photography_products_total = _pl_cat_total(pl_cat_rows.get("photography_products", []))
     # Income from before the app (domains/finance/before_app.py): its own line, never retail.
     before_app_rows = pl_cat_rows.get("before_app", [])
     before_app_total = _pl_cat_total(before_app_rows)
@@ -599,6 +602,8 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
             "payment_plans_total": payment_plans_total,
             "account_payments_total": account_payments_total,
             "video_sessions_total": video_sessions_total,
+            "photography_sessions_total": photography_sessions_total,
+            "photography_products_total": photography_products_total,
             "before_app_total": before_app_total,
             # gross_total is now TRUE gross (positive collected income before
             # reversals) — every internal consumer audited/updated in 4B-4.

@@ -650,6 +650,15 @@ async def _outbox_row_still_wanted(action: dict | None) -> bool:
     if action and action.get("type") == "system_run" and action.get("id") and \
             await _db.system_runs.find_one({"id": action["id"], "sent": 1}, {"_id": 1}):
         return False
+    if action and (action.get("meta") or {}).get("kind") in ("photo_gallery_ready", "photo_gallery_expiring"):
+        # A gallery unpublished, removed or expired while its email waited gets none.
+        return await _photo_gallery_still_shown((action.get("meta") or {}).get("gallery_id"))
+    if action and (action.get("meta") or {}).get("kind") == "photo_shared_gallery":
+        # Removed, changed or past its last day while the email waited: it never goes.
+        return await _photo_shared_gallery_still_true(action.get("meta") or {})
+    if action and (action.get("meta") or {}).get("kind") in PHOTO_SESSION_KINDS:
+        # A session moved or cancelled while its email waited never gets the stale one.
+        return await _photo_session_email_still_true(action.get("meta") or {})
     if action and (action.get("meta") or {}).get("kind") == "shop_order_ready":
         # Held overnight by Quiet Hours: only while it's still waiting to be collected.
         from domains.shop import pickup as shop_pickup
@@ -696,6 +705,15 @@ async def _hold_guard_ok(guard: dict | None) -> bool:
             if kind == "booking_rejected":
                 return status == "rejected"
             return b is not None and status not in ("cancelled", "canceled", "rejected", "no_show")
+        if kind == "photo_gallery":
+            # Published at 10 pm and taken back at 11 pm: nothing goes in the morning.
+            return await _photo_gallery_still_shown(guard.get("gallery_id"))
+        if kind == "photo_shared_gallery":
+            return await _photo_shared_gallery_still_true(guard)
+        if kind == "photo_session":
+            return await _photo_session_email_still_true(guard)   # its meta: which email, which day and time
+        if kind == "photo_session_cancelled":
+            return await _photo_session_email_still_true({"kind": "photo_session_cancelled", "session_key": guard.get("session_key")})
         if kind == "report_card":
             b = await _db.bookings.find_one({"id": guard.get("booking_id")}, {"_id": 0, "report_card_email_attempted_at": 1})
             return b is not None and b.get("report_card_email_attempted_at") == guard.get("attempted_at")
@@ -3242,6 +3260,284 @@ async def notify_admin_event_registration(event: dict, registration: dict, total
                     "meta": {"kind": "admin_event_registration", "registration_id": registration.get("id"), "event_id": event.get("id")}},
         queue_on_failure=True,
     )
+
+
+def _photo_gallery_rows(gallery: dict, session: dict) -> list:
+    rows = [("Gallery", gallery.get("title") or "Your photos")]
+    if session.get("service_name"):
+        rows.append(("Session", session["service_name"]))
+    if session.get("pets"):
+        rows.append(("Pets", session["pets"]))
+    if session.get("date"):
+        rows.append(("Session date", session["date"]))
+    if gallery.get("expires_on"):
+        rows.append(("Available until", gallery["expires_on"]))
+    return rows
+
+
+def _photo_gallery_cta() -> Optional[str]:
+    # The customer's own portal, where they sign in to open the gallery. The
+    # gallery's private address (and its PIN) are never put in an email: an
+    # email is forwarded, and it is kept in the queue until it has gone.
+    return f"{APP_PUBLIC_URL}/portal?view=photography" if APP_PUBLIC_URL else None
+
+
+async def send_photo_gallery_ready(client: dict, gallery: dict, session: dict, *, delivery_key: str) -> bool:
+    """A customer's private photo gallery has been published
+    (domains/photography/galleries.py decides when, and that it is sent once).
+    Durable: held in Quiet Hours and retried from the outbox; dropped if the
+    gallery is taken back before it goes (`_hold_guard_ok`,
+    `_outbox_row_still_wanted`)."""
+    to_email = (client.get("email") or "").strip()
+    if not to_email:
+        return False
+    first = (client.get("name") or "there").split(" ")[0]
+    pets = session.get("pets") or "your pet"
+    meta = {"kind": "photo_gallery_ready", "gallery_id": gallery.get("id"), "client_id": client.get("id")}
+    return bool(await _dispatch(
+        slug="photo_gallery_ready",
+        to_email=to_email,
+        ctx={"first_name": first, "client_name": client.get("name") or "", "pet_names": pets,
+             "gallery_title": gallery.get("title") or "Your photos", "session_name": session.get("service_name") or "",
+             "session_date": session.get("date") or "", "expires_on": gallery.get("expires_on") or ""},
+        rows=_photo_gallery_rows(gallery, session),
+        cta_url=_photo_gallery_cta(),
+        show_install=False,
+        fallback_subject=f"{pets}'s photos are ready",
+        fallback_title="📸 Your photos are ready!",
+        fallback_intro=(f"Hi {_h(first)}, <strong>{_h(pets)}</strong>'s photographs are edited and waiting in your private "
+                        "gallery. Sign in to view them, pick your favourites and order digital images, prints and other keepsakes."),
+        fallback_cta_text="View your gallery",
+        outbox_key=delivery_key,
+        on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
+        queue_on_failure=True,
+        hold_guard={"kind": "photo_gallery", "gallery_id": gallery.get("id")},
+    ))
+
+
+async def send_photo_gallery_expiring(client: dict, gallery: dict, session: dict, *, delivery_key: str) -> bool:
+    """A published gallery is about to reach its expiry date: one reminder."""
+    to_email = (client.get("email") or "").strip()
+    if not to_email:
+        return False
+    first = (client.get("name") or "there").split(" ")[0]
+    pets = session.get("pets") or "your pet"
+    meta = {"kind": "photo_gallery_expiring", "gallery_id": gallery.get("id"), "client_id": client.get("id")}
+    return bool(await _dispatch(
+        slug="photo_gallery_expiring",
+        to_email=to_email,
+        ctx={"first_name": first, "client_name": client.get("name") or "", "pet_names": pets,
+             "gallery_title": gallery.get("title") or "Your photos", "expires_on": gallery.get("expires_on") or ""},
+        rows=_photo_gallery_rows(gallery, session),
+        cta_url=_photo_gallery_cta(),
+        show_install=False,
+        fallback_subject=f"Last chance: {pets}'s gallery closes {gallery.get('expires_on') or 'soon'}",
+        fallback_title="⏳ Your gallery is closing soon",
+        fallback_intro=(f"Hi {_h(first)}, <strong>{_h(pets)}</strong>'s gallery is available until "
+                        f"<strong>{_h(gallery.get('expires_on') or 'soon')}</strong>. If there are images or prints you'd like, "
+                        "now is the time to order them."),
+        fallback_cta_text="View your gallery",
+        outbox_key=delivery_key,
+        on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
+        queue_on_failure=True,
+        hold_guard={"kind": "photo_gallery", "gallery_id": gallery.get("id")},
+    ))
+
+
+async def _photo_gallery_still_shown(gallery_id: Optional[str]) -> bool:
+    """Whether a gallery is still with its customer: published and not past its expiry date."""
+    g = await _db.photo_galleries.find_one({"id": gallery_id}, {"_id": 0, "status": 1, "expires_on": 1}) if gallery_id else None
+    if g is None or g.get("status") != "published":
+        return False
+    return not (g.get("expires_on") and str(g["expires_on"]) < _ohio_now().date().isoformat())
+
+
+# ───────────────────────────── one shared gallery for everyone who came to an event
+#
+# domains/photo_orders/shared_gallery.py decides who is told and that each
+# person is told once. This is the one email that carries a gallery's link
+# (and PIN): the people at an event mostly have no account to sign in to.
+# A private session gallery's link is never emailed (see _photo_gallery_cta).
+
+async def send_photo_shared_gallery(person: dict, owner: dict, gallery: dict, *, delivery_key: str, meta: dict) -> bool:
+    to_email = (person.get("email") or "").strip()
+    if not to_email:
+        return False
+    first = (person.get("name") or "there").split(" ")[0]
+    event_name = owner.get("name") or "our event"
+    rows = [("Gallery", gallery.get("title") or f"{event_name} photos")]
+    if person.get("pets"):
+        rows.append(("Dogs", person["pets"]))
+    if gallery.get("gallery_pin"):
+        rows.append(("Gallery PIN", gallery["gallery_pin"]))
+    if gallery.get("expires_on"):
+        rows.append(("Available until", gallery["expires_on"]))
+    if gallery.get("message"):
+        rows.append(("A note from us", gallery["message"]))
+    return bool(await _dispatch(
+        slug="photo_shared_gallery", to_email=to_email,
+        ctx={"first_name": first, "client_name": person.get("name") or "", "event_name": event_name,
+             "gallery_title": gallery.get("title") or "", "expires_on": gallery.get("expires_on") or ""},
+        rows=rows, cta_url=gallery.get("url"), show_install=False,
+        fallback_subject=f"The photos from {event_name} are ready",
+        fallback_title="📸 The event photos are ready!",
+        fallback_intro=(f"Hi {_h(first)}, thank you for coming to <strong>{_h(event_name)}</strong>. The photos are edited "
+                        "and waiting in the gallery. Have a look, pick your favourites and order any you'd like to keep."),
+        fallback_cta_text="View the gallery",
+        outbox_key=delivery_key, on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
+        queue_on_failure=True, hold_guard={**meta, "kind": "photo_shared_gallery"}))
+
+
+async def _photo_shared_gallery_still_true(meta: dict) -> bool:
+    """A shared gallery's email that waited goes only while the gallery is
+    still there, still the same link and PIN (its version), and not past its last day."""
+    g = await _db.photo_shared_galleries.find_one({"id": meta.get("gallery_id")}, {"_id": 0, "version": 1, "expires_on": 1})
+    if g is None or f"v{int(g.get('version') or 1)}" != meta.get("version"):
+        return False
+    return not (g.get("expires_on") and str(g["expires_on"]) < _ohio_now().date().isoformat())
+
+
+# ───────────────────────────── a photography session: booked, coming up, moved, cancelled
+#
+# domains/photography/session_emails.py decides who gets which and that each
+# goes once. `s` is what it worked out about the session for THIS customer:
+# their own pets only, and the fee only when they are the one paying it.
+
+PHOTO_SESSION_KINDS = ("photo_session_confirmed", "photo_session_reminder", "photo_session_rescheduled", "photo_session_cancelled")
+
+
+def _photo_session_rows(s: dict, *, fee: bool = True) -> list:
+    rows = [("Session", s.get("service_name") or "Photography session")]
+    if s.get("pets"):
+        rows.append(("Pets", s["pets"]))
+    rows.append(("Date", s.get("date_words") or s.get("date") or ""))
+    if s.get("time_words"):
+        rows.append(("Time", s["time_words"]))
+    if s.get("location"):
+        rows.append(("Where", s["location"]))
+    if fee and s.get("fee_words"):
+        rows.append(("Session fee", s["fee_words"]))
+    return rows
+
+
+def _photo_session_block(title: str, text: str) -> str:
+    """One titled paragraph of the studio's own wording (prep, policy), escaped."""
+    text = str(text or "").strip()
+    if not text:
+        return ""
+    return (f'<p style="margin:18px 0 4px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#64748b">{_h(title)}</p>'
+            f'<p style="margin:0;font-size:15px;line-height:1.6;color:#0f172a">{_h(text).replace(chr(10), "<br/>")}</p>')
+
+
+def _photo_session_ctx(client: dict, s: dict) -> dict:
+    return {"first_name": (client.get("name") or "there").split(" ")[0], "client_name": client.get("name") or "",
+            "pet_names": s.get("pets") or "your pet", "session_name": s.get("service_name") or "Photography session",
+            "session_date": s.get("date_words") or "", "session_time": s.get("time_words") or "",
+            "location": s.get("location") or ""}
+
+
+async def _send_photo_session(slug: str, client: dict, s: dict, *, delivery_key: str, rows: list, body_html: str = "",
+                              extra_ctx: Optional[dict] = None, guard: Optional[dict] = None, **fallback) -> bool:
+    to_email = (client.get("email") or "").strip()
+    if not to_email:
+        return False
+    meta = {"kind": slug, "session_key": s.get("session_key"), "client_id": client.get("id"),
+            "date": s.get("date"), "time": s.get("time")}
+    return bool(await _dispatch(
+        slug=slug, to_email=to_email, ctx={**_photo_session_ctx(client, s), **(extra_ctx or {})},
+        rows=rows, body_html=body_html, cta_url=_photo_gallery_cta(), show_install=False,
+        outbox_key=delivery_key, on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
+        queue_on_failure=True, hold_guard=guard or {**meta, "kind": "photo_session"}, **fallback))
+
+
+async def send_photo_session_confirmed(client: dict, s: dict, *, delivery_key: str) -> bool:
+    """The session is really booked: when, where, the fee, how to get ready."""
+    c = _photo_session_ctx(client, s)
+    body = (_photo_session_block("What the session fee covers", s.get("notice"))
+            + _photo_session_block("Getting ready", s.get("prep"))
+            + _photo_session_block("If your plans change", s.get("policy"))
+            + (_photo_session_block("Your photos", f"Your private gallery is usually ready about {s['gallery_days']} days after your "
+                                                   "session. We'll email you as soon as it is.") if s.get("gallery_days") else ""))
+    return await _send_photo_session(
+        "photo_session_confirmed", client, s, delivery_key=delivery_key, rows=_photo_session_rows(s), body_html=body,
+        fallback_subject=f"You're booked: {c['session_name']} on {c['session_date']}",
+        fallback_title="📸 Your photo session is booked",
+        fallback_intro=(f"Hi {_h(c['first_name'])}, <strong>{_h(c['pet_names'])}</strong>'s {_h(c['session_name'])} is booked for "
+                        f"<strong>{_h(c['session_date'])}</strong>" + (f" at <strong>{_h(c['session_time'])}</strong>" if c["session_time"] else "")
+                        + ". Everything you need to know is below."),
+        fallback_cta_text="View your session")
+
+
+async def send_photo_session_reminder(client: dict, s: dict, *, delivery_key: str) -> bool:
+    """The session is coming up: one reminder for the whole session, with how to get ready."""
+    c = _photo_session_ctx(client, s)
+    return await _send_photo_session(
+        "photo_session_reminder", client, s, delivery_key=delivery_key, rows=_photo_session_rows(s),
+        body_html=_photo_session_block("Getting ready", s.get("prep")),
+        fallback_subject=f"Reminder: {c['pet_names']}'s photo session is {c['session_date']}",
+        fallback_title="⏰ Your photo session is coming up",
+        fallback_intro=(f"Hi {_h(c['first_name'])}, a reminder that <strong>{_h(c['pet_names'])}</strong>'s {_h(c['session_name'])} is on "
+                        f"<strong>{_h(c['session_date'])}</strong>" + (f" at <strong>{_h(c['session_time'])}</strong>" if c["session_time"] else "")
+                        + ". We're looking forward to it."),
+        fallback_cta_text="View your session")
+
+
+async def send_photo_session_rescheduled(client: dict, s: dict, *, delivery_key: str) -> bool:
+    """The session has a new day or time. `s["was_words"]` is when it used to be."""
+    c = _photo_session_ctx(client, s)
+    rows = _photo_session_rows(s, fee=False)
+    if s.get("was_words"):
+        rows.append(("Was", s["was_words"]))
+    return await _send_photo_session(
+        "photo_session_rescheduled", client, s, delivery_key=delivery_key, rows=rows,
+        body_html=_photo_session_block("Getting ready", s.get("prep")),
+        extra_ctx={"previous_time": s.get("was_words") or ""},
+        fallback_subject=f"New time for {c['pet_names']}'s photo session: {c['session_date']}",
+        fallback_title="📅 Your photo session has a new time",
+        fallback_intro=(f"Hi {_h(c['first_name'])}, <strong>{_h(c['pet_names'])}</strong>'s {_h(c['session_name'])} is now on "
+                        f"<strong>{_h(c['session_date'])}</strong>" + (f" at <strong>{_h(c['session_time'])}</strong>" if c["session_time"] else "")
+                        + ". If that doesn't work for you, just let us know."),
+        fallback_cta_text="View your session")
+
+
+async def send_photo_session_cancelled(client: dict, s: dict, *, delivery_key: str) -> bool:
+    """The session is off. `s["refund_words"]` says what happens to the fee (only for whoever paid it)."""
+    c = _photo_session_ctx(client, s)
+    rows = _photo_session_rows(s, fee=False)
+    if s.get("refund_words"):
+        rows.append(("Session fee", s["refund_words"]))
+    return await _send_photo_session(
+        "photo_session_cancelled", client, s, delivery_key=delivery_key, rows=rows,
+        extra_ctx={"refund_note": s.get("refund_words") or ""},
+        guard={"kind": "photo_session_cancelled", "session_key": s.get("session_key")},
+        fallback_subject=f"Cancelled: {c['pet_names']}'s photo session on {c['session_date']}",
+        fallback_title="Your photo session was cancelled",
+        fallback_intro=(f"Hi {_h(c['first_name'])}, <strong>{_h(c['pet_names'])}</strong>'s {_h(c['session_name'])} on "
+                        f"<strong>{_h(c['session_date'])}</strong> has been cancelled. We'd love to see you another time: "
+                        "you can book a new session whenever you're ready."),
+        fallback_cta_text="Book a new session")
+
+
+async def _photo_session_rows_now(session_key: Optional[str]) -> list:
+    """The session's booking rows as they are right now (a multi-dog session is a group)."""
+    if not session_key:
+        return []
+    return await _db.bookings.find(
+        {"service_type": "photography", "$or": [{"id": session_key}, {"group_id": session_key}]},
+        {"_id": 0, "status": 1, "date": 1, "time": 1}).to_list(50)
+
+
+async def _photo_session_email_still_true(meta: dict) -> bool:
+    """Checked before a held or queued session email finally goes. "Cancelled"
+    goes only while the session is still off. The others go only while it is
+    still on at the day and time the email says (so a session moved or
+    cancelled while its email waited never gets the stale one)."""
+    rows = await _photo_session_rows_now(meta.get("session_key"))
+    live = [r for r in rows if (r.get("status") or "") not in ("cancelled", "canceled", "rejected")]
+    if meta.get("kind") == "photo_session_cancelled":
+        return not live
+    return any(r.get("status") == "approved" and r.get("date") == meta.get("date")
+               and (r.get("time") or "") == (meta.get("time") or "") for r in live)
 
 
 async def send_event_photos_ready(to_email: str, event: dict, order: dict, link: str, message: str = "") -> bool:

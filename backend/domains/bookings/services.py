@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 from domains.bookings.blocks import BookingBlocked
 from domains.bookings import guards as booking_guards
+from domains.photography import service_fields as photo_service_fields
 
 _db = None
 _apply_booking_service_rules_fn = None
@@ -59,6 +60,13 @@ async def resolve_base_service_for_booking(body: BookingIn, user: dict) -> Optio
             )
         booking_guards.refuse_photo_special_only(selected)
         booking_guards.refuse_video_session_only(selected)
+        if not is_staff and photo_service_fields.is_private(selected):
+            # A private photography session type is one the studio books for a
+            # client; hiding it from the list is not what keeps it private.
+            raise BookingBlocked(
+                400, f"{selected.get('name') or 'That session'} isn't booked online. Please contact Sit Happens and we'll set it up for you.",
+                code="service_not_online", action="contact_us",
+            )
         if selected.get("service_type") != body.service_type:
             raise BookingBlocked(
                 400, "That service doesn't match the type of booking you picked. Please go back and choose the service again.",
@@ -75,6 +83,8 @@ async def resolve_base_service_for_booking(body: BookingIn, user: dict) -> Optio
         },
         {"_id": 0},
     ).sort([("is_default", -1), ("name", 1)]).to_list(50)
+    if not is_staff:
+        candidates = [svc for svc in candidates if not photo_service_fields.is_private(svc)]
 
     # Staff retain a deliberate manual fallback for historical cleanup.
     if is_staff:
