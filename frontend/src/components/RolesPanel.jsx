@@ -49,6 +49,10 @@ const PERM_LABELS = {
   sell_credits: "Sell prepaid visits",
   manage_events: "Run public events (check-in, walk-ins, exports)",
   edit_events: "Create and edit public events",
+  photo_sessions: "Photography sessions (status, checklist, notes)",
+  photo_galleries: "Publish photo galleries (and see gallery links)",
+  photo_finance: "Photography money (income, Pixieset sales)",
+  photo_settings: "Photography settings",
 };
 
 export default function RolesPanel() {

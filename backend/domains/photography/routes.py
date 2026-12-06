@@ -1,0 +1,216 @@
+"""Photography Studio routes. The rules live beside this file: sessions.py,
+galleries.py, external_sales.py and studio_settings.py.
+
+Who may do what is decided here, on the server, from the same permission
+matrix as everything else:
+
+    photo_sessions   see sessions; change a session's status, notes, checklist
+    photo_galleries  add, publish and remove gallery links (and see the links)
+    photo_finance    Pixieset sales
+    photo_settings   the studio's settings
+
+A client reaches exactly one route, and it only ever returns their own
+published galleries.
+"""
+from __future__ import annotations
+
+from typing import List, Optional
+
+from fastapi import Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from domains.photography import external_sales, galleries, sessions, studio_settings
+
+
+class PhotoStageIn(BaseModel):
+    stage: str = Field(default="", max_length=40)   # one of sessions.STAGES, or "" to follow the booking again
+
+
+class PhotoNotesIn(BaseModel):
+    notes: str = Field(default="", max_length=4000)
+
+
+class PhotoChecklistIn(BaseModel):
+    key: str = Field(min_length=1, max_length=80)
+    done: bool = True
+
+
+class PhotoDeadlineIn(BaseModel):
+    deliver_by: Optional[str] = Field(default=None, max_length=10)   # empty = the usual date
+
+
+class PhotoGalleryIn(BaseModel):
+    # `gallery_link` and `gallery_pin` are blanked in the Audit Log (operations/audit_redact).
+    gallery_link: str = Field(min_length=1, max_length=600)
+    title: str = Field(default="", max_length=160)
+    client_id: Optional[str] = Field(default=None, max_length=64)
+    gallery_pin: str = Field(default="", max_length=60)
+    cover_image: Optional[str] = None
+    expires_on: Optional[str] = Field(default=None, max_length=10)
+
+
+class PhotoGalleryEditIn(BaseModel):
+    """Only the fields that are sent change."""
+    gallery_link: Optional[str] = Field(default=None, max_length=600)
+    title: Optional[str] = Field(default=None, max_length=160)
+    client_id: Optional[str] = Field(default=None, max_length=64)
+    gallery_pin: Optional[str] = Field(default=None, max_length=60)
+    cover_image: Optional[str] = None
+    expires_on: Optional[str] = Field(default=None, max_length=10)
+
+
+class PhotoExternalSaleIn(BaseModel):
+    order_ref: str = Field(min_length=1, max_length=80)
+    order_date: str = Field(min_length=8, max_length=10)
+    gross: float = Field(gt=0, le=external_sales.MAX_AMOUNT)
+    discounts: float = Field(default=0, ge=0, le=external_sales.MAX_AMOUNT)
+    sales_tax: float = Field(default=0, ge=0, le=external_sales.MAX_AMOUNT)
+    costs: float = Field(default=0, ge=0, le=external_sales.MAX_AMOUNT)
+    fees: float = Field(default=0, ge=0, le=external_sales.MAX_AMOUNT)
+    refunds: float = Field(default=0, ge=0, le=external_sales.MAX_AMOUNT)
+    paid_out_on: Optional[str] = Field(default=None, max_length=10)
+    booking_id: Optional[str] = Field(default=None, max_length=64)
+    client_id: Optional[str] = Field(default=None, max_length=64)
+    customer_name: str = Field(default="", max_length=160)
+    notes: str = Field(default="", max_length=1000)
+
+
+class PhotoStudioSettingsIn(BaseModel):
+    dashboard_url: str = Field(default="", max_length=500)
+    gallery_domains: List[str] = Field(default_factory=list, max_length=studio_settings.MAX_DOMAINS)
+    default_delivery_days: int = Field(default=studio_settings.DEFAULT_DELIVERY_DAYS, ge=1, le=120)
+    checklist: List[str] = Field(default_factory=list, max_length=studio_settings.MAX_CHECKLIST)
+
+
+def register_photography_routes(*, api, server_globals: dict) -> dict:
+    g = server_globals
+    get_current_user = g["get_current_user"]
+    perm = g["require_admin_and_permission"]
+    sessions_staff, gallery_staff = perm("photo_sessions"), perm("photo_galleries")
+    finance_staff, settings_staff = perm("photo_finance"), perm("photo_settings")
+
+    def _sees_links(user: dict) -> bool:
+        return bool(g["_perms_for"](user).get("photo_galleries"))
+
+    async def _session_view(booking_id: str, user: dict) -> dict:
+        out = await sessions.detail(g, booking_id)
+        out["galleries"] = await galleries.for_session(g, booking_id, with_link=_sees_links(user))
+        return out
+
+    # ------------------------------------------------------------ sessions
+
+    @api.get("/admin/photography/sessions")
+    async def admin_photo_sessions(start: str = Query(...), end: str = Query(...), user: dict = Depends(sessions_staff)):
+        """Every photography session between two dates."""
+        return {"sessions": await sessions.listing(g, start, end)}
+
+    @api.get("/admin/photography/sessions/production")
+    async def admin_photo_production(user: dict = Depends(sessions_staff)):
+        """Photographed, gallery not delivered yet: the editing and gallery queues."""
+        rows = await sessions.production(g)
+        return {
+            "awaiting_editing": [s for s in rows if s["status"] in sessions.AWAITING_EDIT],
+            "awaiting_gallery": [s for s in rows if s["status"] in sessions.AWAITING_GALLERY],
+            "overdue": [s for s in rows if s["overdue"]],
+        }
+
+    @api.get("/admin/photography/sessions/{booking_id}")
+    async def admin_photo_session(booking_id: str, user: dict = Depends(sessions_staff)):
+        return await _session_view(booking_id, user)
+
+    @api.post("/admin/photography/sessions/{booking_id}/stage")
+    async def admin_photo_session_stage(booking_id: str, body: PhotoStageIn, user: dict = Depends(sessions_staff)):
+        await sessions.set_stage(g, booking_id, body.stage, user)
+        return await _session_view(booking_id, user)
+
+    @api.put("/admin/photography/sessions/{booking_id}/notes")
+    async def admin_photo_session_notes(booking_id: str, body: PhotoNotesIn, user: dict = Depends(sessions_staff)):
+        await sessions.save_notes(g, booking_id, body.notes, user)
+        return await _session_view(booking_id, user)
+
+    @api.post("/admin/photography/sessions/{booking_id}/checklist")
+    async def admin_photo_session_checklist(booking_id: str, body: PhotoChecklistIn, user: dict = Depends(sessions_staff)):
+        await sessions.tick(g, booking_id, body.key, body.done, user)
+        return await _session_view(booking_id, user)
+
+    @api.put("/admin/photography/sessions/{booking_id}/deadline")
+    async def admin_photo_session_deadline(booking_id: str, body: PhotoDeadlineIn, user: dict = Depends(sessions_staff)):
+        await sessions.set_deadline(g, booking_id, body.deliver_by, user)
+        return await _session_view(booking_id, user)
+
+    # ----------------------------------------------------------- galleries
+
+    @api.post("/admin/photography/sessions/{booking_id}/galleries")
+    async def admin_photo_gallery_attach(booking_id: str, body: PhotoGalleryIn, user: dict = Depends(gallery_staff)):
+        return await galleries.attach(g, booking_id, body.model_dump(), user)
+
+    @api.put("/admin/photography/galleries/{gallery_id}")
+    async def admin_photo_gallery_edit(gallery_id: str, body: PhotoGalleryEditIn, user: dict = Depends(gallery_staff)):
+        return await galleries.update(g, gallery_id, body.model_dump(exclude_unset=True), user)
+
+    @api.post("/admin/photography/galleries/{gallery_id}/publish")
+    async def admin_photo_gallery_publish(gallery_id: str, user: dict = Depends(gallery_staff)):
+        return await galleries.publish(g, gallery_id, user)
+
+    @api.post("/admin/photography/galleries/{gallery_id}/unpublish")
+    async def admin_photo_gallery_unpublish(gallery_id: str, user: dict = Depends(gallery_staff)):
+        return await galleries.unpublish(g, gallery_id, user)
+
+    @api.delete("/admin/photography/galleries/{gallery_id}")
+    async def admin_photo_gallery_remove(gallery_id: str, user: dict = Depends(gallery_staff)):
+        return await galleries.remove(g, gallery_id, user)
+
+    @api.get("/portal/photography/galleries")
+    async def portal_photo_galleries(user: dict = Depends(get_current_user)):
+        """The signed-in client's own published galleries. Nobody else's, ever."""
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        return {"galleries": await galleries.client_list(g, user["client_id"])}
+
+    # ------------------------------------------------------ Pixieset sales
+
+    @api.get("/admin/photography/sales")
+    async def admin_photo_external_sales(start: str = Query(...), end: str = Query(...), user: dict = Depends(finance_staff)):
+        return await external_sales.listing(g, start, end)
+
+    @api.post("/admin/photography/sales")
+    async def admin_photo_external_sale_create(body: PhotoExternalSaleIn, user: dict = Depends(finance_staff)):
+        return await external_sales.create(g, body.model_dump(), user)
+
+    @api.put("/admin/photography/sales/{sale_id}")
+    async def admin_photo_external_sale_edit(sale_id: str, body: PhotoExternalSaleIn, user: dict = Depends(finance_staff)):
+        return await external_sales.update(g, sale_id, body.model_dump(), user)
+
+    @api.delete("/admin/photography/sales/{sale_id}")
+    async def admin_photo_external_sale_delete(sale_id: str, user: dict = Depends(finance_staff)):
+        return await external_sales.remove(g, sale_id)
+
+    # ------------------------------------------------------------ settings
+
+    @api.get("/admin/photography/settings")
+    async def admin_photo_settings(user: dict = Depends(sessions_staff)):
+        """Read by anyone who works in the studio (the Pixieset shortcut, the
+        checklist); changing it needs photo_settings."""
+        return await studio_settings.live_config(g)
+
+    @api.put("/admin/photography/settings")
+    async def admin_photo_settings_save(body: PhotoStudioSettingsIn, user: dict = Depends(settings_staff)):
+        return await studio_settings.save(g, body.model_dump())
+
+    return {
+        "admin_photo_sessions": admin_photo_sessions, "admin_photo_production": admin_photo_production,
+        "admin_photo_session": admin_photo_session, "admin_photo_session_stage": admin_photo_session_stage,
+        "admin_photo_session_notes": admin_photo_session_notes,
+        "admin_photo_session_checklist": admin_photo_session_checklist,
+        "admin_photo_session_deadline": admin_photo_session_deadline,
+        "admin_photo_gallery_attach": admin_photo_gallery_attach, "admin_photo_gallery_edit": admin_photo_gallery_edit,
+        "admin_photo_gallery_publish": admin_photo_gallery_publish,
+        "admin_photo_gallery_unpublish": admin_photo_gallery_unpublish,
+        "admin_photo_gallery_remove": admin_photo_gallery_remove,
+        "portal_photo_galleries": portal_photo_galleries,
+        "admin_photo_external_sales": admin_photo_external_sales,
+        "admin_photo_external_sale_create": admin_photo_external_sale_create,
+        "admin_photo_external_sale_edit": admin_photo_external_sale_edit,
+        "admin_photo_external_sale_delete": admin_photo_external_sale_delete,
+        "admin_photo_settings": admin_photo_settings, "admin_photo_settings_save": admin_photo_settings_save,
+    }

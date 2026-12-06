@@ -91,6 +91,8 @@ from domains.video_sessions import sessions as video_sessions_domain   # video c
 from domains.video_sessions import shop_line as video_session_shop     # ...and its online payment, a Shop basket line
 from domains.video_sessions import clips as video_session_clips        # ...and the videos clients send with one
 from domains.video_sessions import in_person as video_session_desk     # ...and one paid for at the desk (its receipt)
+from domains import photography as photography_domain                  # the Photography Studio: sessions, galleries, Pixieset sales
+from domains.photography import audit as photography_audit, service_fields as photo_service_fields, studio_settings as photo_studio_settings
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -10613,6 +10615,7 @@ def _default_settings() -> dict:
             "hours": _default_hours_grid("10:00", "16:00"),
         },
         "video_sessions": video_sessions_domain.default_settings(),   # hours + call link (domains/video_sessions)
+        "photography_studio": photo_studio_settings.default_settings(),   # gallery sites, checklist, delivery days (domains/photography)
         # Sprint 110dm — Day-to-day operator controls. All defaults preserve
         # current behavior (no behavior change until admin flips a toggle in
         # Settings). Wired into checkout, booking creation, email automation,
@@ -30728,6 +30731,9 @@ BACKUP_COLLECTIONS = [
     #   Events, Photo Specials, photography
     "events", "event_registrations", "event_media", "event_photo_orders", "event_counters",
     "photo_specials", "photo_special_media", "photo_special_orders", "photography_gallery",
+    #   Photography Studio: each session's production record, customers'
+    #   gallery links, and the Pixieset orders recorded as income
+    "photo_sessions", "photo_galleries", "photo_external_sales",
     #   Agreements, inquiries, School feedback, trainer drafts
     "agreement_templates", "agreement_signatures", "inquiries",
     "school_experience_feedback", "school_experience_feedback_history", "training_session_drafts",
@@ -35049,6 +35055,10 @@ async def startup():
         await events_domain.seed_default_events(db)
     except Exception as exc:
         logger.warning("Events setup failed: %s", exc)
+    try:
+        await photography_domain.ensure_indexes(db)
+    except Exception as exc:
+        logger.warning("Photography Studio index setup failed: %s", exc)
     # Sprint 110di-20 — load role permission overrides at boot.
     try:
         await _load_role_overrides_from_settings()
@@ -35255,6 +35265,10 @@ class ServiceIn(BaseModel):
     # has a curriculum + homework ready before drop-off. Best paired with a
     # boarding-type service (the multi-night stay carries the training inside).
     package_program_id: Optional[str] = None
+    # A photography session type's own fields (pets, buffers, location,
+    # gallery days...). Only saved when sent, so a screen that doesn't know
+    # them can't blank them: domains/photography/service_fields.py.
+    photo: Optional[photo_service_fields.PhotoServiceIn] = None
 
 
 class LogServiceIn(BaseModel):
@@ -35360,6 +35374,9 @@ async def public_list_services():
 @api.post("/services")
 async def create_service(body: ServiceIn, _: dict = Depends(require_admin)):
     doc = body.model_dump()
+    photo = photo_service_fields.clean(doc.pop("photo", None), doc.get("service_type"))
+    if photo:
+        doc["photo"] = photo
     doc["id"] = str(uuid.uuid4())
     doc["slug"] = doc.get("slug") or doc["name"].lower().replace(" ", "_")[:40]
     doc["created_at"] = now_iso()
@@ -35375,6 +35392,9 @@ async def update_service(service_id: str, body: ServiceIn, _: dict = Depends(req
     if not existing:
         raise HTTPException(status_code=404, detail="Service not found")
     update = body.model_dump()
+    photo = photo_service_fields.clean(update.pop("photo", None), update.get("service_type"))
+    if photo:   # not sent = the stored photography fields stay as they are
+        update["photo"] = photo
     update.pop("slug", None)  # slug is immutable
     update.pop("is_default", None)  # is_default is server-managed
     await db.services.update_one({"id": service_id}, {"$set": update})
@@ -58244,6 +58264,8 @@ _AUDIT_ACTION_RULES: List[Tuple[str, str, str]] = [
 
 def _audit_action_for(method: str, path: str) -> str:
     if method == "POST" and "/clients/" in path and path.endswith("/restore"): return "client_restored"
+    photo_action = photography_audit.action_for(method, path)   # /admin/photography/*: named in domains/photography/audit.py
+    if photo_action: return photo_action
     for m, frag, action in _AUDIT_ACTION_RULES:
         if method == m and frag in path:
             # Refine /bookings/{id}/X subactions
@@ -58436,6 +58458,7 @@ AUDIT_ACTION_GROUPS = {
               "booking_financial_adjustment", "booking_checkout_reopened"],
     "settings": ["settings_changed", "kennel_labels_changed", "timeclock_edited"],
     "waivers": ["waiver_action"],
+    "photography": list(photography_audit.ACTIONS),
 }
 
 
@@ -58585,6 +58608,13 @@ PERMISSION_KEYS = (
     # Creating/editing/deleting events themselves (name, dates, rules,
     # publish) is owner/manager only, like the other content-shaping keys.
     "edit_events",
+    # Photography Studio (domains/photography). Four keys so the owner can
+    # hand out the camera work without the money or the settings: see and
+    # move sessions through production; attach and publish customers' private
+    # gallery links; photography income and Pixieset sales; the studio's
+    # settings. Owner/manager by default; _empty_perms() defaults every other
+    # role False. (Booking and taking payment stay booking_edit / take_payments.)
+    "photo_sessions", "photo_galleries", "photo_finance", "photo_settings",
 )
 
 
@@ -61775,6 +61805,13 @@ from domains.video_sessions.routes import (  # noqa: E402,F401
     register_video_session_routes,
 )
 globals().update(register_video_session_routes(api=api, server_globals=globals()))
+# Photography Studio — what happens to a photography booking after it is made:
+# production status, customers' gallery links, Pixieset sales (domains/photography).
+from domains.photography.routes import (  # noqa: E402,F401
+    PhotoChecklistIn, PhotoDeadlineIn, PhotoExternalSaleIn, PhotoGalleryEditIn, PhotoGalleryIn, PhotoNotesIn,
+    PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
+)
+globals().update(register_photography_routes(api=api, server_globals=globals()))
 
 app.include_router(api)
 _cors = _cors_origins()

@@ -233,6 +233,11 @@ MERGE_KEEP_LIVE: Dict[str, Tuple[str, ...]] = {
     # status was given to, stay live: an older backup cannot re-publish a review the owner rejected, or put a
     # published badge on words the client has since rewritten (a rewrite goes back to pending).
     "shop_product_reviews": ("status", "moderated_at", "moderated_by", "rating", "text", "updated_at"),
+    # How far a photography session's photos have got, and whether a customer can see a gallery. An older
+    # backup must not move a delivered session back to "editing", put back a gallery the owner unpublished,
+    # or hide one a customer has already been given.
+    "photo_sessions": ("stage", "stage_at", "stage_by", "timeline"),
+    "photo_galleries": ("status", "published_at", "published_by", "delivered_at", "unpublished_at"),
 }
 
 # Append-only money records and one-per-thing guards. A row that exists live is never rewritten; a row

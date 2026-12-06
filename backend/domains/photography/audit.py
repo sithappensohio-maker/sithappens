@@ -1,0 +1,49 @@
+"""The Audit Log's names for Photography Studio actions.
+
+The Audit Log records every staff change on its own (server.audit_log_middleware);
+this only gives those rows readable names, and one filter group.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+PREFIX = "/admin/photography/"
+
+ACTIONS = (
+    "photo_session_status_changed", "photo_session_notes_edited", "photo_session_checklist_changed",
+    "photo_gallery_deadline_changed",
+    "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
+    "photo_gallery_removed",
+    "photo_external_sale_recorded", "photo_external_sale_edited", "photo_external_sale_deleted",
+    "photo_settings_changed",
+)
+
+
+def action_for(method: str, path: str) -> Optional[str]:
+    """The action name for a change under /admin/photography/, else None."""
+    if PREFIX not in path:
+        return None
+    tail = path.split(PREFIX, 1)[1].strip("/")
+    if tail.startswith("sessions/"):
+        if tail.endswith("/stage"):
+            return "photo_session_status_changed"
+        if tail.endswith("/notes"):
+            return "photo_session_notes_edited"
+        if tail.endswith("/checklist"):
+            return "photo_session_checklist_changed"
+        if tail.endswith("/deadline"):
+            return "photo_gallery_deadline_changed"
+        if tail.endswith("/galleries"):
+            return "photo_gallery_attached"
+    if tail.startswith("galleries/"):
+        if tail.endswith("/publish"):
+            return "photo_gallery_published"
+        if tail.endswith("/unpublish"):
+            return "photo_gallery_unpublished"
+        return "photo_gallery_removed" if method == "DELETE" else "photo_gallery_edited"
+    if tail.startswith("sales"):
+        return {"POST": "photo_external_sale_recorded", "DELETE": "photo_external_sale_deleted"}.get(
+            method, "photo_external_sale_edited")
+    if tail.startswith("settings"):
+        return "photo_settings_changed"
+    return None

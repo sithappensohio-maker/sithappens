@@ -1538,6 +1538,10 @@ const PERM_META = [
   { key: "sell_credits",            label: "Sell Prepaid Visits",     desc: "Sell credit packs and training programs to a client — narrower than Finance/Reports, so front-desk staff can sell without seeing P&L." },
   { key: "manage_events",           label: "Run Public Events",       desc: "The Events dashboard: see who preregistered, check people in on event day, add walk-ins, view costume contestants and export CSVs." },
   { key: "edit_events",             label: "Edit Public Events",      desc: "Create new events and change an event's name, dates, description, rules, costume contest and whether it is published." },
+  { key: "photo_sessions",          label: "Photography Sessions",    desc: "The Photography Studio: see sessions and their questionnaires, move a session through shooting and editing, tick the checklist and keep photographer notes." },
+  { key: "photo_galleries",         label: "Publish Photo Galleries", desc: "Add a customer's private gallery link to a session, publish it to their portal, and see the link itself." },
+  { key: "photo_finance",           label: "Photography Money",       desc: "Photography income and the Pixieset orders recorded as income." },
+  { key: "photo_settings",          label: "Photography Settings",    desc: "The studio's settings: gallery sites, the Pixieset shortcut, the checklist and how many days a gallery takes." },
 ];
 
 // Dependencies: granting the dependent permission auto-suggests enabling the base.
