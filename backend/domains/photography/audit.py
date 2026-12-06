@@ -11,6 +11,7 @@ PREFIX = "/admin/photography/"
 
 ACTIONS = (
     "photo_session_status_changed", "photo_session_notes_edited", "photo_session_checklist_changed",
+    "photo_session_questionnaire_saved",
     "photo_gallery_deadline_changed",
     "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
     "photo_gallery_removed",
@@ -21,6 +22,8 @@ ACTIONS = (
 
 def action_for(method: str, path: str) -> Optional[str]:
     """The action name for a change under /admin/photography/, else None."""
+    if "/portal/photography/sessions/" in path and path.endswith("/questionnaire"):
+        return "photo_session_questionnaire_saved"   # the client's own save
     if PREFIX not in path:
         return None
     tail = path.split(PREFIX, 1)[1].strip("/")
@@ -29,6 +32,8 @@ def action_for(method: str, path: str) -> Optional[str]:
             return "photo_session_status_changed"
         if tail.endswith("/notes"):
             return "photo_session_notes_edited"
+        if tail.endswith("/questionnaire"):
+            return "photo_session_questionnaire_saved"
         if tail.endswith("/checklist"):
             return "photo_session_checklist_changed"
         if tail.endswith("/deadline"):

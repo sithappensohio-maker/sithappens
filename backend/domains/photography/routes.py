@@ -19,7 +19,8 @@ from typing import List, Optional
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from domains.photography import external_sales, galleries, sessions, studio_settings
+from domains.photography import external_sales, galleries, questionnaire, sessions, studio_settings
+from domains.photography.questionnaire import PhotoQuestionnaireIn
 
 
 class PhotoStageIn(BaseModel):
@@ -95,6 +96,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def _session_view(booking_id: str, user: dict) -> dict:
         out = await sessions.detail(g, booking_id)
         out["galleries"] = await galleries.for_session(g, booking_id, with_link=_sees_links(user))
+        out["questionnaire"] = await questionnaire.read(g, booking_id, user)
         return out
 
     # ------------------------------------------------------------ sessions
@@ -137,6 +139,34 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_session_deadline(booking_id: str, body: PhotoDeadlineIn, user: dict = Depends(sessions_staff)):
         await sessions.set_deadline(g, booking_id, body.deliver_by, user)
         return await _session_view(booking_id, user)
+
+    # ------------------------------------------------------- questionnaire
+
+    @api.get("/photography/questionnaire")
+    async def photo_questionnaire_questions(user: dict = Depends(get_current_user)):
+        """The questions and the consent wording, for whichever screen asks them."""
+        return {"questions": questionnaire.questions(), "consent_text": questionnaire.CONSENT_TEXT}
+
+    @api.put("/admin/photography/sessions/{booking_id}/questionnaire")
+    async def admin_photo_session_questionnaire(booking_id: str, body: PhotoQuestionnaireIn, user: dict = Depends(sessions_staff)):
+        """Staff fill it in for a client (a booking taken by phone)."""
+        await questionnaire.save(g, booking_id, body.model_dump(), user)
+        return await _session_view(booking_id, user)
+
+    def _client_only(user: dict) -> None:
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+
+    @api.get("/portal/photography/sessions/{booking_id}/questionnaire")
+    async def portal_photo_questionnaire(booking_id: str, user: dict = Depends(get_current_user)):
+        _client_only(user)
+        return await questionnaire.read(g, booking_id, user)
+
+    @api.put("/portal/photography/sessions/{booking_id}/questionnaire")
+    async def portal_photo_questionnaire_save(booking_id: str, body: PhotoQuestionnaireIn, user: dict = Depends(get_current_user)):
+        """A client's answers for their own session. Marketing consent is optional."""
+        _client_only(user)
+        return await questionnaire.save(g, booking_id, body.model_dump(), user)
 
     # ----------------------------------------------------------- galleries
 
@@ -203,6 +233,10 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_session_notes": admin_photo_session_notes,
         "admin_photo_session_checklist": admin_photo_session_checklist,
         "admin_photo_session_deadline": admin_photo_session_deadline,
+        "photo_questionnaire_questions": photo_questionnaire_questions,
+        "admin_photo_session_questionnaire": admin_photo_session_questionnaire,
+        "portal_photo_questionnaire": portal_photo_questionnaire,
+        "portal_photo_questionnaire_save": portal_photo_questionnaire_save,
         "admin_photo_gallery_attach": admin_photo_gallery_attach, "admin_photo_gallery_edit": admin_photo_gallery_edit,
         "admin_photo_gallery_publish": admin_photo_gallery_publish,
         "admin_photo_gallery_unpublish": admin_photo_gallery_unpublish,
