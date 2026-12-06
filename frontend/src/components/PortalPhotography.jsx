@@ -9,6 +9,7 @@ import { accentRgb } from "./premium/tokens";
 import { feeSummary, forgetSessionBeingPaid, money, rememberSessionBeingPaid, sessionBeingPaid } from "../lib/photoSessionFee";
 import { payForVideoSession as payAtShopCheckout } from "./video/VideoBookModal";
 import MyPhotoGalleries from "./photography/MyPhotoGalleries";
+import MyPhotoSessions, { PhotoFaq } from "./photography/MyPhotoSessions";
 
 /* Photography Phase 1 — dedicated full-screen client Photography page.
  * Reuses the existing photography booking service/pricing, the existing
@@ -145,10 +146,13 @@ function Lightbox({ photos, index, onClose, onPrev, onNext }) {
  */
 const RETURN_POLLS = 16; // about 40 seconds at 2.5s
 
-function PhotoSessionReturn() {
+function PhotoSessionReturn({ onSettled = () => {} }) {
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState(false);
   const payKey = useRef(null);
+  // The sessions list below re-reads itself once the payment's outcome is known.
+  const settled = useRef(onSettled);
+  settled.current = onSettled;
 
   useEffect(() => {
     const bookingId = sessionBeingPaid();
@@ -168,12 +172,12 @@ function PhotoSessionReturn() {
     const stop = () => { if (timer) clearInterval(timer); };
     const ask = () => api.get(`/portal/photography/sessions/${bookingId}/fee`)
       .then(({ data }) => {
-        if (data.state === "paid") { stop(); setView({ phase: "paid", fee: data }); return; }
+        if (data.state === "paid") { stop(); setView({ phase: "paid", fee: data }); settled.current(); return; }
         tries += 1;
-        if (backedOut || tries >= RETURN_POLLS) { stop(); setView({ phase: "unpaid", fee: data, bookingId }); return; }
+        if (backedOut || tries >= RETURN_POLLS) { stop(); setView({ phase: "unpaid", fee: data, bookingId }); settled.current(); return; }
         setView({ phase: "checking" });
       })
-      .catch((e) => { stop(); setView({ phase: e?.response?.status === 404 ? "gone" : "unknown" }); });
+      .catch((e) => { stop(); setView({ phase: e?.response?.status === 404 ? "gone" : "unknown" }); settled.current(); });
     setView({ phase: "checking" });
     ask();
     timer = setInterval(ask, 2500);
@@ -224,8 +228,10 @@ function PhotoSessionReturn() {
   );
 }
 
-export default function PortalPhotography({ pubSettings, client, services = [], onBookSession, onAskAboutPhotography }) {
+export default function PortalPhotography({ pubSettings, client, services = [], onBookSession, onAskAboutPhotography, onManageBookings = null }) {
   const [photos, setPhotos] = useState([]);
+  const [studio, setStudio] = useState(null);          // the studio's own numbers and wording, for the FAQ
+  const [sessionsVersion, setSessionsVersion] = useState(0);
   const [lightboxIndex, setLightboxIndex] = useState(null);
 
   useEffect(() => {
@@ -250,9 +256,10 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
 
   return (
     <div className="space-y-6 sm:space-y-8 pb-8" data-testid="portal-photography-page">
-      <PhotoSessionReturn />
+      <PhotoSessionReturn onSettled={() => setSessionsVersion((n) => n + 1)} />
       {/* The client's own delivered galleries come first: it is what they came for. */}
       <MyPhotoGalleries />
+      <MyPhotoSessions refreshKey={sessionsVersion} onManage={onManageBookings} onStudio={setStudio} />
       {/* Hero */}
       <NeonEdge accentRgb={accentRgb("orange")} intensity="hero" className="p-5 sm:p-10 sh-theme-section-header-client">
         <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 sm:gap-8 text-center sm:text-left">
@@ -336,6 +343,8 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
           </div>
         )}
       </div>
+
+      <PhotoFaq studio={studio} />
 
       {/* Already had a session? */}
       <SectionCard accent="orange" intensity="subtle" data-testid="photography-client-gallery-section">

@@ -1283,6 +1283,7 @@ export default function Portal() {
             services={publicServices.filter(s => s.service_type === "photography")}
             onBookSession={goPhotographyBookSession}
             onAskAboutPhotography={sectionOn("messages") ? (() => { setPhotographyOpen(false); setMessagesOpen(true); }) : null}
+            onManageBookings={() => setPhotographyOpen(false)}
           />
         </div>
         {photoBookingOverlay}
