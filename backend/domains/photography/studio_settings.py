@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 KEY = "photography_studio"
 DEFAULT_DELIVERY_DAYS = 14
+DEFAULT_EXPIRY_REMINDER_DAYS = 7      # 0 = no reminder
 DEFAULT_DOMAINS = ("pixieset.com",)
 DEFAULT_DASHBOARD_URL = "https://galleries.pixieset.com/"
 DEFAULT_CHECKLIST = (
@@ -42,6 +43,7 @@ def default_settings() -> dict:
         "gallery_domains": list(DEFAULT_DOMAINS),
         "default_delivery_days": DEFAULT_DELIVERY_DAYS,
         "checklist": list(DEFAULT_CHECKLIST),
+        "expiry_reminder_days": DEFAULT_EXPIRY_REMINDER_DAYS,
         "tracking_since": _ohio_today(),
     }
 
@@ -118,6 +120,7 @@ def config(settings: Optional[dict]) -> dict:
         "gallery_domains": domains or list(DEFAULT_DOMAINS),
         "default_delivery_days": _int(saved.get("default_delivery_days"), DEFAULT_DELIVERY_DAYS, 1, 120),
         "checklist": [str(x) for x in checklist] if isinstance(checklist, list) else list(DEFAULT_CHECKLIST),
+        "expiry_reminder_days": _int(saved.get("expiry_reminder_days"), DEFAULT_EXPIRY_REMINDER_DAYS, 0, 60),
         "tracking_since": _date_or_blank(saved.get("tracking_since")),
     }
 
@@ -135,6 +138,8 @@ async def save(g: dict, body: dict) -> dict:
         "gallery_domains": clean_domains(body.get("gallery_domains")),
         "default_delivery_days": _int(body.get("default_delivery_days"), DEFAULT_DELIVERY_DAYS, 1, 120),
         "checklist": clean_checklist(body.get("checklist")),
+        # Not sent (an older screen) = left as it is.
+        "expiry_reminder_days": _int(body.get("expiry_reminder_days"), current["expiry_reminder_days"], 0, 60),
         "tracking_since": current["tracking_since"] or _ohio_today(),
     }
     db = g["db"]

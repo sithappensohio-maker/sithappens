@@ -15,7 +15,7 @@ ACTIONS = (
     "photo_fee_paid", "photo_fee_waived", "photo_fee_given_back",
     "photo_gallery_deadline_changed",
     "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
-    "photo_gallery_removed",
+    "photo_gallery_removed", "photo_gallery_delivered", "photo_gallery_customer_emailed",
     "photo_external_sale_recorded", "photo_external_sale_edited", "photo_external_sale_deleted",
     "photo_settings_changed",
 )
@@ -52,6 +52,10 @@ def action_for(method: str, path: str) -> Optional[str]:
             return "photo_gallery_published"
         if tail.endswith("/unpublish"):
             return "photo_gallery_unpublished"
+        if tail.endswith("/deliver"):
+            return "photo_gallery_delivered"          # published and the customer emailed
+        if tail.endswith("/notify"):
+            return "photo_gallery_customer_emailed"
         return "photo_gallery_removed" if method == "DELETE" else "photo_gallery_edited"
     if tail.startswith("sales"):
         return {"POST": "photo_external_sale_recorded", "DELETE": "photo_external_sale_deleted"}.get(

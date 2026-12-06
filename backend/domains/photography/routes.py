@@ -86,6 +86,11 @@ class PhotoStudioSettingsIn(BaseModel):
     gallery_domains: List[str] = Field(default_factory=list, max_length=studio_settings.MAX_DOMAINS)
     default_delivery_days: int = Field(default=studio_settings.DEFAULT_DELIVERY_DAYS, ge=1, le=120)
     checklist: List[str] = Field(default_factory=list, max_length=studio_settings.MAX_CHECKLIST)
+    expiry_reminder_days: Optional[int] = Field(default=None, ge=0, le=60)   # 0 = no reminder; not sent = unchanged
+
+
+class PhotoGalleryNotifyIn(BaseModel):
+    resend: bool = False
 
 
 def register_photography_routes(*, api, server_globals: dict) -> dict:
@@ -252,6 +257,16 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_gallery_publish(gallery_id: str, user: dict = Depends(gallery_staff)):
         return await galleries.publish(g, gallery_id, user)
 
+    @api.post("/admin/photography/galleries/{gallery_id}/deliver")
+    async def admin_photo_gallery_deliver(gallery_id: str, user: dict = Depends(gallery_staff)):
+        """Publish and email the customer in one press (the email goes once)."""
+        return await galleries.deliver(g, gallery_id, user)
+
+    @api.post("/admin/photography/galleries/{gallery_id}/notify")
+    async def admin_photo_gallery_notify(gallery_id: str, body: PhotoGalleryNotifyIn, user: dict = Depends(gallery_staff)):
+        """Email the customer about a published gallery; `resend` sends another on purpose."""
+        return await galleries.notify(g, gallery_id, user, resend=bool(body.resend))
+
     @api.post("/admin/photography/galleries/{gallery_id}/unpublish")
     async def admin_photo_gallery_unpublish(gallery_id: str, user: dict = Depends(gallery_staff)):
         return await galleries.unpublish(g, gallery_id, user)
@@ -314,6 +329,8 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_gallery_attach": admin_photo_gallery_attach, "admin_photo_gallery_edit": admin_photo_gallery_edit,
         "admin_photo_gallery_publish": admin_photo_gallery_publish,
         "admin_photo_gallery_unpublish": admin_photo_gallery_unpublish,
+        "admin_photo_gallery_deliver": admin_photo_gallery_deliver,
+        "admin_photo_gallery_notify": admin_photo_gallery_notify,
         "admin_photo_gallery_remove": admin_photo_gallery_remove,
         "portal_photo_galleries": portal_photo_galleries,
         "admin_photo_external_sales": admin_photo_external_sales,

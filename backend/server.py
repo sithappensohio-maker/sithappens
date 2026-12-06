@@ -95,6 +95,7 @@ from domains import photography as photography_domain                  # the Pho
 from domains.photography import audit as photography_audit, service_fields as photo_service_fields, studio_settings as photo_studio_settings
 from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
 from domains.photography import external_sales as photo_external_sales   # Pixieset orders recorded as income
+from domains.photography import galleries as photo_galleries   # the daily "gallery closing soon" reminder
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -31074,6 +31075,8 @@ def _scheduler_jobs() -> List[job_scheduler.Job]:
         # Clients' session videos past their keep time, and uploads nobody finished. It used to
         # run only when someone opened Video Sessions, so an unvisited screen meant a filling disk.
         ("video_clip_prune", lambda: _run_once_per_business_day("video_clip_prune", lambda: video_session_clips.prune(globals()))),
+        # One "closing soon" email before a published photo gallery's expiry date.
+        ("photo_gallery_expiry", lambda: _run_once_per_business_day("photo_gallery_expiry", lambda: photo_galleries.run_expiry_reminders(globals()))),
     ]
 
 

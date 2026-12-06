@@ -462,6 +462,8 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
         ("PUT", f"/api/admin/photography/galleries/{gid}"): "photo_gallery_edited",
         ("POST", f"/api/admin/photography/galleries/{gid}/publish"): "photo_gallery_published",
         ("POST", f"/api/admin/photography/galleries/{gid}/unpublish"): "photo_gallery_unpublished",
+        ("POST", f"/api/admin/photography/galleries/{gid}/deliver"): "photo_gallery_delivered",
+        ("POST", f"/api/admin/photography/galleries/{gid}/notify"): "photo_gallery_customer_emailed",
         ("DELETE", f"/api/admin/photography/galleries/{gid}"): "photo_gallery_removed",
         ("POST", "/api/admin/photography/sales"): "photo_external_sale_recorded",
         ("PUT", f"/api/admin/photography/sales/{gid}"): "photo_external_sale_edited",

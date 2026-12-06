@@ -40,6 +40,8 @@ async def ensure_indexes(db) -> None:
     await db.photo_galleries.create_index("id", unique=True)
     await db.photo_galleries.create_index("session_key")
     await db.photo_galleries.create_index([("client_id", ASCENDING), ("status", ASCENDING)])
+    # "Was this customer told their gallery is ready?" reads the email log by gallery.
+    await db.notification_log.create_index("gallery_id", sparse=True)
     await db.photo_external_sales.create_index("id", unique=True)
     # One row per order number: the same Pixieset order can't be counted twice.
     await db.photo_external_sales.create_index(

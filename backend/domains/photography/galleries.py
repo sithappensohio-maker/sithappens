@@ -14,12 +14,19 @@ Rules:
     (operations/audit_redact); the gallery's PIN is blanked by the same rule.
   - Publishing moves the session to "Gallery delivered"; adding a link moves
     it to "Gallery uploaded". Taking a gallery away steps the session back.
+  - The "your gallery is ready" email goes once per gallery (`notify`), only
+    for a published gallery, and never carries the gallery's link or PIN: its
+    button opens the customer's portal, where they sign in. Whether it went is
+    read from the email log and the email queue (`notifications`), never
+    assumed. Staff can send it again on purpose (`resend`).
+  - One reminder goes before a published gallery's expiry date
+    (`run_expiry_reminders`), once per gallery and date.
 """
 from __future__ import annotations
 
 import io
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -30,6 +37,8 @@ from domains.shop import media as shop_media
 
 MAX_PER_SESSION = 10
 MAX_COVER_BYTES = 700 * 1024
+READY = "photo_gallery_ready"          # the email's template, and the `kind` on its log row
+EXPIRING = "photo_gallery_expiring"
 
 
 def _who(user: Optional[dict]) -> str:
@@ -90,12 +99,69 @@ async def _session_of(g: dict, gallery: dict) -> List[dict]:
     return await sessions.session_bookings(g, gallery["booking_id"])
 
 
+async def notifications(g: dict, rows: List[dict]) -> Dict[str, dict]:
+    """For each gallery, whether its customer was told it is ready:
+
+      sent      the email provider accepted it (a row in the email log);
+      queued    waiting in the email queue (Quiet Hours, or a failed try that
+                is being retried). It wins over an older send: that is the
+                one staff are waiting on;
+      not_sent  nothing went and nothing is waiting;
+      no_email  the customer has no email address, so nothing can go.
+    """
+    db = g["db"]
+    ids = [r["id"] for r in rows]
+    if not ids:
+        return {}
+    sent: Dict[str, List[str]] = {}
+    for row in await db.notification_log.find(
+            {"gallery_id": {"$in": ids}, "kind": READY}, {"_id": 0, "gallery_id": 1, "sent_at": 1}).to_list(2000):
+        sent.setdefault(row["gallery_id"], []).append(row.get("sent_at") or "")
+    waiting: Dict[str, dict] = {}
+    for row in await db.email_outbox.find(
+            {"status": {"$in": ["pending", "delivered_pending_stamp"]}, "on_success.meta.kind": READY,
+             "on_success.meta.gallery_id": {"$in": ids}},
+            {"_id": 0, "on_success": 1, "last_error": 1, "status": 1, "delivered_at": 1}).to_list(500):
+        gid = row["on_success"]["meta"]["gallery_id"]
+        if row.get("status") == "pending":
+            waiting[gid] = row
+        else:   # it went; only its log row is still to be written
+            sent.setdefault(gid, []).append(row.get("delivered_at") or "")
+    owner_ids = list({r.get("client_id") for r in rows if r.get("client_id")})
+    reachable = {c["id"] for c in await db.clients.find(
+        {"id": {"$in": owner_ids}}, {"_id": 0, "id": 1, "email": 1}).to_list(len(owner_ids) or 1)
+        if (c.get("email") or "").strip()}
+    out = {}
+    for r in rows:
+        times = sorted(sent.get(r["id"]) or [])
+        if r["id"] in waiting:
+            state = "queued"
+        elif times:
+            state = "sent"
+        else:
+            state = "not_sent" if r.get("client_id") in reachable else "no_email"
+        out[r["id"]] = {
+            "state": state, "sent_at": times[-1] if times else None, "times_sent": len(times),
+            "held_for_quiet_hours": state == "queued" and (waiting[r["id"]].get("last_error") or "") == "Quiet hours active",
+        }
+    return out
+
+
+async def _staff_views(g: dict, rows: List[dict], *, with_link: bool) -> List[dict]:
+    today = g["business_today"]().isoformat()
+    told = await notifications(g, rows)
+    return [{**staff_view(r, today=today, with_link=with_link), "notification": told.get(r["id"])} for r in rows]
+
+
+async def _staff_one(g: dict, gallery: dict) -> dict:
+    return (await _staff_views(g, [gallery], with_link=True))[0]
+
+
 async def for_session(g: dict, booking_id: str, *, with_link: bool) -> List[dict]:
     db = g["db"]
     bookings = await sessions.session_bookings(g, booking_id)
     rows = await db.photo_galleries.find({"session_key": sessions.key_of(bookings[0])}, {"_id": 0}).sort("created_at", 1).to_list(MAX_PER_SESSION * 2)
-    today = g["business_today"]().isoformat()
-    return [staff_view(r, today=today, with_link=with_link) for r in rows]
+    return await _staff_views(g, rows, with_link=with_link)
 
 
 async def attach(g: dict, booking_id: str, body: dict, user: dict) -> dict:
@@ -135,7 +201,7 @@ async def attach(g: dict, booking_id: str, body: dict, user: dict) -> dict:
     await db.photo_galleries.insert_one(dict(gallery))
     await sessions.move_forward(g, bookings, "gallery_uploaded", user, "gallery_attached",
                                 {"gallery_id": gallery["id"], "title": gallery["title"]})
-    return staff_view(gallery, today=g["business_today"]().isoformat(), with_link=True)
+    return await _staff_one(g, gallery)
 
 
 async def update(g: dict, gallery_id: str, body: dict, user: dict) -> dict:
@@ -168,7 +234,7 @@ async def update(g: dict, gallery_id: str, body: dict, user: dict) -> dict:
     if changes:
         changes["updated_at"] = g["now_iso"]()
         await db.photo_galleries.update_one({"id": gallery_id}, {"$set": changes})
-    return staff_view({**gallery, **changes}, today=g["business_today"]().isoformat(), with_link=True)
+    return await _staff_one(g, {**gallery, **changes})
 
 
 async def publish(g: dict, gallery_id: str, user: dict) -> dict:
@@ -191,7 +257,7 @@ async def publish(g: dict, gallery_id: str, user: dict) -> dict:
             await sessions.move_forward(g, bookings, "gallery_delivered", user, "gallery_published",
                                         {"gallery_id": gallery_id, "title": gallery.get("title")})
         gallery = await _get(g, gallery_id)
-    return staff_view(gallery, today=today, with_link=True)
+    return await _staff_one(g, gallery)
 
 
 async def unpublish(g: dict, gallery_id: str, user: dict) -> dict:
@@ -207,7 +273,114 @@ async def unpublish(g: dict, gallery_id: str, user: dict) -> dict:
             await sessions.gallery_taken_away(g, await _session_of(g, gallery), user, "gallery_unpublished",
                                               {"gallery_id": gallery_id, "title": gallery.get("title")})
         gallery = await _get(g, gallery_id)
-    return staff_view(gallery, today=g["business_today"]().isoformat(), with_link=True)
+    return await _staff_one(g, gallery)
+
+
+async def _session_words(g: dict, bookings: List[dict], owner_id: str) -> dict:
+    """What an email says about a gallery's session: only this customer's own pets."""
+    db = g["db"]
+    mine = [b for b in bookings if b.get("client_id") == owner_id]
+    lead = (mine or bookings or [{}])[0]
+    service = await db.services.find_one({"id": lead.get("service_id")}, {"_id": 0, "name": 1}) if lead.get("service_id") else None
+    names = [b.get("dog_name") for b in mine if b.get("dog_name")]
+    pets = names[0] if len(names) == 1 else (", ".join(names[:-1]) + " and " + names[-1] if names else "")
+    return {"service_name": (service or {}).get("name") or lead.get("service_name") or "Photography session",
+            "date": lead.get("date") or "", "pets": pets}
+
+
+async def _customer(g: dict, gallery: dict) -> Optional[dict]:
+    """The gallery's customer, when they are still on file and have an email address."""
+    db = g["db"]
+    row = await db.clients.find_one({"id": gallery.get("client_id"), "deleted_at": {"$in": [None, ""]}},
+                                    {"_id": 0, "id": 1, "name": 1, "email": 1})
+    return row if row and (row.get("email") or "").strip() else None
+
+
+async def notify(g: dict, gallery_id: str, user: Optional[dict], *, resend: bool = False) -> dict:
+    """Email the customer that their gallery is ready.
+
+    Once per gallery: pressing it again, or publishing a second time, sends
+    nothing more. `resend` is staff asking for another on purpose; whatever
+    was still waiting is dropped first so two can never go.
+    Refused for a gallery the customer can't open (a draft, or expired).
+    """
+    db, mail = g["db"], g["email_service"]
+    gallery = await _get(g, gallery_id)
+    if gallery.get("status") != "published":
+        raise HTTPException(status_code=409, detail="Publish this gallery first. A customer is only told about a gallery they can open.")
+    if expired(gallery, g["business_today"]().isoformat()):
+        raise HTTPException(status_code=409, detail="This gallery's expiry date has passed. Change the date before telling the customer.")
+    customer = await _customer(g, gallery)
+    if not customer:
+        raise HTTPException(status_code=409, detail=(
+            "This customer has no email address on file, so they can't be emailed. "
+            "The gallery is in their portal; let them know another way, or add an email to their profile."))
+    state = (await notifications(g, [gallery]))[gallery_id]["state"]
+    if not resend and state in ("sent", "queued"):
+        return await _staff_one(g, gallery)          # already told, or about to be
+    key = f"{READY}:{gallery_id}"
+    if resend:
+        await db.email_outbox.delete_many(
+            {"status": "pending", "on_success.meta.kind": READY, "on_success.meta.gallery_id": gallery_id})
+        key = f"{key}:resend:{uuid.uuid4().hex[:12]}"
+    bookings = await _session_of(g, gallery)
+    await mail.send_photo_gallery_ready(customer, gallery, await _session_words(g, bookings, customer["id"]), delivery_key=key)
+    after = (await notifications(g, [gallery]))[gallery_id]
+    went = await db.notification_log.find_one({"key": key}, {"_id": 1}) is not None
+    if not went and after["state"] != "queued":
+        # Neither sent nor safely waiting: say so rather than leave staff guessing.
+        why = getattr(mail, "last_send_error", None)
+        raise HTTPException(status_code=502, detail=(
+            "The email could not be sent or saved to send later" + (f" ({why})" if why else "")
+            + ". The gallery is still published. Try again in a moment."))
+    await sessions.move_forward(g, bookings, "gallery_delivered", user, "gallery_notified",
+                                {"gallery_id": gallery_id, "title": gallery.get("title"), "again": bool(resend),
+                                 "waiting": not went})
+    return await _staff_one(g, gallery)
+
+
+async def deliver(g: dict, gallery_id: str, user: Optional[dict]) -> dict:
+    """Publish and tell the customer, in one press. Publishing stands even if
+    the customer has no email address; the answer then says so (`no_email`)."""
+    out = await publish(g, gallery_id, user)
+    if (out.get("notification") or {}).get("state") == "no_email":
+        return out
+    return await notify(g, gallery_id, user)
+
+
+async def run_expiry_reminders(g: dict) -> dict:
+    """Daily: one "closing soon" email for each published gallery whose
+    expiry date is within the studio's reminder window. Once per gallery and
+    date (move the date and it can remind again); never for one published
+    today, whose "ready" email already carries the date."""
+    db, mail = g["db"], g["email_service"]
+    cfg = await studio_settings.live_config(g)
+    days = int(cfg.get("expiry_reminder_days") or 0)
+    if days <= 0:
+        return {"sent": 0}
+    today = g["business_today"]()
+    rows = await db.photo_galleries.find(
+        {"status": "published", "expires_on": {"$gte": today.isoformat(), "$lte": (today + timedelta(days=days)).isoformat()}},
+        {"_id": 0}).to_list(500)
+    done = 0
+    for gallery in rows:
+        try:
+            if str(gallery.get("published_at") or "")[:10] >= today.isoformat():
+                continue
+            key = f"{EXPIRING}:{gallery['id']}:{gallery['expires_on']}"
+            if await db.notification_log.find_one({"key": key}, {"_id": 1}) or \
+                    await db.email_outbox.find_one({"key": key}, {"_id": 1}):
+                continue
+            customer = await _customer(g, gallery)
+            if not customer:
+                continue
+            by_key = await sessions.bookings_by_key(g, [gallery["session_key"]])
+            words = await _session_words(g, by_key.get(gallery["session_key"]) or [], customer["id"])
+            await mail.send_photo_gallery_expiring(customer, gallery, words, delivery_key=key)
+            done += 1
+        except Exception as exc:   # one bad row never stops the rest
+            g["logger"].warning("photo gallery expiry reminder failed for %s: %s", gallery.get("id"), exc)
+    return {"sent": done}
 
 
 async def remove(g: dict, gallery_id: str, user: dict) -> dict:
