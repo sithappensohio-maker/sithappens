@@ -94,6 +94,7 @@ from domains.video_sessions import in_person as video_session_desk     # ...and 
 from domains import photography as photography_domain                  # the Photography Studio: sessions, galleries, Pixieset sales
 from domains.photography import audit as photography_audit, service_fields as photo_service_fields, studio_settings as photo_studio_settings
 from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
+from domains.photography import external_sales as photo_external_sales   # Pixieset orders recorded as income
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -35791,6 +35792,8 @@ _SERVICE_MIX_OTHER_RETAIL_LABELS = {
     "training_programs": "Training Programs (unattributed)",
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
+    "photography_sessions": "Photography Sessions",
+    "photography_products": "Pixieset Sales",
     "before_app": "Income before the app",
 }
 _SERVICE_MIX_OTHER_BOOKING_LABELS = {"photography": "Photography", "other": "Other Services"}
@@ -35994,6 +35997,10 @@ def _schedule_c_booking_income(booking: dict) -> float:
 # Income from before the app was used (domains/finance/before_app.py). It is business
 # income everywhere income is totalled, and never merchandise, register or drawer money.
 BEFORE_APP_INCOME_KIND = "before_app_income"
+# Income that never passed through this app's register: income from before the app, and
+# Pixieset orders the owner records (domains/photography/external_sales.py). It is income
+# everywhere income is totalled; no register day, drawer, closeout or sales list sees it.
+OFF_REGISTER_INCOME_KINDS = [BEFORE_APP_INCOME_KIND, photo_external_sales.INCOME_KIND]
 
 
 # Step 4B-2 — every source_kind whose rows represent a reversal of previously
@@ -36025,6 +36032,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "account_payments": "Invoice / Account Payments",
     "video_sessions": "Video Sessions",
     "photography_sessions": "Photography Sessions",
+    "photography_products": "Pixieset Sales",
     "before_app": "Income before the app",
     "refunds_reversals": "Refunds & reversals",
 }
@@ -36065,6 +36073,9 @@ def _finance_income_category(row: Dict[str, Any]) -> str:
         # A photography session's fee, paid online or at the desk (domains/photography/fee.py).
         # Its own source_kind, so every read files it here whatever fields it projects.
         return "photography_sessions"
+    if kind == photo_external_sales.INCOME_KIND:
+        # A Pixieset order the owner recorded: photo downloads, prints and products sold there.
+        return "photography_products"
     if kind in ("invoice_payment", "tab_payment", "stripe_online_payment"):
         # A Video Help Session's payment (online, or taken in person) is
         # written as a payment toward a service, and carries the session it
@@ -36410,6 +36421,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     account_payments_count = len(cat_rows.get("account_payments", []))
     video_sessions_total = _cat_total("video_sessions")
     video_sessions_count = len(cat_rows.get("video_sessions", []))
+    # Photography: session fees, and Pixieset sales recorded as income. key -> (total, count)
+    photo_tiles = {key: (_cat_total(key), len(cat_rows.get(key, []))) for key in ("photography_sessions", "photography_products")}
     before_app_total = _cat_total("before_app")
     before_app_count = len(cat_rows.get("before_app", []))
     reversals_signed_total = _cat_total("refunds_reversals")
@@ -36439,6 +36452,9 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         by_service["__account_payments"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["account_payments"], "count": account_payments_count, "total": account_payments_total}
     if video_sessions_total > 0 or video_sessions_count > 0:
         by_service["__video_sessions"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["video_sessions"], "count": video_sessions_count, "total": video_sessions_total}
+    for photo_key, (photo_total, photo_count) in photo_tiles.items():
+        if photo_total > 0 or photo_count > 0:
+            by_service[f"__{photo_key}"] = {"name": FINANCE_INCOME_CATEGORY_LABELS[photo_key], "count": photo_count, "total": photo_total}
     if before_app_total > 0 or before_app_count > 0:
         by_service["__before_app"] = {"name": FINANCE_INCOME_CATEGORY_LABELS["before_app"], "count": before_app_count, "total": before_app_total}
     if reversals_count > 0:
@@ -36449,7 +36465,8 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
     # Paid/Unpaid split stays mathematically honest.
     completed_total += other_revenue_total
     completed_count += (retail_count + credit_pack_sales_count + training_revenue_count + plan_revenue_count
-                        + account_payments_count + video_sessions_count + before_app_count + reversals_count)
+                        + account_payments_count + video_sessions_count + before_app_count + reversals_count
+                        + sum(count for _total, count in photo_tiles.values()))
     paid_total += other_revenue_total
 
     # Unpaid = what this week's completed visits still owe, by the same rule as
@@ -36501,6 +36518,10 @@ async def weekly_summary(_: dict = Depends(require_admin_and_permission("finance
         "account_payments_count": account_payments_count,
         "video_sessions_total": video_sessions_total,
         "video_sessions_count": video_sessions_count,
+        "photography_sessions_total": photo_tiles["photography_sessions"][0],
+        "photography_sessions_count": photo_tiles["photography_sessions"][1],
+        "photography_products_total": photo_tiles["photography_products"][0],
+        "photography_products_count": photo_tiles["photography_products"][1],
         "before_app_total": before_app_total,
         "before_app_count": before_app_count,
         "service_total": round(completed_total - other_revenue_total, 2),
@@ -36691,6 +36712,8 @@ async def _summary_range_data(start_date: str, end_date: str) -> Dict[str, Any]:
         "payment_plans_total": payment_plans_total,
         "account_payments_total": account_payments_total,
         "video_sessions_total": video_sessions_total,
+        "photography_sessions_total": _range_cat_total("photography_sessions"),
+        "photography_products_total": _range_cat_total("photography_products"),
         "before_app_total": before_app_total,
         "refunds_reversals_total": round(-refunds_reversals_signed, 2),
         # RH1 — pass-through liability, reported beside revenue, never inside it.
@@ -39151,7 +39174,7 @@ async def _register_day_cash_flow(day: Optional[str] = None) -> Dict[str, Any]:
     # credit-pack sales, training-program sales, and tab payments.
     # Income from before the app never passed through a register, so no register day,
     # drawer, closeout or session sees it (domains/finance/before_app.py).
-    retail = await db.retail_sales.find({"date": d, "source_kind": {"$ne": BEFORE_APP_INCOME_KIND}}, {"_id": 0}).to_list(10000)
+    retail = await db.retail_sales.find({"date": d, "source_kind": {"$nin": OFF_REGISTER_INCOME_KINDS}}, {"_id": 0}).to_list(10000)
 
     # ── Register accounting fix: tender-accurate method buckets for POS ──
     # A Front Desk sale stores its AUTHORITATIVE tender breakdown on
@@ -39694,7 +39717,7 @@ async def _register_range_summary(start_date: Optional[str] = None, end_date: Op
         })
 
     # Range-level sanity checks from raw records (register money only: not income from before the app).
-    retail = await db.retail_sales.find({"date": {"$gte": sd, "$lte": ed}, "source_kind": {"$ne": BEFORE_APP_INCOME_KIND}}, {"_id": 0}).to_list(50000)
+    retail = await db.retail_sales.find({"date": {"$gte": sd, "$lte": ed}, "source_kind": {"$nin": OFF_REGISTER_INCOME_KINDS}}, {"_id": 0}).to_list(50000)
     for r in retail:
         amt = float(r.get("amount") or 0)
         kind = r.get("source_kind") or "manual_sale"
@@ -52978,7 +53001,7 @@ async def list_retail_sales(
     Each row says whether it is written by the system (`system`), which the
     Income screen uses to hide its edit and remove buttons."""
     # Income from before the app has its own screen (Settings → Income Before the App).
-    q: Dict[str, Any] = {"source_kind": {"$ne": BEFORE_APP_INCOME_KIND}}
+    q: Dict[str, Any] = {"source_kind": {"$nin": OFF_REGISTER_INCOME_KINDS}}   # each has its own screen
     if start_date or end_date:
         q["date"] = {}
         if start_date:

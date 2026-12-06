@@ -28,6 +28,7 @@ from pymongo import ASCENDING
 
 COLLECTIONS = ("photo_sessions", "photo_galleries", "photo_external_sales")
 EXTERNAL_ORDER_INDEX = "photo_external_order_unique"
+EXTERNAL_INCOME_INDEX = "photo_external_income_unique"
 SESSION_KEY_INDEX = "photo_session_key_unique"
 
 
@@ -44,3 +45,8 @@ async def ensure_indexes(db) -> None:
     await db.photo_external_sales.create_index(
         [("provider", ASCENDING), ("order_ref_key", ASCENDING)], unique=True, name=EXTERNAL_ORDER_INDEX)
     await db.photo_external_sales.create_index("order_date")
+    # One income row per recorded order (external_sales._sync_income). A new field,
+    # so no older income row has it and the index can't fail to build.
+    await db.retail_sales.create_index(
+        "photo_external_sale_id", unique=True, name=EXTERNAL_INCOME_INDEX,
+        partialFilterExpression={"photo_external_sale_id": {"$type": "string"}})

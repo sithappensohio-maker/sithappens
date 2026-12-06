@@ -28,6 +28,26 @@ Counted once:
   - An order dated before the day the owner started using the app is kept
     but not counted as income: income for that period was entered from bank
     statements (finance/before_app.py), which already include Pixieset's payouts.
+
+How it becomes income. Every income total in the app (the Income page, the
+P&L, monthly reports, the accountant CSV, the tax estimates) is bookings plus
+`retail_sales` rows. So an order that counts has ONE `retail_sales` row of its
+own (`_sync_income`), the way income from before the app does:
+
+    source_kind  photo_external_sale    -> Finance: "Pixieset Sales"
+    amount       the order's income (gross - discounts - refunds)
+    date         the order date
+    tax_amount   0                      (see below)
+    payment      "other", never cash    -> no drawer or register day sees it
+
+The row is rewritten whenever the order is saved and removed when the order
+is deleted, stops counting or comes to $0. A refund entered later lowers that
+same row, in the order's own month, rather than adding a negative row.
+
+Sales tax is recorded on the order but not put on the income row, so it is
+NOT added to the Ohio sales-tax tracker. Whether Pixieset remits that tax or
+passes it to the studio to remit is the owner's to confirm; until then it is
+shown on the order and nowhere else.
 """
 from __future__ import annotations
 
@@ -46,6 +66,8 @@ from domains.photography import providers, sessions
 AMOUNTS = ("gross", "discounts", "sales_tax", "costs", "fees", "refunds")
 MAX_AMOUNT = 100000.0
 MAX_WINDOW_DAYS = 800
+INCOME_KIND = "photo_external_sale"   # retail_sales.source_kind of an order's income row
+INCOME_LINK = "photo_external_sale_id"   # ...and the field that ties that row to its order
 
 
 def _who(user: Optional[dict]) -> str:
@@ -185,6 +207,55 @@ async def _one(g: dict, sale: dict) -> dict:
     return view(sale, await cutoff(g), await _client_names(g, [sale]))
 
 
+def _income_fields(sale: dict, client_name: str) -> dict:
+    """What an order's income row says (everything but its id and created stamps)."""
+    who = client_name or sale.get("customer_name") or ""
+    return {
+        "date": sale["order_date"], "amount": totals(sale)["income"], "pre_tax_amount": totals(sale)["income"],
+        "tax_amount": 0.0, "tax_rate_pct": 0.0, "quantity": 1, "unit_price": None,
+        "description": f"Pixieset order {sale.get('order_ref')}" + (f" · {who}" if who else ""),
+        "category": "Pixieset", "notes": "Recorded from Pixieset. Paid out by Pixieset, never through this register.",
+        "payment_method": "other",   # never cash: it must not reach a drawer's expected cash
+        "client_id": sale.get("client_id"), "client_name": who,
+        "source_kind": INCOME_KIND, INCOME_LINK: sale["id"],
+    }
+
+
+async def _sync_income(g: dict, sale: dict, cutoff_day: str, user: Optional[dict] = None) -> None:
+    """Make the order's one income row say what the order says now: written
+    when it counts, removed when it doesn't (dated before the app, or $0)."""
+    db = g["db"]
+    if not counts_as_income(sale, cutoff_day) or totals(sale)["income"] <= 0.005:
+        await deletion_log.delete_many(db, "retail_sales", {INCOME_LINK: sale["id"]})
+        return
+    names = await _client_names(g, [sale])
+    now = g["now_iso"]()
+    await db.retail_sales.update_one(
+        {INCOME_LINK: sale["id"]},
+        {"$set": {**_income_fields(sale, names.get(sale.get("client_id") or "", "")), "updated_at": now},
+         "$setOnInsert": {"id": str(uuid.uuid4()), "created_at": now, "created_by": (user or {}).get("id"),
+                          "logged_by": _who(user) or sale.get("created_by") or "staff"}},
+        upsert=True)
+
+
+async def _resync(g: dict, sales: List[dict], cutoff_day: str) -> None:
+    """Bring the income rows of these orders back in step where they have
+    drifted: the day the app started being used was set or moved after an
+    order was recorded, or a backup restore brought back an older copy."""
+    db = g["db"]
+    if not sales:
+        return
+    rows = {r[INCOME_LINK]: r async for r in db.retail_sales.find(
+        {INCOME_LINK: {"$in": [s["id"] for s in sales]}}, {"_id": 0, INCOME_LINK: 1, "amount": 1, "date": 1})}
+    for sale in sales:
+        row = rows.get(sale["id"])
+        wanted = counts_as_income(sale, cutoff_day) and totals(sale)["income"] > 0.005
+        in_step = (row is not None) == wanted and (not wanted or (
+            abs(float(row.get("amount") or 0) - totals(sale)["income"]) < 0.005 and row.get("date") == sale["order_date"]))
+        if not in_step:
+            await _sync_income(g, sale, cutoff_day)
+
+
 async def create(g: dict, body: dict, user: dict) -> dict:
     db = g["db"]
     doc = await _clean(g, body)
@@ -195,6 +266,12 @@ async def create(g: dict, body: dict, user: dict) -> dict:
         await db.photo_external_sales.insert_one(dict(doc))
     except DuplicateKeyError:   # the same order saved twice at once
         raise _already(doc)
+    try:
+        await _sync_income(g, doc, await cutoff(g), user)
+    except Exception:
+        # An order with no income row would be shown as counted while no total counts it.
+        await deletion_log.delete_one(db, "photo_external_sales", {"id": doc["id"]})
+        raise HTTPException(status_code=503, detail="The order couldn't be recorded as income, so it was not saved. Please try again.")
     return await _one(g, doc)
 
 
@@ -210,13 +287,19 @@ async def update(g: dict, sale_id: str, body: dict, user: dict) -> dict:
         await db.photo_external_sales.update_one({"id": sale_id}, {"$set": doc})
     except DuplicateKeyError:
         raise _already(doc)
-    return await _one(g, {**existing, **doc})
+    saved = {**existing, **doc}
+    await _sync_income(g, saved, await cutoff(g), user)
+    return await _one(g, saved)
 
 
 async def remove(g: dict, sale_id: str) -> dict:
     db = g["db"]
-    if not await deletion_log.delete_one(db, "photo_external_sales", {"id": sale_id}):
+    # The income row goes first: an order left without its row is merely not
+    # counted (and is put right on the next look), never counted without an order.
+    if not await db.photo_external_sales.find_one({"id": sale_id}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="That order is not recorded.")
+    await deletion_log.delete_many(db, "retail_sales", {INCOME_LINK: sale_id})
+    await deletion_log.delete_one(db, "photo_external_sales", {"id": sale_id})
     return {"ok": True}
 
 
@@ -257,6 +340,7 @@ async def listing(g: dict, start: str, end: str) -> dict:
         {"order_date": {"$gte": first.isoformat(), "$lte": last.isoformat()}}, {"_id": 0},
     ).sort([("order_date", -1), ("created_at", -1)]).to_list(5000)
     cutoff_day = await cutoff(g)
+    await _resync(g, sales, cutoff_day)
     names = await _client_names(g, sales)
     return {"sales": [view(s, cutoff_day, names) for s in sales], "totals": summarize(sales, cutoff_day),
             "counted_from": cutoff_day}
