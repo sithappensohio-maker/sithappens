@@ -971,6 +971,19 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
         pos_sale_model=pos_sale_model, pos_line_model=pos_line_model, pos_tender_model=pos_tender_model,
     )
 
+    # One shared gallery for everyone who came (domains/photo_orders/shared_gallery):
+    # /admin/events/{id}/gallery. "Came" here is "was checked in".
+    async def _gallery_people(ev: dict) -> List[dict]:
+        regs = await db.event_registrations.find(
+            {"event_id": ev["id"], "status": "registered", "checked_in": True},
+            {"_id": 0, "id": 1, "primary_contact": 1, "email": 1, "dogs": 1}).sort("checked_in_at", 1).to_list(5000)
+        return [{"key": r["id"], "email": r.get("email") or "", "name": r.get("primary_contact") or "",
+                 "pets": ", ".join(d.get("name", "") for d in r.get("dogs") or [] if d.get("name"))} for r in regs]
+
+    from domains.photo_orders.shared_gallery import register_shared_gallery_routes
+    register_shared_gallery_routes(api=api, db=db, logger=logger, manage=manage, base="/admin/events", owner_kind="event",
+                                   load_owner=_event_by_id, recipients=_gallery_people)
+
     @api.get("/admin/events/{event_id}/qr")
     async def admin_event_qr(event_id: str, request: Request, origin: str = Query(default=""),
                              size: int = Query(default=10, ge=4, le=40), user: dict = Depends(manage)):

@@ -26,7 +26,8 @@ one session.
 """
 from pymongo import ASCENDING
 
-COLLECTIONS = ("photo_sessions", "photo_galleries", "photo_external_sales", "photo_service_covers")
+COLLECTIONS = ("photo_sessions", "photo_galleries", "photo_external_sales", "photo_service_covers",
+               "photo_shared_galleries")   # the one shared gallery of a Photo Special or an event (domains/photo_orders)
 EXTERNAL_ORDER_INDEX = "photo_external_order_unique"
 EXTERNAL_INCOME_INDEX = "photo_external_income_unique"
 SESSION_KEY_INDEX = "photo_session_key_unique"
@@ -44,6 +45,9 @@ async def ensure_indexes(db) -> None:
     await db.notification_log.create_index("gallery_id", sparse=True)
     await db.photo_service_covers.create_index("id", unique=True)
     await db.photo_service_covers.create_index("service_id")
+    # One shared gallery per Photo Special or event. A new collection, so the unique index can't fail to build.
+    await db.photo_shared_galleries.create_index(
+        [("owner_kind", ASCENDING), ("owner_id", ASCENDING)], unique=True, name="photo_shared_gallery_owner_unique")
     await db.photo_external_sales.create_index("id", unique=True)
     # One row per order number: the same Pixieset order can't be counted twice.
     await db.photo_external_sales.create_index(

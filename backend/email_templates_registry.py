@@ -597,6 +597,18 @@ EMAIL_TEMPLATES = [
         "variables": ["first_name", "client_name", "pet_names", "gallery_title", "expires_on"],
     },
     {
+        "slug": "photo_shared_gallery",
+        "name": "Shared Event Gallery",
+        "description": "Sent when staff email a Photo Special's or an event's shared gallery to everyone who came. Each person gets it once. The button opens the gallery; the PIN, if there is one, is in the email.",
+        "category": "client",
+        "audience": "client",
+        "default_subject": "The photos from {{event_name}} are ready",
+        "default_title": "📸 The event photos are ready!",
+        "default_intro_html": "Hi {{first_name}}, thank you for coming to <strong>{{event_name}}</strong>. The photos are edited and waiting in the gallery. Have a look, pick your favourites and order any you'd like to keep.",
+        "default_cta_text": "View the gallery",
+        "variables": ["first_name", "client_name", "event_name", "gallery_title", "expires_on"],
+    },
+    {
         "slug": "photo_session_confirmed",
         "name": "Photo Session Booked",
         "description": "Sent once when a studio photography session is really booked (its fee is paid, or it is paid at the session). Lists the date, time, pets, location and fee, then the session type's own preparation instructions and cancellation policy.",

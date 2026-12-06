@@ -50,6 +50,7 @@ from domains.photo_orders.engine import (
     PAID_STATUSES, PhotoOrderIn, PhotoPackageIn, clean_order_prefix, normalize_packages, public_packages,
     register_photo_order_routes,
 )
+from domains.photo_orders.shared_gallery import register_shared_gallery_routes
 
 PORTRAIT_SERVICE_SLUG = booking_guards.PHOTO_SPECIAL_ONLY_SLUG
 PORTRAIT_SERVICE_NAME = "Portrait Session"
@@ -985,7 +986,35 @@ def register_photo_special_routes(
         pos_sale_model=pos_sale_model, pos_line_model=pos_line_model, pos_tender_model=pos_tender_model,
     )
 
+    async def _gallery_people(sp: dict) -> List[dict]:
+        """Who came to this special, for its shared gallery: every reservation
+        whose day has arrived and that was not cancelled or a no-show, one
+        entry per family, naming all of that family's dogs."""
+        rows = await db.bookings.find(
+            {"photo_special_id": sp["id"], "status": {"$in": ACTIVE_BOOKING_STATUSES}, "no_show": {"$ne": True},
+             "date": {"$lte": _today()}},
+            {"_id": 0, "client_id": 1, "client_name": 1, "dog_name": 1, OTHER_DOGS: 1}).sort([("date", 1), ("time", 1)]).to_list(5000)
+        dogs: Dict[str, List[str]] = {}
+        names: Dict[str, str] = {}
+        for r in rows:
+            if not r.get("client_id"):
+                continue
+            names.setdefault(r["client_id"], r.get("client_name") or "")
+            for dog in (r.get("dog_name"), r.get(OTHER_DOGS)):
+                if dog and dog not in dogs.setdefault(r["client_id"], []):
+                    dogs[r["client_id"]].append(dog)
+        on_file = {c["id"]: c async for c in db.clients.find(
+            {"id": {"$in": list(names)}, "deleted_at": booking_guards.LIVE}, {"_id": 0, "id": 1, "name": 1, "email": 1})}
+        return [{"key": cid, "email": (on_file.get(cid) or {}).get("email") or "",
+                 "name": (on_file.get(cid) or {}).get("name") or names[cid], "pets": ", ".join(dogs.get(cid) or [])}
+                for cid in names if cid in on_file]
+
+    shared_gallery_api = register_shared_gallery_routes(
+        api=api, db=db, logger=logger, manage=manage, base="/admin/photo-specials", owner_kind="photo_special",
+        load_owner=_load_special, recipients=_gallery_people)
+
     return {
+        **{f"photo_special_{name}": fn for name, fn in shared_gallery_api.items()},
         "public_photo_special": public_photo_special, "public_photo_specials": public_photo_specials,
         "public_photo_special_hero": public_photo_special_hero,
         "public_photo_special_availability": public_photo_special_availability,

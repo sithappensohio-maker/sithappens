@@ -30804,6 +30804,8 @@ BACKUP_COLLECTIONS = [
     "photo_sessions", "photo_galleries", "photo_external_sales",
     #   ...and each session type's cover picture for the public Photography page
     "photo_service_covers",
+    #   ...and the one shared gallery link of a Photo Special or an event
+    "photo_shared_galleries",
     #   Agreements, inquiries, School feedback, trainer drafts
     "agreement_templates", "agreement_signatures", "inquiries",
     "school_experience_feedback", "school_experience_feedback_history", "training_session_drafts",

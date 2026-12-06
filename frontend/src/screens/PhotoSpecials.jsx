@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import PageHero from "../components/PageHero";
 import { useConfirm } from "../lib/useConfirm";
 import { PhotoOrdersPanel } from "../components/EventPhotosPanel";
+import SharedEventGallery from "../components/photography/SharedEventGallery";
 import PhotoPackagesEditor, { fromPackageRows, toPackageRows } from "../components/PhotoPackagesEditor";
 
 /**
@@ -634,6 +635,7 @@ export default function PhotoSpecials({ can }) {
                               search={searchReservations} searchLabel="Find a reservation" searchPlaceholder="Owner, dog, email or phone"
                               linkedLabel="Linked to their reservation" subtitle="Ring up the package after the session, deliver within the week."
                               startOrder={startOrder} onStartOrderUsed={clearStartOrder}/>
+            <div className="mt-4"><SharedEventGallery base={`/admin/photo-specials/${ordersFor.id}`} /></div>
           </div>
         </div>
       )}

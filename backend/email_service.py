@@ -653,6 +653,9 @@ async def _outbox_row_still_wanted(action: dict | None) -> bool:
     if action and (action.get("meta") or {}).get("kind") in ("photo_gallery_ready", "photo_gallery_expiring"):
         # A gallery unpublished, removed or expired while its email waited gets none.
         return await _photo_gallery_still_shown((action.get("meta") or {}).get("gallery_id"))
+    if action and (action.get("meta") or {}).get("kind") == "photo_shared_gallery":
+        # Removed, changed or past its last day while the email waited: it never goes.
+        return await _photo_shared_gallery_still_true(action.get("meta") or {})
     if action and (action.get("meta") or {}).get("kind") in PHOTO_SESSION_KINDS:
         # A session moved or cancelled while its email waited never gets the stale one.
         return await _photo_session_email_still_true(action.get("meta") or {})
@@ -705,6 +708,8 @@ async def _hold_guard_ok(guard: dict | None) -> bool:
         if kind == "photo_gallery":
             # Published at 10 pm and taken back at 11 pm: nothing goes in the morning.
             return await _photo_gallery_still_shown(guard.get("gallery_id"))
+        if kind == "photo_shared_gallery":
+            return await _photo_shared_gallery_still_true(guard)
         if kind == "photo_session":
             return await _photo_session_email_still_true(guard)   # its meta: which email, which day and time
         if kind == "photo_session_cancelled":
@@ -3343,6 +3348,51 @@ async def _photo_gallery_still_shown(gallery_id: Optional[str]) -> bool:
     """Whether a gallery is still with its customer: published and not past its expiry date."""
     g = await _db.photo_galleries.find_one({"id": gallery_id}, {"_id": 0, "status": 1, "expires_on": 1}) if gallery_id else None
     if g is None or g.get("status") != "published":
+        return False
+    return not (g.get("expires_on") and str(g["expires_on"]) < _ohio_now().date().isoformat())
+
+
+# ───────────────────────────── one shared gallery for everyone who came to an event
+#
+# domains/photo_orders/shared_gallery.py decides who is told and that each
+# person is told once. This is the one email that carries a gallery's link
+# (and PIN): the people at an event mostly have no account to sign in to.
+# A private session gallery's link is never emailed (see _photo_gallery_cta).
+
+async def send_photo_shared_gallery(person: dict, owner: dict, gallery: dict, *, delivery_key: str, meta: dict) -> bool:
+    to_email = (person.get("email") or "").strip()
+    if not to_email:
+        return False
+    first = (person.get("name") or "there").split(" ")[0]
+    event_name = owner.get("name") or "our event"
+    rows = [("Gallery", gallery.get("title") or f"{event_name} photos")]
+    if person.get("pets"):
+        rows.append(("Dogs", person["pets"]))
+    if gallery.get("gallery_pin"):
+        rows.append(("Gallery PIN", gallery["gallery_pin"]))
+    if gallery.get("expires_on"):
+        rows.append(("Available until", gallery["expires_on"]))
+    if gallery.get("message"):
+        rows.append(("A note from us", gallery["message"]))
+    return bool(await _dispatch(
+        slug="photo_shared_gallery", to_email=to_email,
+        ctx={"first_name": first, "client_name": person.get("name") or "", "event_name": event_name,
+             "gallery_title": gallery.get("title") or "", "expires_on": gallery.get("expires_on") or ""},
+        rows=rows, cta_url=gallery.get("url"), show_install=False,
+        fallback_subject=f"The photos from {event_name} are ready",
+        fallback_title="📸 The event photos are ready!",
+        fallback_intro=(f"Hi {_h(first)}, thank you for coming to <strong>{_h(event_name)}</strong>. The photos are edited "
+                        "and waiting in the gallery. Have a look, pick your favourites and order any you'd like to keep."),
+        fallback_cta_text="View the gallery",
+        outbox_key=delivery_key, on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
+        queue_on_failure=True, hold_guard={**meta, "kind": "photo_shared_gallery"}))
+
+
+async def _photo_shared_gallery_still_true(meta: dict) -> bool:
+    """A shared gallery's email that waited goes only while the gallery is
+    still there, still the same link and PIN (its version), and not past its last day."""
+    g = await _db.photo_shared_galleries.find_one({"id": meta.get("gallery_id")}, {"_id": 0, "version": 1, "expires_on": 1})
+    if g is None or f"v{int(g.get('version') or 1)}" != meta.get("version"):
         return False
     return not (g.get("expires_on") and str(g["expires_on"]) < _ohio_now().date().isoformat())
 
