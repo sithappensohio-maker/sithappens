@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from datetime import date, timedelta
 from fastapi import HTTPException
 
+from domains.bookings import guards as booking_guards
 from domains.bookings.blocks import BookingBlocked
 
 _db = None
@@ -159,8 +160,12 @@ async def quote_base_service_price(
         # svc/fallback logic below rather than guessing further.
     if not svc and not service_id:
         # Fallback: first active service of this type if no explicit default exists.
+        # Never the Photo Specials' $0 Portrait Session or the Video Help
+        # Session: those are booked only from their own screens. With two
+        # ordinary photography services and no default, "Portrait Session"
+        # sorted first and a staff booking with no service picked landed on it.
         svc = await _db.services.find_one(
-            {"service_type": service_type, "active": True},
+            {"service_type": service_type, "active": True, **booking_guards.NOT_PHOTO_SPECIAL_ONLY},
             {"_id": 0},
             sort=[("is_default", -1), ("name", 1)],
         )

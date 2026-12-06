@@ -86,3 +86,21 @@ def test_booking_it_outside_a_photo_special_is_refused(world):
 def test_a_photography_booking_without_a_service_never_lands_on_it(world):
     booking = _book(world, ADMIN)
     assert booking.get("service_id") != world["portrait"]["id"]
+
+
+def test_with_several_photography_services_and_no_default_it_still_never_lands_on_it(world):
+    # Two ordinary session types, neither the default: nothing picks one for
+    # staff, and the price lookup's "first of this type" fallback sorted
+    # "Portrait Session" ahead of both, so the booking became a $0 portrait.
+    second = {"id": str(uuid.uuid4()), "slug": f"{TAG.lower()}-studio", "name": f"{TAG} Studio Portrait",
+              "service_type": "photography", "base_price": 50.0, "duration_minutes": 30, "active": True}
+    run(server.db.services.insert_one(dict(second)))
+    try:
+        day = (server.business_today() + timedelta(days=11)).isoformat()
+        body = server.BookingIn(dog_id=world["dog_id"], date=day, service_type="photography",
+                                time="13:00", override_capacity=True)
+        booking = run(server.create_booking(body=body, user=ADMIN))
+        assert booking.get("service_id") != world["portrait"]["id"]
+        assert booking.get("service_name") != world["portrait"]["name"]
+    finally:
+        run(server.db.services.delete_one({"id": second["id"]}))
