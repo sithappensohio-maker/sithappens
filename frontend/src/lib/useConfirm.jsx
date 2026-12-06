@@ -82,7 +82,7 @@ function ConfirmDialog({
 }) {
   const toneCfg = TONES[tone] || TONES.danger;
   return (
-    // Above every window in the app (the tallest is z-[130]): a question asked from inside a window must be seen.
+    // Above every window in the app (lib/confirmOnTop.test.js): a question asked from inside a window must be seen.
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-[200]" data-testid="confirm-dialog">
       <div className={`sh-modal-surface border ${toneCfg.border} rounded-2xl w-full max-w-md p-6 sm:p-7 shadow-2xl animate-slide-in`}>
         <div className="flex items-center gap-3 mb-3">
