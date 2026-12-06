@@ -414,6 +414,29 @@ def test_a_payment_can_be_split_and_each_part_is_counted_the_way_it_was_paid(reg
         assert ("refund", -50.0, "cash") in _income(user)
 
 
+def test_if_one_part_of_a_split_cannot_be_recorded_nothing_is_left_half_done(register_open, monkeypatch):
+    """The cash part's income row is written, then the check part's fails. The
+    cash row is taken back out, and through the deletion log: a backup taken in
+    that moment must not bring it back later as income nobody received."""
+    from domains.video_sessions import in_person
+
+    class _CheckPartFails(dict):
+        def __getitem__(self, key):
+            if key == "check":
+                raise RuntimeError("the database went away")
+            return super().__getitem__(key)
+
+    monkeypatch.setattr(in_person, "LABELS", _CheckPartFails(in_person.LABELS))
+    logged = lambda: run(server.db.deleted_records.count_documents({"collection": "retail_sales"}))   # noqa: E731
+    with _buyer() as user:
+        before = logged()
+        failed = _refused(lambda: _schedule_split(user, [{"method": "cash", "amount": 20}, {"method": "check", "amount": 30}]), 503)
+        assert "not marked paid" in failed.detail
+        assert _income(user) == [], "the cash part's row is gone too"
+        assert run(server.db.bookings.count_documents({"client_id": user["client_id"], "video.paid": True})) == 0
+        assert logged() == before + 1, "its removal is on the deletion log"
+
+
 def test_the_parts_of_a_split_must_add_up_to_the_price(register_open):
     with _buyer() as user:
         short = _refused(lambda: _schedule_split(user, [{"method": "cash", "amount": 20}, {"method": "check", "amount": 25}]), 400)

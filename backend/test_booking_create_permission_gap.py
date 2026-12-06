@@ -104,6 +104,20 @@ def _today():
     return server.business_today().isoformat()
 
 
+def _next_open_daycare_day():
+    """Today, or the first day after it that daycare is open. A client can't
+    book a day the business is closed (staff can, with an override), so a
+    client booking "today" failed every Sunday."""
+    settings = run(server.get_settings())
+    closed_dates = set(settings.get("closed_dates") or [])
+    day = server.business_today()
+    for _ in range(14):
+        if not server._service_hours_for_date(settings, "daycare", day).get("closed") and day.isoformat() not in closed_dates:
+            return day.isoformat()
+        day += datetime.timedelta(days=1)
+    raise AssertionError("daycare is closed for the next two weeks in the test settings")
+
+
 def test_an_employee_without_booking_edit_cannot_create_a_walk_in():
     # _require_booking_edit fires before any dog/client lookup, so a
     # deliberately-bogus dog_id is enough to isolate the permission gate —
@@ -188,7 +202,7 @@ def test_a_client_can_still_book_their_own_dog_ungated_by_the_staff_matrix():
     booking_id = None
     try:
         r = _call("POST", "/bookings", client_user, {
-            "dog_id": dog["id"], "service_type": "daycare", "service_id": svc["id"], "date": _today(),
+            "dog_id": dog["id"], "service_type": "daycare", "service_id": svc["id"], "date": _next_open_daycare_day(),
         })
         assert r.status_code == 200, r.text
         booking_id = r.json()["id"]
@@ -204,7 +218,7 @@ def test_a_client_can_still_book_their_own_dog_ungated_by_the_staff_matrix():
         other_user = _mk_user("client", client_id=other_client["id"])
         try:
             r2 = _call("POST", "/bookings", other_user, {
-                "dog_id": other_dog["id"], "service_type": "daycare", "service_id": svc["id"], "date": _today(),
+                "dog_id": other_dog["id"], "service_type": "daycare", "service_id": svc["id"], "date": _next_open_daycare_day(),
             })
             assert r2.status_code == 400 and "waiver" in r2.text.lower(), r2.text
         finally:
