@@ -12,6 +12,7 @@ PREFIX = "/admin/photography/"
 ACTIONS = (
     "photo_session_status_changed", "photo_session_notes_edited", "photo_session_checklist_changed",
     "photo_session_questionnaire_saved",
+    "photo_fee_paid", "photo_fee_waived", "photo_fee_given_back",
     "photo_gallery_deadline_changed",
     "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
     "photo_gallery_removed",
@@ -28,6 +29,12 @@ def action_for(method: str, path: str) -> Optional[str]:
         return None
     tail = path.split(PREFIX, 1)[1].strip("/")
     if tail.startswith("sessions/"):
+        if tail.endswith("/fee/pay"):
+            return "photo_fee_paid"
+        if tail.endswith("/fee/waive"):
+            return "photo_fee_waived"
+        if tail.endswith("/fee/money-given-back"):
+            return "photo_fee_given_back"
         if tail.endswith("/stage"):
             return "photo_session_status_changed"
         if tail.endswith("/notes"):

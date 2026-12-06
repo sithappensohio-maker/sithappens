@@ -15,6 +15,7 @@ from typing import Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 SessionKind = Literal["studio", "seasonal", "puppy", "birthday", "multi_pet", "mini", "outdoor", "event", "custom"]
+PAY_ONLINE, PAY_AT_SESSION = "online", "at_session"
 KIND_LABELS = {
     "studio": "Studio portraits", "seasonal": "Seasonal portraits", "puppy": "Puppy portraits",
     "birthday": "Birthday portraits", "multi_pet": "Multiple-pet portraits", "mini": "Holiday mini session",
@@ -41,6 +42,9 @@ class PhotoServiceIn(BaseModel):
     # digital images"). Empty = the standard notice: images and prints are
     # sold separately.
     fee_includes: str = Field(default="", max_length=300)
+    # When the session fee is paid: "online" = a client pays to book (the time is
+    # held for a few minutes while they do); "at_session" = taken when they arrive.
+    pay_when: Literal["online", "at_session"] = "online"
     # "private" = staff can book it; clients are not offered it.
     visibility: Literal["public", "private"] = "public"
 
@@ -74,6 +78,10 @@ def buffers(service: Optional[dict]) -> Tuple[int, int]:
     """(minutes kept clear before, minutes kept clear after) a session of this service."""
     photo = of(service)
     return _minutes(photo.get("buffer_before_minutes")), _minutes(photo.get("buffer_after_minutes"))
+
+
+def pay_when(service: Optional[dict]) -> str:
+    return PAY_AT_SESSION if of(service).get("pay_when") == PAY_AT_SESSION else PAY_ONLINE
 
 
 def is_private(service: Optional[dict]) -> bool:

@@ -19,8 +19,13 @@ from typing import List, Optional
 from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from domains.photography import external_sales, galleries, questionnaire, sessions, studio_settings
+from domains.photography import external_sales, fee, fee_online, galleries, questionnaire, sessions, studio_settings
 from domains.photography.questionnaire import PhotoQuestionnaireIn
+from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
+
+
+class PhotoFeeWaiveIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=300)
 
 
 class PhotoStageIn(BaseModel):
@@ -85,7 +90,9 @@ class PhotoStudioSettingsIn(BaseModel):
 
 def register_photography_routes(*, api, server_globals: dict) -> dict:
     g = server_globals
+    fee_online.configure(server_globals=g)
     get_current_user = g["get_current_user"]
+    staff_only = g["require_employee_or_admin"]
     perm = g["require_admin_and_permission"]
     sessions_staff, gallery_staff = perm("photo_sessions"), perm("photo_galleries")
     finance_staff, settings_staff = perm("photo_finance"), perm("photo_settings")
@@ -93,10 +100,19 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     def _sees_links(user: dict) -> bool:
         return bool(g["_perms_for"](user).get("photo_galleries"))
 
+    def _need(user: dict, key: str) -> None:
+        if not g["_perms_for"](user).get(key):
+            raise HTTPException(status_code=403, detail=f"Missing permission: {key}")
+
+    async def _fee_view(booking_id: str, *, staff: bool) -> dict:
+        bookings, session_fee = await fee.load(g, booking_id)
+        return fee.view(session_fee, bookings, staff=staff)
+
     async def _session_view(booking_id: str, user: dict) -> dict:
         out = await sessions.detail(g, booking_id)
         out["galleries"] = await galleries.for_session(g, booking_id, with_link=_sees_links(user))
         out["questionnaire"] = await questionnaire.read(g, booking_id, user)
+        out["fee"] = await _fee_view(booking_id, staff=True)   # payment status, apart from the production status
         return out
 
     # ------------------------------------------------------------ sessions
@@ -104,6 +120,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     @api.get("/admin/photography/sessions")
     async def admin_photo_sessions(start: str = Query(...), end: str = Query(...), user: dict = Depends(sessions_staff)):
         """Every photography session between two dates."""
+        await fee.release_lapsed(g)   # unpaid holds that ran out leave the list
         return {"sessions": await sessions.listing(g, start, end)}
 
     @api.get("/admin/photography/sessions/production")
@@ -139,6 +156,53 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_session_deadline(booking_id: str, body: PhotoDeadlineIn, user: dict = Depends(sessions_staff)):
         await sessions.set_deadline(g, booking_id, body.deliver_by, user)
         return await _session_view(booking_id, user)
+
+    # ------------------------------------------------------ the session fee
+    #
+    # Taking money is its own permission (take_payments), as everywhere else:
+    # the person at the desk takes the fee without needing the studio screens.
+
+    @api.get("/admin/photography/sessions/{booking_id}/fee")
+    async def admin_photo_fee(booking_id: str, user: dict = Depends(staff_only)):
+        if not (g["_perms_for"](user).get("take_payments") or g["_perms_for"](user).get("photo_sessions")):
+            raise HTTPException(status_code=403, detail="Missing permission: take_payments or photo_sessions")
+        await fee.release_lapsed(g)
+        return await _fee_view(booking_id, staff=True)
+
+    @api.post("/admin/photography/sessions/{booking_id}/fee/pay")
+    async def admin_photo_fee_pay(booking_id: str, body: PhotoFeePayIn, user: dict = Depends(staff_only)):
+        """Take the session fee in person: cash, a check, Venmo, the card reader, or a split."""
+        _need(user, "take_payments")
+        done = await fee.pay(g, booking_id, user, tenders=body.parts(), workstation_id=body.workstation_id)
+        return {**await _fee_view(booking_id, staff=True),
+                "taken": {"amount": done["amount"], "change": done["change"], "receipt_id": done["receipt_id"],
+                          "pos_open_drawer_token": done["open_drawer_token"],
+                          "pos_print_receipt_token": done["print_receipt_token"]}}
+
+    @api.post("/admin/photography/sessions/{booking_id}/fee/waive")
+    async def admin_photo_fee_waive(booking_id: str, body: PhotoFeeWaiveIn, user: dict = Depends(staff_only)):
+        """No fee for this session. Giving a session away is a price decision."""
+        _need(user, "pricing")
+        await fee.waive(g, booking_id, user, body.reason)
+        return await _fee_view(booking_id, staff=True)
+
+    @api.post("/admin/photography/sessions/{booking_id}/fee/money-given-back")
+    async def admin_photo_fee_given_back(booking_id: str, body: PhotoFeePayIn, user: dict = Depends(staff_only)):
+        """Staff handed back what the app could not send back itself, for a cancelled session."""
+        _need(user, "take_payments")
+        done = await fee.give_back(g, booking_id, user, method=body.method, workstation_id=body.workstation_id)
+        return {**await _fee_view(booking_id, staff=True),
+                "given_back": {"amount": done["amount"], "pos_open_drawer_token": done["open_drawer_token"]}}
+
+    @api.get("/portal/photography/sessions/{booking_id}/fee")
+    async def portal_photo_fee(booking_id: str, user: dict = Depends(get_current_user)):
+        """A client's own session: what the fee is, whether it is paid, and how to pay it online."""
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        bookings, session_fee = await fee.load(g, booking_id)
+        if user["client_id"] not in [b.get("client_id") for b in bookings] + [b.get("bill_to_client_id") for b in bookings]:
+            raise HTTPException(status_code=404, detail="Photography session not found.")
+        return fee.view(session_fee, bookings, staff=False)
 
     # ------------------------------------------------------- questionnaire
 
@@ -233,6 +297,9 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_session_notes": admin_photo_session_notes,
         "admin_photo_session_checklist": admin_photo_session_checklist,
         "admin_photo_session_deadline": admin_photo_session_deadline,
+        "admin_photo_fee": admin_photo_fee, "admin_photo_fee_pay": admin_photo_fee_pay,
+        "admin_photo_fee_waive": admin_photo_fee_waive, "admin_photo_fee_given_back": admin_photo_fee_given_back,
+        "portal_photo_fee": portal_photo_fee,
         "photo_questionnaire_questions": photo_questionnaire_questions,
         "admin_photo_session_questionnaire": admin_photo_session_questionnaire,
         "portal_photo_questionnaire": portal_photo_questionnaire,

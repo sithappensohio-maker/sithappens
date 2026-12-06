@@ -93,6 +93,7 @@ from domains.video_sessions import clips as video_session_clips        # ...and 
 from domains.video_sessions import in_person as video_session_desk     # ...and one paid for at the desk (its receipt)
 from domains import photography as photography_domain                  # the Photography Studio: sessions, galleries, Pixieset sales
 from domains.photography import audit as photography_audit, service_fields as photo_service_fields, studio_settings as photo_studio_settings
+from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -1250,6 +1251,10 @@ class BookingOut(BaseModel):
     vaccine_booking_exception: Optional[str] = None
     no_show: Optional[bool] = None
     is_video_session: Optional[bool] = None   # a Video Help Session: a call, no dog on site (domains/video_sessions)
+    # A photography session whose fee is paid apart from the visit, and (while a
+    # client's pay-to-book session is unpaid) when its hold runs out (domains/photography/fee.py).
+    photo_fee_session: Optional[bool] = None
+    photo_hold_until: Optional[str] = None
     # Merchandise sold at this pickup, as its own Register sale — id, subtotal
     # and the tax on it. Declared here because BookingOut silently drops what
     # it does not declare, and the screen has to be able to show what was sold.
@@ -3522,7 +3527,8 @@ async def list_bookings(
         q["dog_id"] = dog_id
     # A video session a client has not paid for yet is a short hold on a time,
     # not a booking: it is on the Video Sessions screens until it is paid.
-    q["$nor"] = [{video_sessions_domain.FLAG: True, "status": "approved", **video_sessions_domain.UNPAID}]
+    q["$nor"] = [{video_sessions_domain.FLAG: True, "status": "approved", **video_sessions_domain.UNPAID},
+                 dict(photo_fee.UNPAID_HOLD)]   # ...and so is a photography session a client is still paying for
     # Admins + employees see all bookings (employees need this to run the
     # facility). Clients see only their own.
     if user.get("role") == "client":
@@ -4591,6 +4597,9 @@ async def _create_booking_impl(body: BookingIn, user: dict = Depends(get_current
     photo_before, photo_after = photo_service_fields.buffers(selected_service)
     if photo_before or photo_after:
         doc["buffer_before_minutes"], doc["buffer_after_minutes"] = photo_before, photo_after
+    # A session type with a fee of its own: no money on the booking, and a client's
+    # pay-to-book session starts confirmed with a short hold (domains/photography/fee.py).
+    photo_fee.stamp_new_booking(doc, selected_service, is_staff=is_staff)
     # NOTE: credits are no longer deducted at booking time or on approval —
     # they're only deducted at checkout (see check_out()). This makes credit
     # use predictable and prevents accidental deductions for bookings that get
@@ -4726,7 +4735,7 @@ async def _create_booking_impl(body: BookingIn, user: dict = Depends(get_current
     # Admin-created bookings (via Quick Check-in etc.) don't trigger an alert to themselves.
     # In bulk-create flows (recurring / multi-dates), this is suppressed and the
     # bulk endpoint sends ONE summary email after the loop.
-    if not is_staff and not _suppress_admin_booking_email.get():
+    if not is_staff and not _suppress_admin_booking_email.get() and not doc.get(photo_fee.HOLD):   # a hold: the owner is told once it is paid
         try:
             if doc.get("status") == "pending":
                 # Approval-required booking — the durable "needs your
@@ -4749,7 +4758,7 @@ async def _create_booking_impl(body: BookingIn, user: dict = Depends(get_current
     # this client's FIRST CHECKOUT — see check_out() below.
     try:
         booking_count = await _booking_count_anywhere({"client_id": client["id"]})
-        if booking_count == 1:
+        if booking_count == 1 and not doc.get(photo_fee.HOLD):   # not for a hold that may never be paid for
             await notify_admin_first_booking(doc, client)
     except Exception:
         pass
@@ -4757,7 +4766,10 @@ async def _create_booking_impl(body: BookingIn, user: dict = Depends(get_current
 
 async def create_booking(body: BookingIn, user: dict = Depends(get_current_user)):
     """Bookings-domain facade for the proven booking transaction implementation."""
-    return await bookings_domain_services.create_booking(body, user)
+    doc = await bookings_domain_services.create_booking(body, user)
+    if photo_fee.is_fee_session(doc):   # open (or re-price) the session's one fee
+        await photo_fee.ensure(globals(), await photo_sessions_domain.session_bookings(globals(), doc["id"]))
+    return doc
 
 
 @api.get("/admin/vaccine-cert-uploads")
@@ -5837,6 +5849,7 @@ async def reject_booking(booking_id: str, user: dict = Depends(require_admin)):
         raise await booking_guards.changed_refusal(db, booking_id, what="declined")
     booking["status"] = "rejected"
     await _flag_paid_addons_of_closed_booking(booking_id)
+    await photo_fee.after_closed(globals(), booking_id, user)   # a paid photography session fee goes back
     # Best-effort notification — approve already emails the client, reject
     # never did, leaving a declined request with no explanation.
     try:
@@ -5868,6 +5881,10 @@ async def cancel_booking(booking_id: str, forfeit: bool = False, user: dict = De
     finally:
         await _release_booking_financial_correction_guard(owner, keys, client_id, operation_id)
     await _flag_paid_addons_of_closed_booking(booking_id)
+    # The last booking of a photography session whose fee was paid: the money goes back.
+    photo_refund = await photo_fee.after_closed(globals(), booking_id, user)
+    if photo_refund and isinstance(out, dict):
+        out["refund"] = photo_refund   # tells the screen how the refund went
     return out
 
 
@@ -5904,6 +5921,9 @@ async def _cancel_booking_impl(booking_id: str, forfeit: bool, user: dict, undo_
             detail="This booking has already been financially closed. Use a refund or adjustment instead of cancelling it.",
         )
     await prepaid_sessions.refuse_cancel_if_taught(db, booking, client=user.get("role") == "client")   # audit #38
+    if forfeit and photo_fee.is_fee_session(booking):
+        raise HTTPException(status_code=409, detail="A photography session has no cancellation charge. Cancel it without one: "
+                                                    "if its fee was paid, the money goes back.")
     # Clients cannot trigger a charge — only staff can do that.
     if forfeit and user.get("role") == "client":
         raise HTTPException(status_code=403, detail="Only staff can issue a cancellation charge")
@@ -8380,7 +8400,8 @@ async def _build_tab_payment_receipt_payload(ledger_id: str) -> dict:
     if not row:
         # A video session paid at the desk has this same kind of receipt (what was
         # paid, how, change given) but no ledger row: it is not money toward a tab.
-        video_receipt = await video_session_desk.receipt_payload(globals(), ledger_id)
+        video_receipt = (await video_session_desk.receipt_payload(globals(), ledger_id)
+                         or await photo_fee.receipt_payload(globals(), ledger_id))   # ...and so has a photography session fee
         if video_receipt:
             return video_receipt
         raise HTTPException(status_code=404, detail="Ledger row not found")
@@ -9332,6 +9353,14 @@ async def _check_out_locked(
     use_credits = use_credits or prepaid
     if prepaid:   # no price override or extra amount on the session itself (add-ons are still priced)
         body = body.model_copy(update={"base_price": None, "additional_cash_charge": 0})
+    # A photography session's fee is paid apart from the visit (online, or at the
+    # desk), so the session itself is $0 here, like a session paid at a program
+    # sale. Refused while that fee is still owed. Add-ons are priced as usual.
+    if await photo_fee.at_checkout(globals(), booking):
+        body = body.model_copy(update={"base_price": None, "use_credits": False})
+        use_credits = False
+        update["actual_price"] = 0.0
+        update["photo_fee_paid_apart"] = True
     payer = friends_family.payer_id(booking)  # who pays — a friends & family group's payer; every price and charge below
     if payer != booking.get("client_id"):
         use_credits = False  # no prepaid credits on a friends & family visit (owner, first release)
@@ -35995,6 +36024,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
     "video_sessions": "Video Sessions",
+    "photography_sessions": "Photography Sessions",
     "before_app": "Income before the app",
     "refunds_reversals": "Refunds & reversals",
 }
@@ -36031,6 +36061,10 @@ def _finance_income_category(row: Dict[str, Any]) -> str:
         return "training_programs"
     if kind == "payment_plan_installment":
         return "payment_plans"
+    if kind == photo_fee.INCOME_KIND:
+        # A photography session's fee, paid online or at the desk (domains/photography/fee.py).
+        # Its own source_kind, so every read files it here whatever fields it projects.
+        return "photography_sessions"
     if kind in ("invoice_payment", "tab_payment", "stripe_online_payment"):
         # A Video Help Session's payment (online, or taken in person) is
         # written as a payment toward a service, and carries the session it
@@ -41780,6 +41814,9 @@ async def _validate_shop_refund_entitlements(order: dict, line_refunds: list[dic
         if kind == video_session_shop.KIND:  # not once the session is done
             await video_session_shop.assert_refundable(order, line)
             continue
+        if kind == photo_fee_online.KIND:  # not once the photographs have been taken
+            await photo_fee_online.assert_refundable(order, line)
+            continue
         for n in range(int(line.get("quantity") or 0)):
             ref = f"{_shop_inventory_ref(order['id'], line['item_id'])}:unit:{n}"
             lot = await db.credit_lots.find_one({"fulfillment_ref": ref}, {"_id": 0})
@@ -41935,6 +41972,8 @@ async def _apply_shop_refund_fulfillment(attempt: dict) -> None:
             await shop_booking_addons.revoke_line(order, line, attempt_id)
         elif kind == video_session_shop.KIND:
             await video_session_shop.revoke_line(order, line, attempt_id)
+        elif kind == photo_fee_online.KIND:
+            await photo_fee_online.revoke_line(order, line, attempt_id)
 
         await db.shop_orders.update_one(
             {"id": order["id"], "lines": {"$elemMatch": {"item_id": item_id, "refund_attempts_applied": {"$ne": attempt_id}}}},
@@ -42920,7 +42959,8 @@ async def _load_receipt_payload_and_client(kind: str, ref_id: str) -> tuple:
         client = await db.clients.find_one({"id": sale.get("client_id")}, {"_id": 0, "email": 1}) if sale.get("client_id") else None
     elif kind == "tab_payment":
         row = (await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
-               or await video_session_desk.receipt_owner(globals(), ref_id))   # ...or a video session paid at the desk
+               or await video_session_desk.receipt_owner(globals(), ref_id)   # ...or a video session paid at the desk
+               or await photo_fee.receipt_owner(globals(), ref_id))           # ...or a photography session fee
         if not row:
             raise HTTPException(status_code=404, detail="Ledger row not found")
         payload = await _build_tab_payment_receipt_payload(ref_id)
@@ -42950,7 +42990,8 @@ async def _receipt_owner_client_id(kind: str, ref_id: str) -> Optional[str]:
         doc = await db.pos_sales.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
     elif kind == "tab_payment":
         doc = (await db.payment_ledger.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
-               or await video_session_desk.receipt_owner(globals(), ref_id))
+               or await video_session_desk.receipt_owner(globals(), ref_id)
+               or await photo_fee.receipt_owner(globals(), ref_id))
     elif kind == "credit_pack":
         doc = await db.credit_lots.find_one({"id": ref_id}, {"_id": 0, "client_id": 1})
     elif kind == "shop_order":
@@ -45435,6 +45476,15 @@ async def _price_shop_cart(
             unit_price = priced["unit_price"]
             name = priced["name"]
             org_source = {}
+        elif cart_item.kind == photo_fee_online.KIND:
+            # A photography session's fee. Priced from that session, never
+            # from the cart; never discounted or taxed.
+            if is_guest or not client_id:
+                raise HTTPException(status_code=403, detail="Please sign in to pay for a photography session.")
+            priced = await photo_fee_online.price_line(client_id, cart_item.ref_id, qty)
+            unit_price = priced["unit_price"]
+            name = priced["name"]
+            org_source = {}
         elif cart_item.kind == "credit_pack":
             pack = await db.credit_packs.find_one(
                 {"id": cart_item.ref_id, "available_online": True, "active": True}, {"_id": 0},
@@ -45487,6 +45537,9 @@ async def _price_shop_cart(
             line["addon_plan"] = priced["plan"]   # exactly what was priced is what gets marked paid
         if cart_item.kind == video_session_shop.KIND:
             line["video_booking_id"] = priced["booking_id"]   # the session this payment confirms
+        if cart_item.kind == photo_fee_online.KIND:
+            line["photo_session_key"] = priced["session_key"]   # the photography session this payment settles
+            line["photo_booking_id"] = priced["booking_id"]
         if cart_item.kind == "training_program":
             # Phase 5 — frozen at pricing time so _apply_shop_payment never
             # re-reads the (possibly since-edited) program doc to decide
@@ -46356,6 +46409,8 @@ async def _apply_shop_payment(attempt: dict, session_obj: Optional[dict] = None)
                 await shop_booking_addons.fulfill_line(order, line)
             elif line["kind"] == video_session_shop.KIND:
                 await video_session_shop.fulfill_line(order, line)
+            elif line["kind"] == photo_fee_online.KIND:
+                await photo_fee_online.fulfill_line(order, line)
             elif line["kind"] == "credit_pack":
                 await _fulfill_shop_credit_pack_line(order, line)
             elif line["kind"] == "training_program" and line.get("fulfillment_kind") == "online_school":
@@ -61828,7 +61883,7 @@ globals().update(register_video_session_routes(api=api, server_globals=globals()
 # production status, customers' gallery links, Pixieset sales (domains/photography).
 from domains.photography.routes import (  # noqa: E402,F401
     PhotoChecklistIn, PhotoDeadlineIn, PhotoExternalSaleIn, PhotoGalleryEditIn, PhotoGalleryIn, PhotoNotesIn,
-    PhotoQuestionnaireIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
+    PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
 )
 globals().update(register_photography_routes(api=api, server_globals=globals()))
 

@@ -10,10 +10,12 @@ what the booking has no place for, in `photo_sessions`:
     deliver_by  the gallery's due date, when staff changed it
     timeline    what happened and who did it
 
+    fee         the session's one fee and whether it is settled (fee.py)
+
 `status_of` is the one place a session's status is worked out: the booking's
 own state until staff set a stage, then the stage. A cancelled or missed
-booking always wins. Money is never part of it: whether the fee is paid is
-read from the payment records, not from here.
+booking always wins. Money is never part of it: the fee has its own state
+(fee.state_of), kept apart, so "paid" and "edited" never mix.
 
 A session is one booking row, or every row of a multi-dog group (`key_of`).
 A row in `photo_sessions` is only written when staff change something; a
