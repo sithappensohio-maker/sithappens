@@ -830,7 +830,9 @@ def register_photo_special_routes(
                     if booked else
                     {"time": slot["time"], "date": day, "available": bool(slot.get("available"))}
                 )
-            out.append({"special": {"id": sp["id"], "name": sp["name"], "slug": sp.get("slug")},
+            out.append({"special": {"id": sp["id"], "name": sp["name"], "slug": sp.get("slug"),
+                                    # For Front Desk's "Sell photos": what the receipt calls it, and whether there is a price list yet.
+                                    "photos_title": sp.get("photos_title") or "", "packages": len(sp.get("photo_packages") or [])},
                         "date": day, "timeline": timeline, "booked_count": len(rows)})
         return {"date": day, "specials": out}
 

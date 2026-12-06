@@ -33,6 +33,8 @@ import ItemThumbnail from "../components/ItemThumbnail";
 import AdminBookingModal from "../components/AdminBookingModal";
 import WalkInModal from "../components/WalkInModal";
 import GuestDogModal from "../components/GuestDogModal";
+import SellPhotosModal from "../components/frontdesk/SellPhotosModal";
+import { loadPhotoSalesToday } from "../lib/photoDesk";
 import { friendsFamilyOn } from "../lib/friendsFamily";
 import PrintifyFulfillmentModal from "../components/PrintifyFulfillmentModal";
 import PrintifyStockDecisionModal from "../components/PrintifyStockDecisionModal";
@@ -190,6 +192,18 @@ export default function Pos({ onOpenShopManager } = {}) {
   // so the new pair is handed straight to the booking modal.
   const [walkInOpen, setWalkInOpen] = useState(false);
   const [walkInBooking, setWalkInBooking] = useState(null);
+  // "Sell photos" — only on a day with a Photo Special or an event, and only
+  // for staff who could open those screens anyway (the server asks for the
+  // same permission). It opens their own sale screen; see SellPhotosModal.
+  const canSellPhotos = can("manage_events");
+  const [photoPlaces, setPhotoPlaces] = useState([]);
+  const [sellPhotosOpen, setSellPhotosOpen] = useState(false);
+  useEffect(() => {
+    if (!canSellPhotos) return undefined;
+    let alive = true;
+    loadPhotoSalesToday().then((list) => { if (alive) setPhotoPlaces(list); }).catch(() => {});
+    return () => { alive = false; };
+  }, [canSellPhotos]);
   // Front Desk V2 — "Book a Service" quick action opens the SAME existing
   // AdminBookingModal used everywhere else, just without the check-in preset.
   const [bookServiceOpen, setBookServiceOpen] = useState(false);
@@ -1911,6 +1925,11 @@ export default function Pos({ onOpenShopManager } = {}) {
                                   sub="Not a client yet — nail trim, bath" onClick={() => setWalkInOpen(true)}
                                   testid="pos-quick-walk-in"/>
           )}
+          {canSellPhotos && photoPlaces.length > 0 && (
+            <FrontDeskQuickAction icon="fa-camera-retro" tone="teal" title="Sell Photos"
+                                  sub={photoPlaces.length === 1 ? `${photoPlaces[0].name} · today` : `${photoPlaces.length} photo events today`}
+                                  onClick={() => setSellPhotosOpen(true)} testid="pos-quick-sell-photos"/>
+          )}
           <FrontDeskQuickAction icon="fa-bag-shopping" tone="purple" title="Online Orders"
                                 sub="Manage pickups & fulfillment" onClick={() => toggleRegisterPanel("orders")}
                                 active={onlineOrdersOpen} badge={onlineOrdersUnseenCount}
@@ -3022,6 +3041,9 @@ export default function Pos({ onOpenShopManager } = {}) {
           onClose={() => setPrintifyStockDecision(null)}
           onConfirm={confirmPrintifyStockDecision}
         />
+      )}
+      {sellPhotosOpen && (
+        <SellPhotosModal places={photoPlaces} can={can} onClose={() => setSellPhotosOpen(false)} />
       )}
       {walkInOpen && (
         <WalkInModal

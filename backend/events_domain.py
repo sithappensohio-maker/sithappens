@@ -192,6 +192,18 @@ def _registration_closed(ev: dict) -> bool:
     return False
 
 
+def _business_day(raw: Any, tz) -> Optional[str]:
+    """The calendar day a stored moment falls on where the business is. An
+    event that starts at 7 PM in Ohio is stored as the next day in UTC."""
+    try:
+        when = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(tz).date().isoformat()
+
+
 def _receipt(reg: dict, *, duplicate: bool = False, email_sent: bool = False) -> dict:
     """What the person who registered gets back: their own registration only."""
     return {
@@ -474,9 +486,17 @@ def _row(reg: dict) -> dict:
 def register_events_routes(*, api, db, get_current_user, require_admin_and_permission,
                            enforce_rate_limit, client_ip, logger,
                            create_pos_sale=None, price_pos_cart=None, require_take_payments=None,
-                           pos_sale_model=None, pos_line_model=None, pos_tender_model=None) -> None:
+                           pos_sale_model=None, pos_line_model=None, pos_tender_model=None,
+                           business_today=None, business_tz=None) -> None:
     manage = require_admin_and_permission("manage_events")
     edit = require_admin_and_permission("edit_events")
+    if business_tz is None:
+        from zoneinfo import ZoneInfo
+        business_tz = ZoneInfo("America/New_York")
+
+    def _today() -> str:
+        """Today where the business is (the server's own date is UTC)."""
+        return (business_today() if business_today else datetime.now(business_tz).date()).isoformat()
 
     async def _optional_user(request: Request) -> Optional[dict]:
         """A signed-in client is a convenience, never a requirement: a bad or
@@ -735,6 +755,28 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
         for ev in events:
             out.append({**ev, "summary": await _summary(db, ev["id"]), "registration_closed": _registration_closed(ev)})
         return {"events": out}
+
+    # Registered before /admin/events/{event_id}, which would otherwise read
+    # "today" as an event id.
+    @api.get("/admin/events/today")
+    async def admin_events_today(date: str = Query(default=""), user: dict = Depends(manage)):
+        """Front Desk's "Sell photos": the events on today that sell photos.
+
+        An event is on today from the day it starts to the day it ends, by the
+        business's calendar. One with photos switched off is left out, because
+        an order for it would be refused. Names only: the sale itself still
+        goes through the event's own photo-order routes."""
+        day = (date or "").strip()[:10] or _today()
+        out = []
+        async for ev in db.events.find({}, {"_id": 0, "id": 1, "name": 1, "slug": 1, "start_at": 1, "end_at": 1,
+                                            "photos_enabled": 1, "photos_title": 1, "photo_packages": 1}).sort("start_at", 1):
+            first = _business_day(ev.get("start_at"), business_tz)
+            last = _business_day(ev.get("end_at"), business_tz) or first
+            if not first or not (first <= day <= last) or not ev.get("photos_enabled", True):
+                continue
+            out.append({"id": ev["id"], "name": ev.get("name") or "", "slug": ev.get("slug"),
+                        "photos_title": ev.get("photos_title") or "", "packages": len(ev.get("photo_packages") or [])})
+        return {"date": day, "events": out}
 
     @api.get("/admin/events/{event_id}")
     async def admin_get_event(event_id: str, user: dict = Depends(manage)):

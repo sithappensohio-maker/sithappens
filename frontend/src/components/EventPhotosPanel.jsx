@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { toast } from "sonner";
 import SharedEventGallery from "./photography/SharedEventGallery";
+import { afterDeskMoney } from "./video/VideoPayFields";
 
 export const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 export const TENDER_METHODS = [["cash", "Cash"], ["card", "Card"], ["check", "Check"], ["venmo", "Venmo"], ["paypal", "PayPal"], ["other", "Other"]];
@@ -192,6 +193,10 @@ function PaymentSheet({ base, order, onClose, onPaid }) {
       const tender = { method, amount: total, tendered_amount: method === "cash" ? received : null, notes: note.trim() || null };
       const { data } = await api.post(`${base}/photo-orders/${order.id}/checkout`, { tenders: [tender], idempotency_key: keyRef.current });
       toast.success(`Paid · receipt ${data.order.receipt_number}`);
+      // The same after-payment step as every other desk payment: the Register's
+      // numbers refresh, and where a register computer is set up the cash
+      // drawer opens (and the receipt prints, if Receipts is set to).
+      afterDeskMoney(data.pos);
       onPaid(data, change);
     } catch (ex) { setErr(formatErr(ex.response?.data?.detail) || "Payment didn't go through."); }
     setBusy(false);
@@ -395,14 +400,16 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
       {creating && <NewOrderSheet base={base} owner={owner} search={search} searchLabel={searchLabel} searchPlaceholder={searchPlaceholder} linkedLabel={linkedLabel}
                                   initial={creating === true ? null : creating} onClose={() => setCreating(false)}
                                   onCreated={(data) => { setCreating(false); apply(data); onOrdersChanged?.(); if (canPay) setPaying(data.order); }} />}
-      {paying && <PaymentSheet base={base} order={paying} onClose={() => setPaying(null)} onPaid={(data, change) => { setPaying(null); apply(data); if (change > 0) setLastChange(change); }} />}
+      {paying && <PaymentSheet base={base} order={paying} onClose={() => setPaying(null)} onPaid={(data, change) => { setPaying(null); apply(data); onOrdersChanged?.(); if (change > 0) setLastChange(change); }} />}
       {sending && <SendSheet base={base} order={sending} onClose={() => setSending(null)} onSent={(data) => { setSending(null); apply(data); }} />}
     </div>
   );
 }
 
-/* The event flavour: search the event's registrations to link the order. */
-export default function EventPhotosPanel({ event, can }) {
+/* The event flavour: search the event's registrations to link the order.
+   `EventPhotoOrders` is the orders on their own (Front Desk's "Sell photos"
+   uses it); `EventPhotosPanel` adds the event's shared gallery beneath. */
+export function EventPhotoOrders({ event, can }) {
   const search = useCallback(async (q) => {
     const { data } = await api.get(`/admin/events/${event.id}/registrations`, { params: { q, status: "registered" } });
     return (data.registrations || []).map((r) => ({
@@ -412,10 +419,16 @@ export default function EventPhotosPanel({ event, can }) {
     }));
   }, [event.id]);
   return (
+    <PhotoOrdersPanel owner={event} base={`/admin/events/${event.id}`} can={can} search={search}
+                      searchLabel="Find a registered household" searchPlaceholder="Name, phone, confirmation # or dog"
+                      linkedLabel="Linked to their registration" subtitle="Ring up at the booth, deliver within the week." />
+  );
+}
+
+export default function EventPhotosPanel({ event, can }) {
+  return (
     <div className="space-y-4">
-      <PhotoOrdersPanel owner={event} base={`/admin/events/${event.id}`} can={can} search={search}
-                        searchLabel="Find a registered household" searchPlaceholder="Name, phone, confirmation # or dog"
-                        linkedLabel="Linked to their registration" subtitle="Ring up at the booth, deliver within the week." />
+      <EventPhotoOrders event={event} can={can} />
       <SharedEventGallery base={`/admin/events/${event.id}`} comeWord="were checked in" />
     </div>
   );
