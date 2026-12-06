@@ -210,6 +210,24 @@ def test_one_fee_for_the_whole_session_and_each_extra_pet_adds_its_fee(sent):
         assert run(server.portal_photo_fee(second["id"], user))["state"] == "paid", "either dog's booking is the same session"
 
 
+def test_the_service_list_tells_the_booking_screen_how_the_fee_is_priced_paid_and_what_it_covers():
+    online, later = _service(), _service(pay_when="at_session", fee_includes="3 edited digital images")
+    plain = {"id": str(uuid.uuid4()), "slug": f"{TAG.lower()}-old-{uuid.uuid4().hex[:6]}", "name": f"{TAG} Old Style",
+             "service_type": "photography", "base_price": 80.0, "duration_minutes": 30, "active": True, "tag": TAG}
+    run(server.db.services.insert_one(dict(plain)))
+    with _family() as user:
+        listed = {s["id"]: s for s in run(server.list_services(user=user))}
+        fee = listed[online["id"]]["session_fee"]
+        assert (fee["base_price"], fee["included_pets"], fee["max_pets"], fee["extra_pet_fee"], fee["pay_when"], fee["hold_minutes"]) == \
+            (50.0, 1, 3, 15.0, "online", 15)
+        assert "not included" in fee["notice"] and "gallery" in fee["notice"]
+        assert listed[online["id"]]["payment"]["enforced"] is True and listed[online["id"]]["books_as"] == "approved"
+        at_session = listed[later["id"]]
+        assert at_session["session_fee"]["pay_when"] == "at_session" and at_session["payment"]["short"] == "Pay at your session"
+        assert "includes 3 edited digital images" in at_session["session_fee"]["notice"]
+        assert "session_fee" not in listed[plain["id"]], "a service with no session fields says nothing new"
+
+
 # ───────────────────────────── a hold that runs out
 
 def test_an_unpaid_hold_frees_its_time_when_it_runs_out_and_is_then_deleted():

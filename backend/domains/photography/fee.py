@@ -87,6 +87,45 @@ def is_fee_session(booking: Optional[dict]) -> bool:
     return bool((booking or {}).get(FLAG))
 
 
+STANDARD_NOTICE = ("The session fee covers your studio session, the photographer's time, editing and a private online "
+                   "gallery. Digital images, prints and other products are not included: you choose and buy those "
+                   "from your gallery afterwards.")
+
+
+def describe(service: Optional[dict]) -> Optional[dict]:
+    """What a booking screen says about a session type's fee, or None when the
+    service has no fee of its own. One answer for every screen: how it is
+    priced, when it is paid, and what the fee does and does not include."""
+    if not applies(service):
+        return None
+    photo = service_fields.of(service)
+    online = service_fields.pay_when(service) == service_fields.PAY_ONLINE and service_fields.fee_for(service, 1) > 0.005
+    includes = str(photo.get("fee_includes") or "").strip()
+    notice = STANDARD_NOTICE if not includes else (
+        f"The session fee includes {includes}. Anything else (more digital images, prints and other products) "
+        "is not included: you choose and buy it from your gallery afterwards.")
+    return {
+        "base_price": round(float((service or {}).get("base_price") or 0), 2),
+        "included_pets": int(photo.get("included_pets") or 1), "max_pets": service_fields.max_pets(service) or 1,
+        "extra_pet_fee": round(float(photo.get("extra_pet_fee") or 0), 2),
+        "pay_when": service_fields.PAY_ONLINE if online else service_fields.PAY_AT_SESSION,
+        "hold_minutes": HOLD_MINUTES if online else 0,
+        "notice": notice,
+        "cancellation_policy": str(photo.get("cancellation_policy") or "").strip(),
+        "prep_instructions": str(photo.get("prep_instructions") or "").strip(),
+        "location": str(photo.get("location") or "").strip(),
+        "gallery_delivery_days": photo.get("gallery_delivery_days"),
+        # The same shape as domains/payment_timing.describe, so a screen that reads `payment` needs no new case.
+        "payment": ({"timing": "pay_online", "short": "Pay online to book",
+                     "detail": "The session fee is paid online when you book. Your time is held for a few minutes while you pay.",
+                     "enforced": True, "collects_payment_during_booking": True}
+                    if online else
+                    {"timing": "at_dropoff", "short": "Pay at your session",
+                     "detail": "Nothing to pay now. The session fee is paid when you arrive.",
+                     "enforced": False, "collects_payment_during_booking": False}),
+    }
+
+
 def settled(fee: Optional[dict]) -> bool:
     return bool((fee or {}).get("paid") or (fee or {}).get("waived"))
 

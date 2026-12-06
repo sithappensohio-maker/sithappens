@@ -35381,6 +35381,13 @@ async def list_services(
         rules = _booking_flow_rules_for(settings, it.get("service_type") or "other", it.get("id"))
         booking_rules.project_service(it, rules, auto_approve=auto,
                                       payment=payment_timing.describe(rules.get("payment_timing")))
+        # A photography session type with a fee of its own says how it is priced and paid
+        # (domains/photography/fee.py). Paying online to book is what confirms it.
+        session_fee = photo_fee.describe(it)
+        if session_fee:
+            it["session_fee"], it["payment"] = session_fee, session_fee["payment"]
+            if session_fee["payment"]["enforced"]:
+                it["books_as"] = booking_rules.CONFIRMED
     return items
 
 
