@@ -103,7 +103,7 @@ function ServiceCard({ testId, selected, icon, label, summary, fullDesc, price, 
 // handed to the host via onFixBlock, which closes the wizard and opens the fix.
 const IN_WIZARD_FIXES = { pick_date: 2, pick_time: 2, edit_addons: 2, pick_service: 1 };
 
-export default function PortalBookWizard({ dogs, seed, onClose, onBooked, onFixBlock, fixActions }) {
+export default function PortalBookWizard({ dogs, seed, onClose, onBooked, onFixBlock, fixActions, onPhotoSession }) {
   useEditLock(true);
   // Sprint 110di-17 — Feature Visibility. Service options the admin has
   // disabled are filtered out of the picker entirely so clients can't even
@@ -903,7 +903,12 @@ export default function PortalBookWizard({ dogs, seed, onClose, onBooked, onFixB
             )}
             <div className="flex justify-end gap-2 pt-3">
               <PremiumButton variant="secondary" onClick={onClose}>Cancel</PremiumButton>
-              <PremiumButton variant="cyan" onClick={()=>setStep(2)} disabled={!serviceType || !dogId} data-testid="wiz-step1-next">
+              {/* A photography session with a fee of its own has more steps
+                  (questions, an agreement, paying to book): it is booked in its
+                  own screen, so this one hands it over instead of saving a
+                  booking that would only hold a time nobody was asked to pay for. */}
+              <PremiumButton variant="cyan" disabled={!serviceType || !dogId} data-testid="wiz-step1-next"
+                             onClick={()=>{ if (selectedCatalogService?.session_fee && onPhotoSession) onPhotoSession(selectedCatalogService); else setStep(2); }}>
                 Next <i className="fas fa-arrow-right"/>
               </PremiumButton>
             </div>

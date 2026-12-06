@@ -15,6 +15,8 @@ import PortalFilesSection from "../components/PortalFilesSection";
 import PortalGiftCards from "../components/PortalGiftCards";
 import IntakePortalSection from "../components/IntakePortalSection";
 import PortalBookWizard from "../components/PortalBookWizard";
+import PhotoSessionBooking from "../components/photography/PhotoSessionBooking";
+import { sessionBeingPaid } from "../lib/photoSessionFee";
 import HomeworkIncentivesPanel from "../components/HomeworkIncentivesPanel";
 import ClientTodayPanel from "../components/training/ClientTodayPanel";
 import PracticePanel from "../components/training/PracticePanel";
@@ -639,7 +641,7 @@ export default function Portal() {
   const [shopOpen, setShopOpen] = useState(() => {
     if (typeof window === "undefined") return false;
     const params = new URLSearchParams(window.location.search);
-    if (params.has("shop_order")) return true;
+    if (params.has("shop_order")) return !sessionBeingPaid();   // a photography session fee returns to the Photography page
     // Public no-account storefront (Phase 4) — a bare /shop or /shop/ path
     // now also opens the real authenticated Shop directly (ShopRouteGate in
     // App.js already resolved this visitor as authenticated before Portal
@@ -761,7 +763,12 @@ export default function Portal() {
   const [messagesUnread, setMessagesUnread] = useState(0);
   // Photography Phase 1 — dedicated full-screen Photography page, same
   // navigation-swap pattern as the full-screen Shop view below.
-  const [photographyOpen, setPhotographyOpen] = useState(false);
+  // Coming back from the card page after paying a photography session fee lands
+  // here (not in the Shop): the Photography page says how the payment went.
+  const [photographyOpen, setPhotographyOpen] = useState(() => (
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).has("shop_order") && !!sessionBeingPaid()));
+  // The photography session being booked (a service with a session fee), or null.
+  const [photoBookingFor, setPhotoBookingFor] = useState(null);
   // Focused Client Usability phase — secondary/optional portal features
   // (Shop, Credits/Prepaid Visits, Rewards, Referrals, Training history,
   // Homework, Files, Trivia) are collapsed by default under one "More"
@@ -884,7 +891,9 @@ export default function Portal() {
   // wizard. Use this anywhere the wizard could be opened so the sticky
   // mobile CTA, the desktop Book Now button, and any future entry point all
   // share a single source of truth — no second onboarding system.
-  const openBookingIfReady = useCallback(async () => {
+  const openBookingIfReady = useCallback(async (open) => {
+    // `open` (optional): what to open once the gate passes, instead of the
+    // booking wizard. Anything else passed here (a click event) is ignored.
     let live = setupStatus;
     try {
       const { data } = await api.get("/portal/setup-status");
@@ -904,6 +913,7 @@ export default function Portal() {
       // a `hidden` wrapper, and scrollIntoView on a display:none element is a
       // no-op, which is why this button used to do nothing but jump the page
       // to the top.
+      setPhotographyOpen(false);   // the checklist is on the main portal page
       setSetupExpanded(true);
       setSetupRefresh(n => n + 1);
       setBookingBlocked(live || null);
@@ -915,7 +925,8 @@ export default function Portal() {
       }, 60);
       return;
     }
-    setShowBookWizard(true);
+    if (typeof open === "function") open();
+    else setShowBookWizard(true);
   }, [setupStatus]);
   // Sprint 110cf — Reschedule request modal for prepaid program sessions
   const [rescheduleFor, setRescheduleFor] = useState(null);
@@ -1135,11 +1146,43 @@ export default function Portal() {
   // Photography Phase 1 — declared before the photographyOpen early-return
   // below (which references it) since `const` bindings aren't hoisted.
   const goPhotographyBookSession = (serviceId) => {
+    // A session type with a fee of its own is booked in its own screen
+    // (questions, agreement, paying to book), without leaving this page.
+    const feeSession = publicServices.find(s => s.id === serviceId && s.session_fee);
+    if (feeSession && dogs.length > 0) {
+      openBookingIfReady(() => setPhotoBookingFor(feeSession));
+      return;
+    }
     setRebookSeed({ service_type: "photography", service_id: serviceId || "" });
     setPhotographyOpen(false);
     if (dogs.length === 0) setDogModal({ open: true, dog: null });
     else openBookingIfReady();
   };
+  // A refused photography booking's fix-it button. Declared here, before the
+  // early returns, and so written with state setters only (see above).
+  const photoBookingFixActions = ["upload_vaccines", "sign_waiver", "request_evaluation", "pay_balance",
+    ...(sectionOn("messages") ? ["contact_us"] : [])];
+  const fixFromPhotoBooking = (action, block) => {
+    setPhotoBookingFor(null);
+    setPhotographyOpen(false);
+    if (action === "upload_vaccines") {
+      const dog = dogs.find(d => d.id === block?.dog_id) || dogs[0];
+      if (dog) setVaccineModal({ dog, vaccine: block?.vaccine || "rabies" });
+    } else if (action === "sign_waiver") setShowWaiver(true);
+    else if (action === "request_evaluation") setMeetGreetOpen(true);
+    else if (action === "contact_us") setMessagesOpen(true);
+    else if (action === "pay_balance") setTimeout(() => document.getElementById("portal-payments-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+  };
+  const photoBookingOverlay = photoBookingFor && (
+    <PhotoSessionBooking
+      service={photoBookingFor}
+      dogs={dogs}
+      onClose={() => setPhotoBookingFor(null)}
+      onBooked={loadAll}
+      onFixBlock={fixFromPhotoBooking}
+      fixActions={photoBookingFixActions}
+    />
+  );
 
   // Sprint 110di-3 — Old 3-step onboarding banner removed; the full setup
   // gating now lives in `PortalSetupChecklist`. Kept the `Hi <name>! Welcome`
@@ -1229,6 +1272,7 @@ export default function Portal() {
             onAskAboutPhotography={sectionOn("messages") ? (() => { setPhotographyOpen(false); setMessagesOpen(true); }) : null}
           />
         </div>
+        {photoBookingOverlay}
       </div>
     );
   }
@@ -2707,6 +2751,7 @@ export default function Portal() {
           seed={rebookSeed}
           onFixBlock={handleBookingFix}
           fixActions={bookingFixActions}
+          onPhotoSession={(svc)=>{ setShowBookWizard(false); setRebookSeed(null); setPhotoBookingFor(svc); }}
           onClose={()=>{ setShowBookWizard(false); setRebookSeed(null); }}
           onBooked={(info)=>{
             // Sprint 110di-29 — when the wizard wants to keep itself open on
@@ -2722,6 +2767,8 @@ export default function Portal() {
             }
           }} />
       )}
+
+      {photoBookingOverlay}
 
       {rescheduleFor && (
         <RescheduleRequestModal
