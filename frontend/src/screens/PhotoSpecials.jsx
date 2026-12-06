@@ -7,6 +7,7 @@ import { useConfirm } from "../lib/useConfirm";
 import { PhotoOrdersPanel } from "../components/EventPhotosPanel";
 import SharedEventGallery from "../components/photography/SharedEventGallery";
 import PhotoPackagesEditor, { fromPackageRows, toPackageRows } from "../components/PhotoPackagesEditor";
+import { fmtRosterDay, fmtTime, orderFillFromReservation, searchSpecialReservations } from "../lib/photoDesk";
 
 /**
  * Photo Specials admin — create a portrait event, then work it on the day.
@@ -84,18 +85,6 @@ function HoursGroup({ label, sub, days, testid, editing, setEditing, field, labe
     </div>
   );
 }
-
-const fmtRosterDay = (iso) => {
-  if (!iso) return "";
-  return new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-};
-
-const fmtTime = (hhmm) => {
-  if (!hhmm) return "";
-  const [h, m] = hhmm.split(":").map(Number);
-  const ampm = h >= 12 ? "PM" : "AM";
-  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, "0")} ${ampm}`;
-};
 
 /** How a special went, over all its days: the server's counts (reservations and photo orders), shown as they are. */
 export function SpecialStats({ stats }) {
@@ -191,22 +180,11 @@ export default function PhotoSpecials({ can }) {
   const orderFromReservation = (sp, r) => {
     setRoster(null);
     setOrdersFor(sp);
-    setStartOrder({ booking_id: r.booking_id, client_id: r.client_id || null, primary_contact: r.client_name || "",
-      email: r.client_email || "", phone: r.client_phone || "", dogs: [r.dog_name, r.other_dogs].filter(Boolean).join(", ") });
+    setStartOrder(orderFillFromReservation(r));
   };
 
-  const searchReservations = useCallback(async (q) => {
-    if (!ordersFor) return [];
-    const { data } = await api.get(`/admin/photo-specials/${ordersFor.id}/reservations`);
-    const term = q.toLowerCase();
-    return (data.reservations || [])
-      .filter((r) => r.status !== "cancelled" && `${r.client_name} ${r.dog_name} ${r.client_email} ${r.client_phone}`.toLowerCase().includes(term))
-      .map((r) => ({
-        id: r.booking_id, title: r.client_name || r.dog_name, tag: `${fmtRosterDay(r.date)} ${fmtTime(r.time)}`, sub: r.dog_name,
-        fill: { booking_id: r.booking_id, client_id: r.client_id || null, primary_contact: r.client_name || "",
-          email: r.client_email || "", phone: r.client_phone || "", dogs: r.dog_name || "" },
-      }));
-  }, [ordersFor]);
+  const searchReservations = useCallback(
+    async (q) => (ordersFor ? searchSpecialReservations(ordersFor.id, q) : []), [ordersFor]);
 
   const openRoster = async (sp, day = "") => {
     try {

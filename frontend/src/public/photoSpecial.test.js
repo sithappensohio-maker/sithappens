@@ -260,7 +260,11 @@ describe("photo orders on a special", () => {
 
   test("a reservation starts a prefilled order tied to its booking, and shows what was bought", () => {
     expect(adminSrc).toMatch(/data-testid=\{`photo-special-order-\$\{r\.booking_id\}`\}/);
-    expect(adminSrc).toMatch(/setStartOrder\(\{ booking_id: r\.booking_id/);
+    // The fill is shared with Front Desk's "Sell photos" (lib/photoDesk), so both start the same order.
+    expect(adminSrc).toMatch(/setStartOrder\(orderFillFromReservation\(r\)\)/);
+    const { orderFillFromReservation } = require("../lib/photoDesk");
+    expect(orderFillFromReservation({ booking_id: "b1", client_id: "c1", client_name: "Pat", client_email: "p@example.com", dog_name: "Rex" }))
+      .toEqual({ booking_id: "b1", client_id: "c1", primary_contact: "Pat", email: "p@example.com", phone: "", dogs: "Rex" });
     expect(adminSrc).toMatch(/\(r\.photo_orders \|\| \[\]\)\.map/);
   });
 

@@ -264,7 +264,8 @@ describe("photo booth", () => {
     expect(panel).toMatch(/api\.post\(`\$\{base\}\/photo-orders\/\$\{order\.id\}\/preview`\)/);
     expect(panel).toMatch(/api\.post\(`\$\{base\}\/photo-orders\/\$\{order\.id\}\/send`/);
     expect(panel).toMatch(/const canPay = !!can\?\.\("take_payments"\);/);
-    expect(TENDER_METHODS.map(([k]) => k)).toEqual(["cash", "card", "check", "venmo", "paypal", "other"]);
+    // "stripe_terminal" charges the card reader; "card" only records one taken another way.
+    expect(TENDER_METHODS.map(([k]) => k)).toEqual(["cash", "stripe_terminal", "check", "venmo", "paypal", "card", "other"]);
     expect(Object.keys(STATUS_META)).toEqual(["ordered", "paid", "ready", "sent", "refunded"]);
   });
   test("package labels read the way the flyer does", () => {

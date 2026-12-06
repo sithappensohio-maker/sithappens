@@ -12,9 +12,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { toast } from "sonner";
 import SharedEventGallery from "./photography/SharedEventGallery";
+import { afterDeskMoney } from "./video/VideoPayFields";
+import { useStripeTerminalCharge } from "../lib/useStripeTerminalCharge";
+import TerminalChargeControl from "./TerminalChargeControl";
 
 export const money = (n) => `$${Number(n || 0).toFixed(2)}`;
-export const TENDER_METHODS = [["cash", "Cash"], ["card", "Card"], ["check", "Check"], ["venmo", "Venmo"], ["paypal", "PayPal"], ["other", "Other"]];
+// "stripe_terminal" charges the card reader. "card" only records a card that
+// was taken some other way; it charges nothing.
+export const READER = "stripe_terminal";
+export const TENDER_METHODS = [["cash", "Cash"], [READER, "Card reader"], ["check", "Check"], ["venmo", "Venmo"], ["paypal", "PayPal"], ["card", "Card (other)"], ["other", "Other"]];
 export const STATUS_META = {
   ordered: { label: "Unpaid", tone: "orange" },
   paid: { label: "Paid", tone: "blue" },
@@ -166,7 +172,14 @@ function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, li
   );
 }
 
-/* ---------------- Payment ---------------- */
+/* ---------------- Payment ----------------
+   The card reader. Choosing "Card reader" charges the reader with the
+   Register's own routes (lib/useStripeTerminalCharge + TerminalChargeControl,
+   the same pair a dog's checkout uses). The moment the card goes through, the
+   charge is handed to the order's checkout, where the register sale re-checks
+   it with Stripe and uses it once. If the order can't be saved, the card is
+   STILL CHARGED: the sheet says so, stays open, and offers to save it again or
+   refund it. It never offers the reader a second time for the same order. */
 function PaymentSheet({ base, order, onClose, onPaid }) {
   const [method, setMethod] = useState("cash");
   const [tendered, setTendered] = useState("");
@@ -174,30 +187,82 @@ function PaymentSheet({ base, order, onClose, onPaid }) {
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [held, setHeld] = useState("");   // why a card that went through is not saved yet
   const keyRef = useRef(newKey());
+  const sending = useRef(false);          // a double tap must not send the same payment twice
+  const sentCharge = useRef("");          // the reader charge already handed to the server
+  const reader = useStripeTerminalCharge();
+  const phase = reader.charge?.phase || "";
+  const chargeId = reader.charge?.paymentIntentId || "";
   useEffect(() => {
     let alive = true;
     api.post(`${base}/photo-orders/${order.id}/preview`).then((r) => { if (alive) setPreview(r.data); }).catch((e) => { if (alive) setErr(formatErr(e.response?.data?.detail) || "Couldn't price this order."); });
     return () => { alive = false; };
   }, [base, order.id]);
   const total = preview?.total ?? 0;
+  const onReader = method === READER;
   const received = method === "cash" ? Number(tendered || 0) : total;
   const change = method === "cash" && received > total ? Math.round((received - total) * 100) / 100 : 0;
+
+  const checkout = async (tender, idempotencyKey) => {
+    const { data } = await api.post(`${base}/photo-orders/${order.id}/checkout`, { tenders: [tender], idempotency_key: idempotencyKey });
+    toast.success(`Paid · receipt ${data.order.receipt_number}`);
+    // The same after-payment step as every other desk payment: the Register's
+    // numbers refresh, and where a register computer is set up the cash
+    // drawer opens (and the receipt prints, if Receipts is set to).
+    afterDeskMoney(data.pos);
+    return data;
+  };
+
   const pay = async () => {
     setErr("");
     if (method === "cash" && received + 0.005 < total) { setErr("Cash received is less than the total."); return; }
     if (method === "other" && !note.trim()) { setErr("Say what the other payment was."); return; }
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     try {
-      const tender = { method, amount: total, tendered_amount: method === "cash" ? received : null, notes: note.trim() || null };
-      const { data } = await api.post(`${base}/photo-orders/${order.id}/checkout`, { tenders: [tender], idempotency_key: keyRef.current });
-      toast.success(`Paid · receipt ${data.order.receipt_number}`);
+      const data = await checkout({ method, amount: total, tendered_amount: method === "cash" ? received : null, notes: note.trim() || null }, keyRef.current);
       onPaid(data, change);
     } catch (ex) { setErr(formatErr(ex.response?.data?.detail) || "Payment didn't go through."); }
+    sending.current = false;
     setBusy(false);
   };
+
+  // A card that went through on the reader. The key is the charge's own id, so
+  // saving the same charge again can never make a second sale.
+  const saveCard = async (paymentIntentId) => {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true); setHeld("");
+    try {
+      const data = await checkout({ method: READER, amount: total, tendered_amount: null, notes: null, provider_ref: paymentIntentId }, `reader-${paymentIntentId}`);
+      reader.reset();
+      onPaid(data, 0);
+    } catch (ex) {
+      setHeld(ex.response ? (formatErr(ex.response.data?.detail) || "The order couldn't be marked paid.") : "The connection dropped before the answer came back.");
+    }
+    sending.current = false;
+    setBusy(false);
+  };
+  useEffect(() => {
+    if (phase !== "succeeded" || !chargeId || sentCharge.current === chargeId) return;
+    if (Math.abs(Number(reader.charge?.amount || 0) - total) > 0.005) return;   // the control asks to refund and charge the right amount
+    sentCharge.current = chargeId;
+    saveCard(chargeId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per charge that goes through
+  }, [phase, chargeId]);
+
+  // Closing must never walk away from a card that is mid-charge or charged.
+  const locked = phase === "waiting" || phase === "succeeded" || busy;
+  const close = async () => {
+    if (busy || phase === "succeeded") return;
+    if (phase === "waiting" && (await reader.cancel()) === "already_succeeded") return;   // it went through after all: it is saved above
+    onClose();
+  };
+
   return (
-    <Sheet title={`Take payment · ${order.order_number}`} icon="fa-cash-register" onClose={onClose} testid="photo-order-pay">
+    <Sheet title={`Take payment · ${order.order_number}`} icon="fa-cash-register" onClose={close} testid="photo-order-pay">
       <p className="text-[14px] text-shText">{order.primary_contact} · {order.package_name}{order.qty > 1 ? ` × ${order.qty}` : ""}</p>
       <div className="mt-3 bg-bgBase border border-bgHover rounded-xl p-3 space-y-1 text-[14px]" data-testid="photo-order-pay-breakdown">
         {preview ? (
@@ -208,10 +273,10 @@ function PaymentSheet({ base, order, onClose, onPaid }) {
           </>
         ) : <p className="text-shTextMuted">Pricing…</p>}
       </div>
-      <div className="mt-4 grid grid-cols-3 gap-2" data-testid="photo-order-methods">
+      <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2" data-testid="photo-order-methods">
         {TENDER_METHODS.map(([k, label]) => (
-          <button key={k} type="button" onClick={() => setMethod(k)} aria-pressed={method === k} data-testid={`photo-order-method-${k}`}
-                  className={`min-h-[48px] rounded-xl text-[13px] font-black uppercase tracking-widest border ${method === k ? "bg-shGreen text-bgHeader border-shGreen" : "bg-bgBase border-bgHover text-gray-300"}`}>{label}</button>
+          <button key={k} type="button" onClick={() => { setMethod(k); setErr(""); }} aria-pressed={method === k} disabled={locked} data-testid={`photo-order-method-${k}`}
+                  className={`min-h-[48px] rounded-xl text-[13px] font-black uppercase tracking-widest border disabled:opacity-50 ${method === k ? "bg-shGreen text-bgHeader border-shGreen" : "bg-bgBase border-bgHover text-gray-300"}`}>{label}</button>
         ))}
       </div>
       {method === "cash" && (
@@ -224,11 +289,37 @@ function PaymentSheet({ base, order, onClose, onPaid }) {
           {change > 0 && <p className="mt-2 text-[15px] font-black text-shGreen" data-testid="photo-order-change">Change due {money(change)}</p>}
         </div>
       )}
+      {method === "card" && (
+        <p className="mt-3 text-[13px] text-shTextMuted" data-testid="photo-order-card-note">
+          This records a card payment you have already taken. It does not charge the card reader: choose Card reader for that.
+        </p>
+      )}
       {method === "other" && <div className="mt-3"><label className={labelCls} htmlFor="po-note">What was it?</label><input id="po-note" value={note} onChange={(e) => setNote(e.target.value)} className={inputCls} data-testid="photo-order-pay-note" /></div>}
       {err && <div className="mt-3 text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="photo-order-pay-error">{err}</div>}
-      <button type="button" onClick={pay} disabled={busy || !preview} data-testid="photo-order-pay-submit" className="mt-4 w-full min-h-[56px] rounded-xl bg-shGreen text-bgHeader font-black text-[15px] uppercase tracking-widest disabled:opacity-50">
-        {busy ? "Charging…" : `Charge ${money(total)}`}
-      </button>
+      {onReader ? (
+        <div className="mt-4 space-y-3" data-testid="photo-order-reader">
+          {preview && total > 0
+            ? <TerminalChargeControl label="Charge the card" amount={total} charge={reader} testIdSuffix="photo"
+                                     notUsedWord="Not going ahead? Refund this to the card" />
+            : <p className="text-[13px] text-shTextMuted">{preview ? "Nothing is due on this order." : "Pricing…"}</p>}
+          {phase === "succeeded" && busy && (
+            <p className="text-[14px] font-black text-shGreen" data-testid="photo-order-reader-saving"><i className="fas fa-circle-notch fa-spin mr-1.5" />Card approved. Marking the order paid…</p>
+          )}
+          {held && phase === "succeeded" && !busy && (
+            <div className="rounded-xl border border-shOrange/50 bg-shOrange/10 p-3 text-[14px] text-shText space-y-2" role="alert" data-testid="photo-order-held">
+              <p className="font-black">The card was charged {money(total)}, but the order isn't marked paid yet.</p>
+              <p>{held}</p>
+              <p>The card has not been refunded. Don't charge it again: save the payment, or refund it with the link above.</p>
+              <button type="button" onClick={() => saveCard(chargeId)} data-testid="photo-order-save-again" className="min-h-[44px] px-4 rounded-xl bg-shGreen text-bgHeader font-black text-[12px] uppercase tracking-widest">Save the payment again</button>
+            </div>
+          )}
+          {phase !== "succeeded" && <p className="text-[12px] text-shTextMuted">Press the button, then have them tap, insert or swipe their card on the reader.</p>}
+        </div>
+      ) : (
+        <button type="button" onClick={pay} disabled={busy || !preview} data-testid="photo-order-pay-submit" className="mt-4 w-full min-h-[56px] rounded-xl bg-shGreen text-bgHeader font-black text-[15px] uppercase tracking-widest disabled:opacity-50">
+          {busy ? "Charging…" : method === "card" ? `Record ${money(total)}` : `Charge ${money(total)}`}
+        </button>
+      )}
       <p className="mt-2 text-[12px] text-shTextMuted text-center">Rings through the register like any sale: receipt, drawer, tax and P&L.</p>
     </Sheet>
   );
@@ -395,14 +486,16 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
       {creating && <NewOrderSheet base={base} owner={owner} search={search} searchLabel={searchLabel} searchPlaceholder={searchPlaceholder} linkedLabel={linkedLabel}
                                   initial={creating === true ? null : creating} onClose={() => setCreating(false)}
                                   onCreated={(data) => { setCreating(false); apply(data); onOrdersChanged?.(); if (canPay) setPaying(data.order); }} />}
-      {paying && <PaymentSheet base={base} order={paying} onClose={() => setPaying(null)} onPaid={(data, change) => { setPaying(null); apply(data); if (change > 0) setLastChange(change); }} />}
+      {paying && <PaymentSheet base={base} order={paying} onClose={() => setPaying(null)} onPaid={(data, change) => { setPaying(null); apply(data); onOrdersChanged?.(); if (change > 0) setLastChange(change); }} />}
       {sending && <SendSheet base={base} order={sending} onClose={() => setSending(null)} onSent={(data) => { setSending(null); apply(data); }} />}
     </div>
   );
 }
 
-/* The event flavour: search the event's registrations to link the order. */
-export default function EventPhotosPanel({ event, can }) {
+/* The event flavour: search the event's registrations to link the order.
+   `EventPhotoOrders` is the orders on their own (Front Desk's "Sell photos"
+   uses it); `EventPhotosPanel` adds the event's shared gallery beneath. */
+export function EventPhotoOrders({ event, can }) {
   const search = useCallback(async (q) => {
     const { data } = await api.get(`/admin/events/${event.id}/registrations`, { params: { q, status: "registered" } });
     return (data.registrations || []).map((r) => ({
@@ -412,10 +505,16 @@ export default function EventPhotosPanel({ event, can }) {
     }));
   }, [event.id]);
   return (
+    <PhotoOrdersPanel owner={event} base={`/admin/events/${event.id}`} can={can} search={search}
+                      searchLabel="Find a registered household" searchPlaceholder="Name, phone, confirmation # or dog"
+                      linkedLabel="Linked to their registration" subtitle="Ring up at the booth, deliver within the week." />
+  );
+}
+
+export default function EventPhotosPanel({ event, can }) {
+  return (
     <div className="space-y-4">
-      <PhotoOrdersPanel owner={event} base={`/admin/events/${event.id}`} can={can} search={search}
-                        searchLabel="Find a registered household" searchPlaceholder="Name, phone, confirmation # or dog"
-                        linkedLabel="Linked to their registration" subtitle="Ring up at the booth, deliver within the week." />
+      <EventPhotoOrders event={event} can={can} />
       <SharedEventGallery base={`/admin/events/${event.id}`} comeWord="were checked in" />
     </div>
   );
