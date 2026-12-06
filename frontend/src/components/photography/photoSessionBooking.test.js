@@ -219,3 +219,20 @@ test("a refused booking says why, and a time that was just taken sends them back
   expect(onFixBlock).toHaveBeenCalledWith("sign_waiver", { code: "waiver_unsigned", action: "sign_waiver" });
   close();
 });
+
+test("a seasonal session type only lets a client pick a day inside its dates, and says when it is offered", async () => {
+  const close = await open(service({ available_from: "2031-12-01", available_until: "2031-12-20", available_words: "Mon, Dec 1 to Sat, Dec 20" }));
+  await click("photo-book-pet-d1");
+  await click("photo-book-next");
+  expect(q("photo-book-date").getAttribute("min")).toBe("2031-12-01");
+  expect(q("photo-book-date").getAttribute("max")).toBe("2031-12-20");
+  expect(q("photo-book-season").textContent).toBe("This session is offered Mon, Dec 1 to Sat, Dec 20.");
+  close();
+  // One that is offered all year says nothing and starts today.
+  const again = await open();
+  await click("photo-book-pet-d1");
+  await click("photo-book-next");
+  expect(q("photo-book-season")).toBeNull();
+  expect(q("photo-book-date").getAttribute("max")).toBeNull();
+  again();
+});

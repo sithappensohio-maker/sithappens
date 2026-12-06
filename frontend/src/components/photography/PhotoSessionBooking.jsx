@@ -53,7 +53,11 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
   // In a sentence: "Bella", "Bella and Arlo", "Bella, Arlo and Coco".
   const petsInWords = pets.length <= 1 ? petNames
     : `${pets.slice(0, -1).map((d) => d.name).join(", ")} and ${pets[pets.length - 1].name}`;
-  const maxDate = service?.booking_flow?.max_advance_days ? addDaysISO(todayISO(), Number(service.booking_flow.max_advance_days)) : "";
+  const farthest = service?.booking_flow?.max_advance_days ? addDaysISO(todayISO(), Number(service.booking_flow.max_advance_days)) : "";
+  // A seasonal session type is only offered between its own two days (the server refuses any other).
+  const season = service?.session_fee || {};
+  const minDate = season.available_from && season.available_from > todayISO() ? season.available_from : todayISO();
+  const maxDate = [farthest, season.available_until].filter(Boolean).sort()[0] || "";
 
   const loadAgreements = () => api.get("/portal/agreements")
     .then(({ data }) => setAgreements((data?.agreements || []).filter((a) => a.required && !a.signed
@@ -216,8 +220,9 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
           <div className="space-y-4">
             <div>
               <label className={LABEL} htmlFor="photo-book-date">Pick a day</label>
-              <input id="photo-book-date" type="date" value={date} min={todayISO()} max={maxDate || undefined}
+              <input id="photo-book-date" type="date" value={date} min={minDate} max={maxDate || undefined}
                      onChange={(e) => { setDate(e.target.value); setTime(""); }} data-testid="photo-book-date" className={FIELD} />
+              {season.available_words && <p className="text-[13px] text-shTextMuted mt-1" data-testid="photo-book-season">This session is offered {season.available_words}.</p>}
             </div>
             {date && (
               <div>

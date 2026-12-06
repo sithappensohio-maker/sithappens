@@ -3936,6 +3936,10 @@ def _timed_booking_refusal(
     today = now_business.date()
     if explicit_start and start_local <= now_business:
         return ("time_in_past", "That time has already passed. Please pick a later time.", "pick_time")
+    # A seasonal photography session type is only offered between its own two days.
+    out_of_season = photo_service_fields.window_refusal(selected_service, req_date.isoformat())
+    if out_of_season:
+        return ("not_offered_then", out_of_season, "pick_date")
     if svc_rules.get("same_day") is False and req_date == today:
         return ("same_day_not_allowed", f"{service_type.title()} can't be booked for today online. Please pick tomorrow or later, or call Sit Happens about today.", "pick_date")
     label = (selected_service or {}).get("name") or service_type.title()
@@ -6258,9 +6262,9 @@ async def list_time_slots(
     svc_rules = _booking_flow_rules_for(settings, service_type, service_id)
     now_business = datetime.now(BUSINESS_TZ)
 
-    # Generate candidate slots: open → close every 30 min.
+    # Generate candidate slots: open → close every 30 min (every 15 for a short photography session type).
     candidates: List[Dict[str, Any]] = []
-    for total in range(open_min, close_min, 30):
+    for total in range(open_min, close_min, photo_service_fields.slot_step(selected, duration)):
         # Don't propose a slot whose end would land past closing.
         if total + duration > close_min:
             continue
@@ -35390,7 +35394,8 @@ async def list_services(
             it[booking_guards.VIDEO_SESSION_ONLY] = True
     if user.get("role") == "client":
         items = [it for it in items if not it.get("photo_special_only") and not it.get(booking_guards.VIDEO_SESSION_ONLY)
-                 and not photo_service_fields.is_private(it)]   # a private photography session type: staff book it
+                 and not photo_service_fields.is_private(it)   # a private photography session type: staff book it
+                 and not photo_service_fields.season_over(it, business_today().isoformat())]   # a seasonal one whose last day has gone
     # Sprint 110bv — when a client browses, rewrite catalog prices to their
     # locked-in legacy rates so the portal never shows the wrong price.
     if user.get("role") == "client" and user.get("client_id"):
@@ -35436,8 +35441,11 @@ async def list_eligible_addons(
 @api.get("/public/services")
 async def public_list_services():
     items = await db.services.find(
-        {"active": True, "$or": [{"is_addon": {"$ne": True}}, {"is_addon": {"$exists": False}}],
-         **booking_guards.NOT_PHOTO_SPECIAL_ONLY, **photo_service_fields.NOT_PRIVATE},
+        {"active": True, "is_addon": {"$ne": True},   # ($ne also matches a service with no such field)
+         **booking_guards.NOT_PHOTO_SPECIAL_ONLY, **photo_service_fields.NOT_PRIVATE,
+         # A seasonal photography session type whose last day has gone is no longer offered.
+         "$or": [{"photo.available_until": {"$in": [None, ""]}},
+                 {"photo.available_until": {"$gte": business_today().isoformat()}}]},
         {"_id": 0, "id": 1, "name": 1, "description": 1, "base_price": 1,
          "service_type": 1, "color": 1, "icon": 1, "duration_minutes": 1},
     ).sort("name", 1).to_list(500)

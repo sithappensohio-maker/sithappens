@@ -115,6 +115,9 @@ def describe(service: Optional[dict]) -> Optional[dict]:
         "prep_instructions": str(photo.get("prep_instructions") or "").strip(),
         "location": str(photo.get("location") or "").strip(),
         "gallery_delivery_days": photo.get("gallery_delivery_days"),
+        # A seasonal session type: the days a client can book it on ("" = always).
+        "available_from": service_fields.window(service)[0], "available_until": service_fields.window(service)[1],
+        "available_words": service_fields.window_words(service),
         # The same shape as domains/payment_timing.describe, so a screen that reads `payment` needs no new case.
         "payment": ({"timing": "pay_online", "short": "Pay online to book",
                      "detail": "The session fee is paid online when you book. Your time is held for a few minutes while you pay.",

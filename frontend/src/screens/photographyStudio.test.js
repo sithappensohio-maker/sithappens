@@ -193,10 +193,13 @@ test("session types list only real photography services and save in the server's
   await type("photo-type-price", "65");
   await type("photo-type-max-pets", "3");
   await type("photo-type-pay-when", "at_session");
+  await type("photo-type-from", "2031-12-01");      // a seasonal session: offered for these days only
+  await type("photo-type-until", "2031-12-20");
   await click("photo-type-save");
   const body = calls(api.post, "/services")[0][1];
   expect(body).toMatchObject({ name: "Puppy Portraits", base_price: 65, service_type: "photography", duration_minutes: 30 });
-  expect(body.photo).toMatchObject({ max_pets: 3, included_pets: 1, pay_when: "at_session", visibility: "public", gallery_delivery_days: null });
+  expect(body.photo).toMatchObject({ max_pets: 3, included_pets: 1, pay_when: "at_session", visibility: "public", gallery_delivery_days: null,
+    available_from: "2031-12-01", available_until: "2031-12-20" });
   close();
 });
 
@@ -243,6 +246,7 @@ test("the shapes sent for a session type and the sums shown for an order", () =>
   expect(body.name).toBe("Studio");
   expect(body.photo.included_pets).toBe(2);   // never more than the session takes
   expect(body.photo.gallery_delivery_days).toBe(10);
+  expect([body.photo.available_from, body.photo.available_until]).toEqual([null, null]);   // offered all year unless dates are set
   expect(body.color).toBe("#123456");
   expect(orderTotals({ gross: 120, discounts: 20, sales_tax: 7.25, costs: 30, fees: 4.5, refunds: 10 }))
     .toEqual({ income: 90, customer_paid: 107.25, net_proceeds: 62.75 });   // the same sums as the server

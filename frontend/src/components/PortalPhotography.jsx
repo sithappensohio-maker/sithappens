@@ -337,6 +337,7 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
                     </p>
                     {svc.duration_minutes ? <p className="text-[11px] text-shTextMuted uppercase tracking-widest">{svc.duration_minutes} min</p> : null}
                     {svc.session_fee?.payment?.short ? <p className="text-[12px] text-shTextMuted mt-1">{svc.session_fee.payment.short}</p> : null}
+                    {svc.session_fee?.available_words ? <p className="text-[12px] text-shTextMuted mt-1" data-testid={`photo-service-season-${svc.id}`}>Offered {svc.session_fee.available_words}</p> : null}
                   </div>
                 </div>
                 <PremiumButton variant="orange" onClick={() => onBookSession(svc.id)} className="mt-3 w-full justify-center" data-testid={`photography-book-package-${svc.id}`}>

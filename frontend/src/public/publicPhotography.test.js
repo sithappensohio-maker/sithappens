@@ -162,6 +162,7 @@ test("a signed-in client is offered booking, not sign-in words; the small helper
   expect(sessionFacts(OLDER, STUDIO).map((f) => f.text)).toEqual(["60 minutes", "Paid at your visit"]);
   expect(sessionFacts({ ...TYPE, session_fee: { ...FEE, gallery_delivery_days: 5, max_pets: 1, location: "" } }, STUDIO).map((f) => f.text))
     .toEqual(["30 minutes", "Pay online to book", "Private gallery in about 5 days"]);
+  expect(sessionFacts({ ...TYPE, session_fee: { ...FEE, available_words: "Mon, Dec 1 to Sat, Dec 20" } }, STUDIO)[0].text).toBe("Offered Mon, Dec 1 to Sat, Dec 20");
   expect(specialDates({ first_date: "2031-12-06", last_date: "2031-12-06" })).not.toMatch(/ to /);
   expect(specialDates(SPECIAL)).toMatch(/ to /);
 });

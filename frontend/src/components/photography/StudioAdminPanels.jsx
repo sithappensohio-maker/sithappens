@@ -137,6 +137,10 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
           <Field label="Who can book it"><select className={FIELD} value={form.photo.visibility} onChange={(e) => setPhoto("visibility", e.target.value)} data-testid="photo-type-visibility">
             <option value="public">Clients and staff</option><option value="private">Staff only (private)</option></select></Field>
         </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="photo-type-season">
+          <Field label="Offered from" hint="For a seasonal session: the first day a client can book it on. Empty = no start."><input className={FIELD} type="date" value={form.photo.available_from || ""} max={form.photo.available_until || undefined} onChange={(e) => setPhoto("available_from", e.target.value)} data-testid="photo-type-from" /></Field>
+          <Field label="Offered until" hint="The last day. After it, clients are no longer offered this session. Empty = all year."><input className={FIELD} type="date" value={form.photo.available_until || ""} min={form.photo.available_from || undefined} onChange={(e) => setPhoto("available_until", e.target.value)} data-testid="photo-type-until" /></Field>
+        </div>
         <Field label="Location"><input className={FIELD} value={form.photo.location} maxLength={160} onChange={(e) => setPhoto("location", e.target.value)} data-testid="photo-type-location" /></Field>
         <Field label="What the fee includes" hint="Leave empty for the standard notice: digital images and prints are sold separately. Fill in only if this session includes some, e.g. “3 edited digital images”.">
           <input className={FIELD} value={form.photo.fee_includes} maxLength={300} onChange={(e) => setPhoto("fee_includes", e.target.value)} data-testid="photo-type-includes" /></Field>
@@ -179,6 +183,9 @@ export function StudioSessionTypes() {
                 ? <StatusBadge tone="success">{s.session_fee.pay_when === "online" ? "Pays online to book" : "Pays at the session"}</StatusBadge>
                 : <StatusBadge tone="warning">Paid at check-out (no session fee yet)</StatusBadge>}
               {s.photo?.visibility === "private" && <StatusBadge tone="special">Staff only</StatusBadge>}
+              {s.session_fee?.available_words && (s.photo?.available_until && s.photo.available_until < todayISO()
+                ? <StatusBadge tone="error">Season over</StatusBadge>
+                : <StatusBadge tone="info">Offered {s.session_fee.available_words}</StatusBadge>)}
               {s.session_fee && <StatusBadge tone="info">Up to {s.session_fee.max_pets} pet{s.session_fee.max_pets === 1 ? "" : "s"}</StatusBadge>}
             </div>
           </div>

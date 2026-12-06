@@ -68,8 +68,10 @@ def cover_version(service: Optional[dict]) -> Optional[str]:
 async def page(g: dict) -> dict:
     db = g["db"]
     services = await db.services.find(_SHOWN, {"_id": 0}).sort([("base_price", 1), ("name", 1)]).to_list(100)
-    types = []
+    types, today = [], g["business_today"]().isoformat()
     for s in services:
+        if service_fields.season_over(s, today):
+            continue   # a seasonal session type whose last day has gone is no longer offered
         described = session_fee.describe(s)
         photo = service_fields.of(s)
         types.append({

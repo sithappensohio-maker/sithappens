@@ -10,9 +10,13 @@ blank them (audit #3: a form that doesn't know a field must not overwrite it).
 """
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal, Optional, Tuple
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
+
+from domains.bookings.blocks import pretty_date
 
 SessionKind = Literal["studio", "seasonal", "puppy", "birthday", "multi_pet", "mini", "outdoor", "event", "custom"]
 PAY_ONLINE, PAY_AT_SESSION = "online", "at_session"
@@ -47,6 +51,10 @@ class PhotoServiceIn(BaseModel):
     pay_when: Literal["online", "at_session"] = "online"
     # "private" = staff can book it; clients are not offered it.
     visibility: Literal["public", "private"] = "public"
+    # A seasonal session type: the first and last day a client can book a
+    # session ON (either may be empty). Staff can still book outside them.
+    available_from: Optional[str] = Field(default=None, max_length=10)
+    available_until: Optional[str] = Field(default=None, max_length=10)
 
 
 def clean(photo: Optional[dict], service_type: Optional[str]) -> Optional[dict]:
@@ -58,6 +66,14 @@ def clean(photo: Optional[dict], service_type: Optional[str]) -> Optional[dict]:
         out[field] = str(out.get(field) or "").strip()
     out["included_pets"] = min(int(out["included_pets"]), int(out["max_pets"]))
     out["extra_pet_fee"] = round(float(out.get("extra_pet_fee") or 0), 2)
+    for field, what in (("available_from", "The first day it is offered"), ("available_until", "The last day it is offered")):
+        raw = str(out.get(field) or "").strip()
+        try:
+            out[field] = date.fromisoformat(raw).isoformat() if raw else None
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"{what} must be a date like 2026-12-31.")
+    if out["available_from"] and out["available_until"] and out["available_until"] < out["available_from"]:
+        raise HTTPException(status_code=422, detail="The last day it is offered can't be before the first day.")
     return out
 
 
@@ -113,3 +129,41 @@ def fee_for(service: Optional[dict], pets: int) -> float:
         included = 1
     extra = max(0, int(pets) - included) * float(photo.get("extra_pet_fee") or 0)
     return round(base + extra, 2)
+
+
+# ───────────────────────────────────────────── a seasonal session type's dates
+
+def window(service: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
+    """(first day, last day) a client can book a session of this service on. Either may be None."""
+    photo = of(service)
+    return (str(photo.get("available_from") or "") or None, str(photo.get("available_until") or "") or None)
+
+
+def window_words(service: Optional[dict]) -> str:
+    """"Dec 1 to Dec 20", "from Dec 1", "until Dec 20", or "" when it is always offered."""
+    first, last = window(service)
+    if first and last:
+        return pretty_date(first) if first == last else f"{pretty_date(first)} to {pretty_date(last)}"
+    return f"from {pretty_date(first)}" if first else f"until {pretty_date(last)}" if last else ""
+
+
+def window_refusal(service: Optional[dict], day: str) -> Optional[str]:
+    """Why a client can't book this service on `day`, in a sentence; None when they can."""
+    first, last = window(service)
+    if (first and day < first) or (last and day > last):
+        name = (service or {}).get("name") or "This session"
+        return f"{name} is offered {window_words(service)}. Please pick a day in that time."
+    return None
+
+
+def season_over(service: Optional[dict], today: str) -> bool:
+    """Its last day has gone: clients are no longer offered it."""
+    last = window(service)[1]
+    return bool(last) and last < today
+
+
+def slot_step(service: Optional[dict], duration: int) -> int:
+    """How far apart the start times offered for this service are. A short
+    session type (a 15-minute mini) is offered every 15 minutes, so half the
+    day is not left empty between them; everything else keeps the half hour."""
+    return 15 if of(service) and 0 < int(duration or 0) <= 15 else 30

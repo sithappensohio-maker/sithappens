@@ -43,6 +43,7 @@ export function sessionFacts(type, studio) {
   const fee = type.session_fee;
   const days = Number(fee?.gallery_delivery_days || studio?.gallery_days || 0);
   return [
+    fee?.available_words ? { icon: "fa-calendar-days", text: `Offered ${fee.available_words}` } : null,
     type.duration_minutes ? { icon: "fa-clock", text: `${type.duration_minutes} minutes` } : null,
     fee && fee.max_pets > 1 ? { icon: "fa-paw", text: `Up to ${fee.max_pets} pets` } : null,
     fee ? { icon: "fa-credit-card", text: fee.payment?.short || "" } : { icon: "fa-credit-card", text: "Paid at your visit" },

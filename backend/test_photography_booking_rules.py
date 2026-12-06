@@ -56,8 +56,12 @@ def family():
         run(server.db.dogs.insert_one(dict(dog)))
         dogs.append(dog)
     yield {"client_id": cid, "dogs": dogs, "user": {"id": f"u-{cid}", "role": "client", "client_id": cid, "name": "Dana"}}
+    keys = [b.get("group_id") or b["id"] for b in run(server.db.bookings.find({"client_id": cid}, {"_id": 0, "id": 1, "group_id": 1}).to_list(500))]
+    run(server.db.photo_sessions.delete_many({"session_key": {"$in": keys}}))          # a fee session's fee, and its emails
+    run(server.db.notification_log.delete_many({"session_key": {"$in": keys}}))
+    run(server.db.email_outbox.delete_many({"on_success.meta.session_key": {"$in": keys}}))
     run(server.db.bookings.delete_many({"client_id": cid}))
-    for coll in ("dogs", "clients", "services"):
+    for coll in ("dogs", "clients", "services", "waiver_signatures"):
         run(server.db[coll].delete_many({"tag": TAG}))
 
 
@@ -157,3 +161,66 @@ def test_a_private_session_type_is_booked_by_staff_only(family):
     err = _refused(lambda: _book(family["dogs"][0], private, day, "10:00", user=family["user"]), "service_not_online")
     assert "isn't booked online" in err.detail
     assert _book(family["dogs"][0], private, day, "10:00")["service_id"] == private["id"]
+
+
+def test_a_seasonal_session_type_is_only_booked_by_clients_inside_its_dates(family):
+    first, last, after = _open_day(), _open_day(), _open_day()
+    seasonal = _service("Holiday Mini", available_from=first, available_until=last)
+    dog, client = family["dogs"][0], family["user"]
+    run(server.db.waiver_signatures.insert_one({"id": f"{TAG}-w-{uuid.uuid4().hex[:8]}", "client_id": family["client_id"],
+                                                "waiver_version": 99, "signed_at": server.now_iso(), "tag": TAG}))
+    about = server.photo_fee.describe(seasonal)
+    assert (about["available_from"], about["available_until"]) == (first, last) and " to " in about["available_words"]
+
+    err = _refused(lambda: _book(dog, seasonal, after, "10:00", user=client), "not_offered_then")
+    assert "Holiday Mini is offered" in err.detail and err.block["action"] == "pick_date"
+    assert run(server.db.bookings.count_documents({"client_id": family["client_id"], "date": after})) == 0
+    # The time picker greys the same day the booking refuses (one rule for both).
+    off = run(server.list_time_slots(date_str=after, service_type="photography", duration=None, service_id=seasonal["id"], user=client))
+    assert off["slots"] and not any(s["available"] for s in off["slots"]) and {s["blocked_by"] for s in off["slots"]} == {"not_offered_then"}
+    on = run(server.list_time_slots(date_str=last, service_type="photography", duration=None, service_id=seasonal["id"], user=client))
+    assert any(s["available"] for s in on["slots"])
+    assert _book(dog, seasonal, last, "10:00", user=client)["date"] == last
+    # Staff can still book outside the dates (a reshoot, a favour).
+    assert _book(family["dogs"][1], seasonal, after, "10:00")["date"] == after
+
+
+def test_a_seasonal_session_type_whose_last_day_has_gone_is_no_longer_offered(family):
+    yesterday = (server.business_today() - dt.timedelta(days=1)).isoformat()
+    over = _service("Last Year's Mini", available_from="2020-11-01", available_until=yesterday)
+    running = _service("Still Running", available_until=server.business_today().isoformat())
+    as_client = {s["id"] for s in run(server.list_services(user=family["user"]))}
+    assert over["id"] not in as_client and running["id"] in as_client
+    assert over["id"] in {s["id"] for s in run(server.list_services(user=ADMIN))}, "the owner still sees it, to reuse next year"
+    on_website = {s["id"] for s in run(server.public_list_services())}
+    assert over["id"] not in on_website and running["id"] in on_website
+    page = {t["id"] for t in run(server.public_photography_page())["session_types"]}
+    assert over["id"] not in page and running["id"] in page
+
+
+def test_the_dates_of_a_seasonal_session_type_are_checked_when_it_is_saved():
+    clean = lambda **kw: service_fields.clean(service_fields.PhotoServiceIn(**kw).model_dump(), "photography")  # noqa: E731
+    assert (clean()["available_from"], clean()["available_until"]) == (None, None)
+    assert clean(available_from="2031-12-01", available_until="")["available_from"] == "2031-12-01"
+    for bad, words in (({"available_from": "soon"}, "must be a date"),
+                       ({"available_from": "2031-12-20", "available_until": "2031-12-01"}, "can't be before")):
+        with pytest.raises(HTTPException) as err:
+            clean(**bad)
+        assert err.value.status_code == 422 and words in err.value.detail
+    assert service_fields.window_words({"photo": {"available_from": "2031-12-01"}}).startswith("from ")
+    assert service_fields.window_words({"photo": {}}) == ""
+
+
+def test_a_fifteen_minute_session_type_is_offered_every_fifteen_minutes(family):
+    mini, plain, legacy = _service("Quick Mini", minutes=15, max_pets=1), _service("Half Hour", max_pets=1), _service("Old Fifteen", minutes=15)
+    day = _open_day()
+    times = list(_slots(mini, day))
+    assert {"10:00", "10:15", "10:30", "10:45"} <= set(times)
+    assert "10:15" not in _slots(plain, day), "a half-hour session keeps the half hour"
+    assert "10:15" not in _slots(legacy, day), "a service with no photography fields is unchanged"
+    # Back to back at 15 minutes, and the grid shows the one that is taken.
+    arlo, bella = family["dogs"][:2]
+    _book(arlo, mini, day, "10:15")
+    assert _book(bella, mini, day, "10:30")["time"] == "10:30"
+    grid = _slots(mini, day)
+    assert (grid["10:00"], grid["10:15"], grid["10:30"], grid["10:45"]) == (True, False, False, True)

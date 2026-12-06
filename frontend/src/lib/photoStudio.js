@@ -45,7 +45,7 @@ export const blankSessionType = () => ({
   name: "", description: "", base_price: 50, duration_minutes: 30, active: true,
   photo: { session_kind: "studio", included_pets: 1, max_pets: 1, extra_pet_fee: 0, buffer_before_minutes: 0,
     buffer_after_minutes: 0, location: "", gallery_delivery_days: "", cancellation_policy: "", prep_instructions: "",
-    fee_includes: "", pay_when: "online", visibility: "public" },
+    fee_includes: "", pay_when: "online", visibility: "public", available_from: "", available_until: "" },
 });
 
 // What is sent to PUT/POST /services for a session type: the service's own
@@ -81,6 +81,9 @@ export function sessionTypeBody(form, existing = null) {
       fee_includes: String(p.fee_includes || "").trim(),
       pay_when: p.pay_when === "at_session" ? "at_session" : "online",
       visibility: p.visibility === "private" ? "private" : "public",
+      // A seasonal session type: the first and last day a client can book it on (empty = all year).
+      available_from: p.available_from || null,
+      available_until: p.available_until || null,
     },
   };
 }
