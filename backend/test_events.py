@@ -13,6 +13,7 @@ Covers the contract the public page, the door and the owner rely on:
   * permission: read_only staff and clients are refused everywhere admin.
 """
 import csv
+import datetime as dt
 import io
 import uuid
 
@@ -27,6 +28,15 @@ from _test_loop import run
 TAG = "TEST_EVENTS"
 _http = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test")
 SLUG = "trunk-or-treat-2026"
+# The seeded event is on a real date (24 October 2026), and registration closes
+# when an event ends. So every test here that registers someone started failing
+# the day after it. These tests are about registering for an event that is still
+# ahead, so the test database's copy is moved a month ahead for this file and
+# put back afterwards. (An event that HAS ended closing registration is pinned
+# on its own, in test_event_registration_after_end.py.)
+_AHEAD = (dt.datetime.now(server.BUSINESS_TZ) + dt.timedelta(days=30)).replace(minute=0, second=0, microsecond=0)
+START_AT = _AHEAD.replace(hour=14).isoformat()
+END_AT = _AHEAD.replace(hour=17).isoformat()
 
 
 def _email():
@@ -50,12 +60,16 @@ def _payload(email, **over):
 def _module_setup_and_cleanup():
     run(events_domain.ensure_events_indexes(server.db))
     run(events_domain.seed_default_events(server.db))
+    seeded = events_domain.TRUNK_OR_TREAT_2026
+    run(server.db.events.update_one({"slug": SLUG}, {"$set": {"start_at": START_AT, "end_at": END_AT}}))
     yield
     ev = run(server.db.events.find_one({"slug": SLUG}, {"_id": 0, "id": 1}))
     if ev:
         run(server.db.event_registrations.delete_many({"event_id": ev["id"]}))
         run(server.db.event_counters.delete_many({"_id": {"$regex": f"^{ev['id']}:"}}))
-        run(server.db.events.update_one({"id": ev["id"]}, {"$set": {"registration_open": True, "published": True, "capacity": None}}))
+        run(server.db.events.update_one({"id": ev["id"]}, {"$set": {
+            "registration_open": True, "published": True, "capacity": None,
+            "start_at": seeded["start_at"], "end_at": seeded["end_at"]}}))
     run(server.db.event_photo_orders.delete_many({"event_id": ev["id"]}) if ev else None)
     run(server.db.pos_products.delete_many({"event_photo_package.event_id": ev["id"]}) if ev else None)
     run(server.db.cash_drawer_sessions.delete_many({"opened_by": TAG}))
@@ -113,7 +127,9 @@ def test_seeded_event_is_public_and_exposes_nothing_about_attendees():
     ev = r.json()["event"]
     assert ev["name"] == "Sit Happens Doggy Trunk or Treat + Dog Costume Contest"
     assert ev["admission"] == "free" and ev["registration_closed"] is False
-    assert ev["start_at"].startswith("2026-10-24T14:00")
+    assert ev["start_at"] == START_AT and ev["end_at"] == END_AT
+    # What is seeded on a new server is still the real event's own date.
+    assert events_domain.TRUNK_OR_TREAT_2026["start_at"].startswith("2026-10-24T14:00")
     assert "adopt" not in (ev["description"] + " ".join(h["title"] + h.get("body", "") for h in ev["highlights"])).lower()
     for private in ("registrations", "registration_count", "confirmation_prefix", "capacity"):
         assert private not in ev
