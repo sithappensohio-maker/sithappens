@@ -267,7 +267,9 @@ async def pay(g: dict, booking_id: str, user: dict, *, tenders: Optional[List[di
                 })
         except Exception as exc:
             # No income row means no record of the money: take the "paid" back so nothing is half done.
-            await db.retail_sales.delete_many({"video_booking_id": booking_id, "video_receipt_id": receipt_id})
+            # Through the deletion log, like every hard delete of a backed-up record: a backup taken in
+            # the moment between a split's first row and this must not bring that row back as income.
+            await deletion_log.delete_many(db, "retail_sales", {"video_booking_id": booking_id, "video_receipt_id": receipt_id})
             await db.bookings.update_one(
                 {"id": booking_id, "video.paid_in_person.ref": income_ref(booking_id)},
                 {"$set": {"video.paid": False}, "$unset": {"video.paid_at": "", "video.paid_amount": "", "video.paid_in_person": ""}})
