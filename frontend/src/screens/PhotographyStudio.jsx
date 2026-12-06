@@ -10,6 +10,7 @@ import AdminTable from "../components/admin/AdminTable";
 import AdminMobileCard from "../components/admin/AdminMobileCard";
 import PremiumButton from "../components/premium/PremiumButton";
 import StatusBadge from "../components/premium/StatusBadge";
+import StudioReport from "../components/photography/StudioReport";
 import StudioSessionPage from "../components/photography/StudioSessionPage";
 import { StudioSales, StudioSessionTypes, StudioSettings } from "../components/photography/StudioAdminPanels";
 
@@ -22,6 +23,7 @@ import { StudioSales, StudioSessionTypes, StudioSettings } from "../components/p
  *   Overview     the day at a glance, and what is waiting
  *   Sessions     every session between two dates
  *   Production   photographed, gallery not delivered yet
+ *   Reports      sessions, galleries and (for those allowed) money for a period
  *   Session Types / Pixieset Sales / Settings   for those allowed
  *
  * Opening a session shows its own page (StudioSessionPage) over the list.
@@ -199,6 +201,7 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
     { key: "overview", label: "Overview", icon: "fa-gauge", accent: "orange", testid: "photo-studio-tab-overview" },
     { key: "sessions", label: "Sessions", icon: "fa-camera-retro", accent: "cyan", testid: "photo-studio-tab-sessions" },
     { key: "production", label: "Production", icon: "fa-wand-magic-sparkles", accent: "purple", testid: "photo-studio-tab-production" },
+    { key: "reports", label: "Reports", icon: "fa-chart-column", accent: "lime", testid: "photo-studio-tab-reports" },
     ...(can("photo_settings") ? [{ key: "types", label: "Session Types", icon: "fa-tags", accent: "orange", testid: "photo-studio-tab-types" }] : []),
     ...(can("photo_finance") ? [{ key: "sales", label: "Pixieset Sales", icon: "fa-dollar-sign", accent: "lime", testid: "photo-studio-tab-sales" }] : []),
     ...(can("photo_settings") ? [{ key: "settings", label: "Settings", icon: "fa-sliders", accent: "cyan", testid: "photo-studio-tab-settings" }] : []),
@@ -217,6 +220,7 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
         {current === "overview" && <Overview can={can} refresh={refresh} onOpen={setOpenId} onGo={setSection} onNewSession={onNewSession} onOpenCalendar={onOpenCalendar} />}
         {current === "sessions" && <Sessions refresh={refresh} onOpen={setOpenId} />}
         {current === "production" && <Production refresh={refresh} onOpen={setOpenId} />}
+        {current === "reports" && <StudioReport refresh={refresh} onOpen={setOpenId} onGo={setSection} />}
         {current === "types" && <StudioSessionTypes />}
         {current === "sales" && <StudioSales />}
         {current === "settings" && <StudioSettings />}

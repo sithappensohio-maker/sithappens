@@ -4,11 +4,13 @@ import { api, formatErr } from "../../lib/api";
 import { shortDate } from "../../lib/bookingBlocks";
 import { PAY_WORDS, clientNames, feeBadge, money, petNames, statusTone, whenLabel } from "../../lib/photoStudio";
 import { usePromptDialog } from "../../lib/useConfirm";
+import { formatTime12 } from "../../lib/videoSessions";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
 import VideoTakePaymentModal from "../video/VideoTakePaymentModal";
 import StudioGalleries from "./StudioGalleries";
+import StudioMoveSession from "./StudioMoveSession";
 
 /**
  * One photography session: who, when, what they told us, whether the fee is
@@ -31,6 +33,26 @@ const EVENT_WORDS = { stage: "Status changed", fee_paid: "Fee paid", fee_waived:
   gallery_unpublished: "Gallery unpublished", gallery_removed: "Gallery removed", gallery_notified: "Customer emailed" };
 // The history never says "emailed" for an email that was only put in the queue.
 const notifiedWord = (d) => (d?.waiting ? "Email to the customer put in the queue" : d?.again ? "Customer emailed again" : "Customer emailed");
+// Emails about the session itself. Like a gallery's, one that is only waiting to go is never called "sent".
+const EMAILS = { session_confirmation_emailed: "Booking confirmation", session_reminder_emailed: "Reminder",
+  session_move_emailed: "New-time email", session_cancellation_emailed: "Cancellation email" };
+const dayTime = (day, time) => `${shortDate(day)}${time ? ` at ${formatTime12(time)}` : ""}`;
+/** What one line of the history says: [the bold words, the rest]. */
+export function eventWords(ev) {
+  const d = ev.detail || {};
+  if (EMAILS[ev.kind]) return [`${EMAILS[ev.kind]} ${d.waiting ? "put in the queue" : "sent"}`, d.to ? `: ${d.to}` : ""];
+  if (ev.kind === "session_moved") return ["Moved", `: ${dayTime(d.from_date, d.from_time)} to ${dayTime(d.date, d.time)}`];
+  if (ev.kind === "gallery_notified") return [notifiedWord(d), d.title ? `: ${d.title}` : ""];
+  const rest = ev.kind === "stage" ? `: ${stageWord(d.to)}` : d.title ? `: ${d.title}` : d.amount ? `: ${money(d.amount)}` : "";
+  return [EVENT_WORDS[ev.kind] || ev.kind, rest];
+}
+const MOVABLE = ["pending_confirmation", "confirmed"];
+/** After a move: say whether the customer was told, from what the server recorded (newest first). */
+export function movedWords(data) {
+  const latest = (data?.timeline || []).find((e) => e.kind === "session_move_emailed" || e.kind === "session_moved");
+  if (latest?.kind !== "session_move_emailed") return "Session moved. No email was sent to the customer.";
+  return latest.detail?.waiting ? "Session moved. The email to the customer is in the queue." : "Session moved. The customer was emailed.";
+}
 const stageWord = (key) => (STAGES.find(([k]) => k === key) || [key, key || "following the booking"])[1];
 
 function Block({ title, children, testid, action }) {
@@ -50,6 +72,7 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
   const [notes, setNotes] = useState("");
   const [due, setDue] = useState("");
   const [payMode, setPayMode] = useState("");       // "" | "take" | "give_back"
+  const [moving, setMoving] = useState(false);      // the "new day and time" form is open
   const [questions, setQuestions] = useState([]);
   const [answers, setAnswers] = useState(null);     // null = reading; an object = being edited
 
@@ -69,7 +92,7 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
       const { data } = await call();
       show(data);
       onChanged();
-      if (done) toast.success(done);
+      if (done) toast.success(typeof done === "function" ? done(data) : done);
       saved = true;
     } catch (e) {
       toast.error(formatErr(e.response?.data?.detail) || "That didn't save. Please try again.");
@@ -111,6 +134,7 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
   const fee = session.fee || { applies: false };
   const feeWord = feeBadge(fee.state);
   const closed = ["canceled", "no_show"].includes(session.status);
+  const canMove = MOVABLE.includes(session.status) && !session.holding && can("photo_sessions") && can("booking_edit");
   const q = session.questionnaire || { answers: {}, marketing_consent: {} };
   const payFor = { id: bookingId, price: fee.price, owed_back: fee.owed_back, paid_how: fee.paid_how,
     dog_name: petNames(session), client_name: clientNames(session), date_label: shortDate(session.date), time: session.time };
@@ -123,8 +147,17 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
             <StatusBadge tone={statusTone(session.status)} data-testid="photo-session-status">{session.status_label}</StatusBadge>
             {feeWord.label && <StatusBadge tone={feeWord.tone} data-testid="photo-session-fee-badge">{feeWord.label}</StatusBadge>}
             {session.overdue && <StatusBadge tone="error">Gallery overdue</StatusBadge>}
-            {session.rescheduled && <StatusBadge tone="info">Rescheduled{session.rescheduled_from ? ` from ${session.rescheduled_from}` : ""}</StatusBadge>}
+            {session.rescheduled && <StatusBadge tone="info">Rescheduled{session.rescheduled_from ? ` from ${shortDate(session.rescheduled_from)}` : ""}</StatusBadge>}
+            {canMove && !moving && (
+              <button type="button" className="ml-auto text-[13px] font-bold underline text-shText min-h-[44px]" onClick={() => setMoving(true)} data-testid="photo-session-move-open">
+                <i className="fas fa-calendar-day mr-1" /> Move to another time
+              </button>
+            )}
           </div>
+          {canMove && moving && (
+            <StudioMoveSession session={session} busy={busy === "move"} onCancel={() => setMoving(false)}
+                               onMove={(date, time) => send("move", () => api.post(`${base}/move`, { date, time }), movedWords).then((saved) => saved && setMoving(false))} />
+          )}
           <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-[15px]">
             {[["When", whenLabel(session)], ["Customer", clientNames(session) || "—"], ["Pets", petNames(session) || "—"],
               ["Length", session.duration_minutes ? `${session.duration_minutes} minutes` : "—"]].map(([k, v]) => (
@@ -251,8 +284,7 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
             <ul className="space-y-1.5">
               {(session.timeline || []).map((ev, i) => (
                 <li key={`${ev.at}-${i}`} className="text-[14px] text-shText">
-                  <span className="font-bold">{ev.kind === "gallery_notified" ? notifiedWord(ev.detail) : EVENT_WORDS[ev.kind] || ev.kind}</span>
-                  {ev.kind === "stage" ? `: ${stageWord(ev.detail?.to)}` : ev.detail?.title ? `: ${ev.detail.title}` : ev.detail?.amount ? `: ${money(ev.detail.amount)}` : ""}
+                  <span className="font-bold">{eventWords(ev)[0]}</span>{eventWords(ev)[1]}
                   <span className="text-shTextMuted"> · {ev.by_name || "the system"} · {new Date(ev.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
                 </li>
               ))}
