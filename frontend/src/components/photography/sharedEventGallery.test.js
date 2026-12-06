@@ -126,6 +126,21 @@ test("a closed gallery cannot be emailed, and removing it asks first", async () 
   expect(q("shared-gallery-add")).not.toBeNull();
 });
 
+test("staff can read exactly who gets it before sending, and what counts as having come", async () => {
+  api.get.mockResolvedValue({ data: { gallery: GALLERY, people: people({ came: 3, to_tell: 1, sent: 1, no_email: 1 }), who_more: 0,
+    who: [{ name: "Sam Tester", pets: "Biscuit, Max", state: "to_tell" }, { name: "Robin Vale", pets: "Clover", state: "sent" }, { name: "Pat Quiet", pets: "", state: "no_email" }] } });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root.render(<SharedEventGallery base={BASE} comeHint="A reservation on its own is not enough." />); });
+  await flush();
+  expect(q("shared-gallery-hint").textContent).toBe("A reservation on its own is not enough.");
+  const who = q("shared-gallery-who");
+  expect(who.querySelector("summary").textContent).toBe("Who gets it (3)");
+  expect([...who.querySelectorAll("li")].map((li) => li.textContent)).toEqual(
+    ["Sam Tester · Biscuit, Maxnot told yet", "Robin Vale · Cloveremailed", "Pat Quietno email address"]);
+});
+
 test("the counts line is the server's counts in words", () => {
   expect(toldWords(null)).toBe("");
   expect(toldWords({ came: 0, no_email: 0, sent: 0, queued: 0, to_tell: 0 })).toMatch(/Nobody is counted as having come yet/);

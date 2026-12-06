@@ -32,7 +32,9 @@ export function toldWords(people) {
   return `${parts.join(" · ")}.`;
 }
 
-export default function SharedEventGallery({ base, comeWord = "came" }) {
+const WHO_WORDS = { sent: "emailed", queued: "waiting to send", to_tell: "not told yet", no_email: "no email address" };
+
+export default function SharedEventGallery({ base, comeWord = "came", comeHint = "" }) {
   const confirm = useConfirm();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
@@ -99,6 +101,21 @@ export default function SharedEventGallery({ base, comeWord = "came" }) {
             {gallery.expires_on ? (gallery.expired ? <span className="text-shAccent font-bold">Closed on {gallery.expires_on}</span> : `Open until ${gallery.expires_on}`) : "No closing date"}
           </p>
           <p className="text-[13px] text-shText" data-testid="shared-gallery-people">{toldWords(people)}</p>
+          {comeHint && <p className="text-[12.5px] text-shTextMuted" data-testid="shared-gallery-hint">{comeHint}</p>}
+          {(data.who || []).length > 0 && (
+            <details className="rounded-lg border border-shBorder" data-testid="shared-gallery-who">
+              <summary className="cursor-pointer min-h-[44px] px-3 flex items-center text-[12px] font-black uppercase tracking-widest text-shText">Who gets it ({people.came})</summary>
+              <ul className="divide-y divide-shBorder max-h-[260px] overflow-y-auto">
+                {data.who.map((w, i) => (
+                  <li key={`${w.name}-${i}`} className="px-3 py-2 flex flex-wrap justify-between gap-x-3 text-[13px]">
+                    <span className="text-shText font-bold break-words min-w-0">{w.name}{w.pets ? <span className="font-normal text-shTextMuted"> · {w.pets}</span> : null}</span>
+                    <span className={w.state === "no_email" ? "text-shAccent font-bold" : "text-shTextMuted"}>{WHO_WORDS[w.state] || w.state}</span>
+                  </li>
+                ))}
+              </ul>
+              {data.who_more > 0 && <p className="px-3 py-2 text-[12px] text-shTextMuted">…and {data.who_more} more.</p>}
+            </details>
+          )}
           <div className="flex flex-wrap gap-2">
             <a href={gallery.url} target="_blank" rel="noopener noreferrer" className={`${BTN} border-shBorder text-shText inline-flex items-center`} data-testid="shared-gallery-open">
               <i className="fas fa-arrow-up-right-from-square mr-1.5" />Open the gallery

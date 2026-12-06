@@ -533,6 +533,20 @@ def register_photo_special_routes(
             await db.dogs.update_one({"id": dog["id"]}, {"$set": {"notes": _clean(body.dog_notes, 600)}})
         return client, dog
 
+    async def _ordered_ids(special_id: str) -> set:
+        """Reservations a photo order was taken for at the desk."""
+        return {o["booking_id"] async for o in db.photo_special_orders.find(
+            {"photo_special_id": special_id, "booking_id": {"$type": "string"}}, {"_id": 0, "booking_id": 1}) if o.get("booking_id")}
+
+    def _came(b: dict, ordered: set) -> bool:
+        """The ONE rule for "this reservation really came": staff saw them.
+        They were checked in, checked out, or had a photo order taken at the
+        desk. A reservation made on the public form proves nothing by itself:
+        anyone can make one, so its day arriving is never enough (it decides
+        who is emailed the special's shared gallery)."""
+        return (b.get("status") in ACTIVE_BOOKING_STATUSES and not b.get("no_show")
+                and bool(b.get("checked_in_at") or b.get("status") == "completed" or b.get("id") in ordered))
+
     async def _stats(special_id: str) -> dict:
         """How the special went, over every day of it: counted from the same
         reservations and photo orders the lists show. Nothing is stored."""
@@ -542,12 +556,13 @@ def register_photo_special_routes(
         today = _today()
         out = {"reserved": len(rows), "came": 0, "no_show": 0, "cancelled": 0, "still_to_come": 0, "unmarked": 0}
         came_ids = set()
+        ordered = await _ordered_ids(special_id)
         for r in rows:
             if r.get("no_show"):
                 out["no_show"] += 1
             elif r.get("status") not in ACTIVE_BOOKING_STATUSES:
                 out["cancelled"] += 1
-            elif r.get("checked_in_at") or r.get("status") == "completed":
+            elif _came(r, ordered):
                 out["came"] += 1
                 came_ids.add(r["id"])
             elif (r.get("date") or "") >= today:
@@ -987,17 +1002,18 @@ def register_photo_special_routes(
     )
 
     async def _gallery_people(sp: dict) -> List[dict]:
-        """Who came to this special, for its shared gallery: every reservation
-        whose day has arrived and that was not cancelled or a no-show, one
-        entry per family, naming all of that family's dogs."""
+        """Who came to this special, for its shared gallery: the reservations
+        staff saw (`_came`), one entry per family, naming all of that family's
+        dogs. Someone who only reserved on the public form is never on it."""
         rows = await db.bookings.find(
-            {"photo_special_id": sp["id"], "status": {"$in": ACTIVE_BOOKING_STATUSES}, "no_show": {"$ne": True},
-             "date": {"$lte": _today()}},
-            {"_id": 0, "client_id": 1, "client_name": 1, "dog_name": 1, OTHER_DOGS: 1}).sort([("date", 1), ("time", 1)]).to_list(5000)
+            {"photo_special_id": sp["id"], "status": {"$in": ACTIVE_BOOKING_STATUSES}, "no_show": {"$ne": True}},
+            {"_id": 0, "id": 1, "status": 1, "no_show": 1, "checked_in_at": 1, "client_id": 1, "client_name": 1,
+             "dog_name": 1, OTHER_DOGS: 1}).sort([("date", 1), ("time", 1)]).to_list(5000)
+        ordered = await _ordered_ids(sp["id"])
         dogs: Dict[str, List[str]] = {}
         names: Dict[str, str] = {}
         for r in rows:
-            if not r.get("client_id"):
+            if not r.get("client_id") or not _came(r, ordered):
                 continue
             names.setdefault(r["client_id"], r.get("client_name") or "")
             for dog in (r.get("dog_name"), r.get(OTHER_DOGS)):

@@ -25,6 +25,11 @@ Rules:
     account to sign in to, and the gallery is meant for all of them. A
     private gallery for one customer's session is never emailed
     (domains/photography/galleries.py).
+  * Who "came" is each owner's own rule, and it must be something staff did:
+    a Photo Special reservation that was checked in, checked out or had a
+    photo order taken; an event household that was checked in. A reservation
+    made on a public form is never enough (anyone can make one), and the
+    screen lists the names before anything is sent.
   * Each person is emailed once per version of the link. Pressing Send again
     reaches only people not yet told (someone checked in later). Changing
     the link or the PIN is a new version, so everyone is told the corrected
@@ -50,6 +55,7 @@ from domains.photography import providers, studio_settings
 COLLECTION = "photo_shared_galleries"
 KIND = "photo_shared_gallery"        # the email's slug, and `kind` on its log and queue rows
 MAX_RECIPIENTS = 2000
+MAX_SHOWN = 300          # names listed on the screen; the counts are always of everyone
 
 
 class SharedGalleryIn(BaseModel):
@@ -140,7 +146,11 @@ def register_shared_gallery_routes(
         }
         return {"gallery": ({**{k: v for k, v in gallery.items() if k not in ("owner_kind", "owner_id")},
                              "expired": expired(gallery)} if gallery else None),
-                "people": counts}
+                "people": counts,
+                # Exactly who Send reaches, so staff can read the list before pressing it.
+                "who": [{"name": p["name"] or "No name", "pets": p["pets"],
+                         "state": (told[p["key"]] or "to_tell") if p["email"] else "no_email"} for p in people[:MAX_SHOWN]],
+                "who_more": max(0, len(people) - MAX_SHOWN)}
 
     def _expiry(raw: Optional[str]) -> Optional[str]:
         if not str(raw or "").strip():

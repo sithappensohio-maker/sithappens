@@ -635,7 +635,8 @@ export default function PhotoSpecials({ can }) {
                               search={searchReservations} searchLabel="Find a reservation" searchPlaceholder="Owner, dog, email or phone"
                               linkedLabel="Linked to their reservation" subtitle="Ring up the package after the session, deliver within the week."
                               startOrder={startOrder} onStartOrderUsed={clearStartOrder}/>
-            <div className="mt-4"><SharedEventGallery base={`/admin/photo-specials/${ordersFor.id}`} /></div>
+            <div className="mt-4"><SharedEventGallery base={`/admin/photo-specials/${ordersFor.id}`}
+                                                        comeHint="Someone counts as having come once they are checked in, checked out, or have a photo order. A reservation on its own is not enough, because anyone can make one." /></div>
           </div>
         </div>
       )}

@@ -42,9 +42,16 @@ def _tidy():
     run(server.db.event_registrations.delete_many({"tag": TAG}))
 
 
-def _came(res):
-    """The reservation's day has arrived."""
+def _arrived(res):
+    """The reservation's day has arrived. Nobody has seen them yet."""
     run(server.db.bookings.update_one({"id": res["booking_id"]}, {"$set": {"date": YESTERDAY}}))
+    return run(server.db.bookings.find_one({"id": res["booking_id"]}, {"_id": 0}))
+
+
+def _came(res):
+    """The reservation's day has arrived and the desk checked them in."""
+    _arrived(res)
+    run(server.db.bookings.update_one({"id": res["booking_id"]}, {"$set": {"checked_in_at": server.now_iso()}}))
     return run(server.db.bookings.find_one({"id": res["booking_id"]}, {"_id": 0}))
 
 
@@ -62,7 +69,7 @@ def test_a_special_s_shared_gallery_reaches_everyone_who_came_once():
     base = f"/api/admin/photo-specials/{sp['id']}/gallery"
     a, b, missed, later = (_reserve(sp, time=t) for t in ("09:00", "09:15", "09:30", "09:45"))
     a, b = _came(a), _came(b)
-    missed = _came(missed)
+    missed = _arrived(missed)
     assert run(_http.post(f"/api/admin/photo-specials/{sp['id']}/reservations/{missed['id']}/no-show", headers=_auth(owner))).status_code == 200
 
     # Only staff who run events; and the link must be on one of the studio's gallery sites.
@@ -174,3 +181,35 @@ def test_an_event_s_shared_gallery_goes_to_the_households_that_were_checked_in()
     # One special's gallery is not another owner's: a special with the same id space sees nothing.
     other = _create(owner)
     assert run(_http.get(f"/api/admin/photo-specials/{other['id']}/gallery", headers=_auth(owner))).json()["gallery"] is None
+
+
+def test_a_reservation_anyone_could_make_is_not_enough_to_be_sent_the_gallery():
+    """The public form needs no account, so a reservation whose day has come
+    proves nothing. Only someone staff saw is sent the link and PIN: checked
+    in, checked out, or with a photo order taken at the desk."""
+    owner = _staff()
+    sp = _create(owner)
+    base = f"/api/admin/photo-specials/{sp['id']}/gallery"
+    stranger = _arrived(_reserve(sp, time="09:00"))          # reserved online, never seen, never marked a no-show
+    checked_in = _came(_reserve(sp, time="09:15"))
+    checked_out = _arrived(_reserve(sp, time="09:30"))
+    run(server.db.bookings.update_one({"id": checked_out["id"]}, {"$set": {"status": "completed"}}))
+    bought = _arrived(_reserve(sp, time="09:45"))
+    order = run(_http.post(f"/api/admin/photo-specials/{sp['id']}/photo-orders", headers=_auth(owner), json={
+        "booking_id": bought["id"], "primary_contact": "Pat Order", "email": _email(), "dogs": ["Biscuit"], "shot_ref": "IMG_9",
+        "package_key": "3-edited-digitals"}))
+    assert order.status_code == 200, order.text
+    with _mail() as sent:
+        saved = run(_http.put(base, json={"gallery_link": LINK, "gallery_pin": "4411"}, headers=_auth(owner))).json()
+        assert saved["people"]["came"] == 3 and saved["people"]["to_tell"] == 3
+        # Staff can read exactly who Send reaches, before pressing it. Names and dogs, never an address.
+        assert len(saved["who"]) == 3 and {w["state"] for w in saved["who"]} == {"to_tell"} and saved["who_more"] == 0
+        assert "@" not in str(saved["who"])
+        assert run(_http.post(f"{base}/send", json={}, headers=_auth(owner))).json()["emailed_now"] == 3
+        for booking in (checked_in, checked_out, bought):
+            assert len(_to(sent, _address(booking))) == 1
+        assert _to(sent, _address(stranger)) == [], "a reservation nobody saw is never sent the gallery"
+        assert not any(LINK in m["html"] for m in _to(sent, _address(stranger)))
+    # The special's own numbers use the same rule: three came, one day passed unmarked.
+    stats = run(_http.get(f"/api/admin/photo-specials/{sp['id']}/reservations", headers=_auth(owner))).json()["stats"]
+    assert (stats["came"], stats["unmarked"]) == (3, 1)
