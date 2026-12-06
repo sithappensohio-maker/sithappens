@@ -113,10 +113,15 @@ class PhotoOrderPatchIn(BaseModel):
 
 
 class PhotoTenderIn(BaseModel):
-    method: Literal["cash", "card", "check", "venmo", "paypal", "other"]
+    # "card" records a card taken some other way. "stripe_terminal" is a real
+    # charge on the card reader: `provider_ref` is the Stripe PaymentIntent the
+    # reader charged, which the register sale re-checks with Stripe and uses
+    # once (see PosSaleTenderIn) — this engine never trusts or charges a card.
+    method: Literal["cash", "card", "check", "venmo", "paypal", "other", "stripe_terminal"]
     amount: float = Field(gt=0)
     tendered_amount: Optional[float] = Field(default=None, ge=0)
     notes: Optional[str] = Field(default=None, max_length=500)
+    provider_ref: Optional[str] = Field(default=None, max_length=200)
 
 
 class PhotoCheckoutIn(BaseModel):
@@ -405,12 +410,22 @@ def register_photo_order_routes(
         if o.get("status") == "refunded":
             raise HTTPException(status_code=409, detail="This order was refunded at the register, so it isn't paid again. Start a new order if they still want photos.")
         if o.get("status") != "ordered":
+            # Already paid. A second press of the same payment is simply shown
+            # the order. But a card that was charged on the reader for an order
+            # someone else paid meanwhile has NOT been used, and saying "paid"
+            # would leave that customer charged for nothing: say so, so the
+            # desk refunds the card.
+            for ref in [t.provider_ref for t in body.tenders if t.method == "stripe_terminal" and t.provider_ref]:
+                used = await db.stripe_terminal_payment_claims.find_one({"payment_intent_id": ref}, {"_id": 0, "pos_sale_id": 1})
+                if not used or used.get("pos_sale_id") != o.get("pos_sale_id"):
+                    raise HTTPException(status_code=409, detail="This order was already paid another way, so this card payment was not used. Refund it to the card.")
             return await _view(owner_id, oid)
         if require_take_payments is not None:
             require_take_payments(user)
         sale_body = pos_sale_model(
             lines=_pos_lines(o), discount=None, client_id=o.get("client_id"),
-            tenders=[pos_tender_model(method=t.method, amount=t.amount, tendered_amount=t.tendered_amount, notes=t.notes) for t in body.tenders],
+            tenders=[pos_tender_model(method=t.method, amount=t.amount, tendered_amount=t.tendered_amount, notes=t.notes,
+                                      provider_ref=(t.provider_ref or None) if t.method == "stripe_terminal" else None) for t in body.tenders],
             workstation_id=body.workstation_id, idempotency_key=f"event-photo:{o['id']}:{body.idempotency_key}"[:128],
         )
         result = await create_pos_sale(sale_body, user)
