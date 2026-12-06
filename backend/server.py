@@ -1251,6 +1251,7 @@ class BookingOut(BaseModel):
     # here as well as stored so the exception is visible wherever a booking is,
     # rather than being a fact only the database knows.
     photo_special_id: Optional[str] = None
+    photo_special_other_dogs: Optional[str] = None   # more dogs of the same family in this one portrait
     vaccine_booking_exception: Optional[str] = None
     no_show: Optional[bool] = None
     is_video_session: Optional[bool] = None   # a Video Help Session: a call, no dog on site (domains/video_sessions)

@@ -64,7 +64,7 @@ export default function PublicPhotoSpecial() {
   const [slots, setSlots] = useState(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsFailed, setSlotsFailed] = useState(false);
-  const [form, setForm] = useState({ first_name: "", last_name: "", email: "", phone: "", dog_name: "", breed: "", dog_notes: "" });
+  const [form, setForm] = useState({ first_name: "", last_name: "", email: "", phone: "", dog_name: "", breed: "", dog_notes: "", other_dogs: "" });
   const [busy, setBusy] = useState(false);
   // Why the last attempt failed: { message, block, where } — `where` is the
   // step the customer was sent back to, so the reason shows up right there
@@ -390,7 +390,17 @@ export default function PublicPhotoSpecial() {
                          placeholder="Nervous around strangers, needs extra space, very food motivated…"
                          value={form.dog_notes} onChange={(e) => setForm({ ...form, dog_notes: e.target.value })}/>
                 </div>
-                <p className="text-[13px] text-white/50 mt-2">One dog per appointment — book another time for a second dog.</p>
+                {special.allow_other_dogs ? (
+                  <div className="mt-3">
+                    <label className={label} htmlFor="ps-other-dogs">Bringing another dog of yours to the same portrait? Their names</label>
+                    <input id="ps-other-dogs" className={field} data-testid="photo-special-other-dogs" maxLength={120}
+                           placeholder="Leave empty if it's just one dog"
+                           value={form.other_dogs} onChange={(e) => setForm({ ...form, other_dogs: e.target.value })}/>
+                    <p className="text-[13px] text-white/50 mt-2">Your own dogs can share one portrait. Another family books its own time.</p>
+                  </div>
+                ) : (
+                  <p className="text-[13px] text-white/50 mt-2">One dog per appointment — book another time for a second dog.</p>
+                )}
                 {detailsHint && (
                   <p className="text-[14px] text-shOrange font-bold mt-3" data-testid="photo-special-details-hint">
                     <i className="fas fa-circle-info mr-1.5"/>{detailsHint}
@@ -412,7 +422,7 @@ export default function PublicPhotoSpecial() {
                 <p className="text-[24px] font-black text-white leading-tight">{fmtTime(time)}</p>
                 <p className="text-[16px] font-black text-white/85">{fmtDay(day)}</p>
                 <p className="text-white/70 text-[14.5px] mt-2">
-                  {form.dog_name}{form.breed ? ` (${form.breed})` : ""} · {form.first_name} {form.last_name}
+                  {form.dog_name}{form.breed ? ` (${form.breed})` : ""}{special.allow_other_dogs && form.other_dogs.trim() ? ` with ${form.other_dogs.trim()}` : ""} · {form.first_name} {form.last_name}
                 </p>
                 <p className="text-white/60 text-[13.5px]">{form.email} · {form.phone}</p>
                 <p className="text-white/70 text-[14px] mt-3">

@@ -24,7 +24,7 @@ const BLANK = {
   what_to_expect: [], packages_blurb: "", arrival_notes: "", cancellation_notes: "",
   start_date: null, end_date: null, day_hours: {}, closed_dates: [],
   dates: [], start_time: "09:00", end_time: "15:00", slot_minutes: 15,
-  dogs_per_slot: 1, max_bookings: null, booking_open: true, published: false,
+  dogs_per_slot: 1, allow_other_dogs: false, max_bookings: null, booking_open: true, published: false,
   photos_title: "", order_prefix: "", photo_packages: [],
 };
 
@@ -96,6 +96,37 @@ const fmtTime = (hhmm) => {
   return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, "0")} ${ampm}`;
 };
 
+/** How a special went, over all its days: the server's counts (reservations and photo orders), shown as they are. */
+export function SpecialStats({ stats }) {
+  const sales = "$" + Number(stats.revenue || 0).toFixed(2);
+  const tiles = [["Reserved", stats.reserved], ["Came", stats.came], ["Still to come", stats.still_to_come], ["No-shows", stats.no_show],
+    ["Cancelled", stats.cancelled], ["Photo orders", stats.orders], ["Photo sales", sales]];
+  return (
+    <div className="mb-3" data-testid="photo-special-stats">
+      <p className="text-[10px] font-black uppercase tracking-widest text-shTextMuted mb-1.5">The whole special so far</p>
+      <dl className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
+        {tiles.map(([label, value]) => (
+          <div key={label} className="rounded-lg border border-shBorder px-2.5 py-2">
+            <dt className="text-[9.5px] font-black uppercase tracking-widest text-shTextMuted">{label}</dt>
+            <dd className="text-[16px] font-black text-shText">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {stats.came > 0 && (
+        <p className="text-[12px] text-shTextMuted mt-1.5" data-testid="photo-special-stats-bought">
+          {stats.came_and_bought} of the {stats.came} who came bought photos.
+          {stats.orders_unpaid ? ` ${stats.orders_unpaid} order${stats.orders_unpaid === 1 ? " is" : "s are"} not paid yet.` : ""}
+        </p>
+      )}
+      {stats.unmarked > 0 && (
+        <p className="text-[12px] text-shAccent font-bold mt-1" data-testid="photo-special-stats-unmarked">
+          {stats.unmarked} reservation{stats.unmarked === 1 ? "'s day has" : "s' days have"} passed without a check-in, a cancellation or a no-show.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function PhotoSpecials({ can }) {
   const confirm = useConfirm();
   const [specials, setSpecials] = useState([]);
@@ -128,7 +159,8 @@ export default function PhotoSpecials({ can }) {
   const save = async () => {
     setBusy(true);
     try {
-      const body = { ...editing, max_bookings: editing.max_bookings === "" ? null : editing.max_bookings,
+      // One reservation per time slot is the rule (the server refuses anything else); this screen has no control for it.
+      const body = { ...editing, dogs_per_slot: 1, max_bookings: editing.max_bookings === "" ? null : editing.max_bookings,
         photo_packages: fromPackageRows(editing.photo_packages) };
       if (editing.id) await api.put(`/admin/photo-specials/${editing.id}`, body);
       else await api.post("/admin/photo-specials", body);
@@ -159,7 +191,7 @@ export default function PhotoSpecials({ can }) {
     setRoster(null);
     setOrdersFor(sp);
     setStartOrder({ booking_id: r.booking_id, client_id: r.client_id || null, primary_contact: r.client_name || "",
-      email: r.client_email || "", phone: r.client_phone || "", dogs: r.dog_name || "" });
+      email: r.client_email || "", phone: r.client_phone || "", dogs: [r.dog_name, r.other_dogs].filter(Boolean).join(", ") });
   };
 
   const searchReservations = useCallback(async (q) => {
@@ -486,6 +518,11 @@ export default function PhotoSpecials({ can }) {
                          onChange={(e) => setEditing({ ...editing, published: e.target.checked })}/>
                   Published (public page live)
                 </label>
+                <label className="inline-flex items-center gap-2 text-[13px] text-shText">
+                  <input type="checkbox" checked={!!editing.allow_other_dogs} data-testid="photo-special-other-dogs"
+                         onChange={(e) => setEditing({ ...editing, allow_other_dogs: e.target.checked })}/>
+                  A family may bring more than one dog to the same portrait (off = one dog per appointment)
+                </label>
               </div>
             </div>
             <div className="flex gap-2 mt-5">
@@ -508,6 +545,7 @@ export default function PhotoSpecials({ can }) {
             <p className="text-[12.5px] text-shTextMuted mb-3">
               {roster.booked_count} booked{roster.max_bookings ? ` of ${roster.max_bookings}` : ""}
             </p>
+            {roster.stats && <SpecialStats stats={roster.stats} />}
             {/* A six-week promotion has dozens of dates, so the strip scrolls
                 rather than pushing the actual list off the screen. */}
             <div className="flex flex-wrap gap-1.5 mb-3 max-h-[132px] overflow-y-auto" data-testid="photo-special-roster-days">
@@ -530,7 +568,7 @@ export default function PhotoSpecials({ can }) {
                       <span className="block text-[9px] font-black uppercase tracking-widest text-shTextMuted">{r.date}</span>
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] font-black text-shText truncate">{r.dog_name}</span>
+                      <span className="block text-[14px] font-black text-shText truncate">{r.dog_name}{r.other_dogs ? <span className="font-bold text-shTextMuted" data-testid={`photo-special-other-dogs-${r.booking_id}`}> + {r.other_dogs}</span> : null}</span>
                       <span className="block text-[12px] text-shTextMuted truncate">{r.client_name}</span>
                       {/* Front Desk still sees the truth: the reservation was
                           allowed without paperwork, it did not invent any. */}
