@@ -765,8 +765,21 @@ export default function Portal() {
   // navigation-swap pattern as the full-screen Shop view below.
   // Coming back from the card page after paying a photography session fee lands
   // here (not in the Shop): the Photography page says how the payment went.
-  const [photographyOpen, setPhotographyOpen] = useState(() => (
-    typeof window !== "undefined" && new URLSearchParams(window.location.search).has("shop_order") && !!sessionBeingPaid()));
+  // The "your gallery is ready" email also lands here (/portal?view=photography):
+  // the link in an email is only ever this page, never the gallery itself.
+  const [photographyOpen, setPhotographyOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const params = new URLSearchParams(window.location.search);
+    return (params.has("shop_order") && !!sessionBeingPaid()) || params.get("view") === "photography";
+  });
+  useEffect(() => {
+    // Used once: closing the page and refreshing should not bring it back.
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("view") !== "photography") return;
+    params.delete("view");
+    const rest = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+  }, []);
   // The photography session being booked (a service with a session fee), or null.
   const [photoBookingFor, setPhotoBookingFor] = useState(null);
   // Focused Client Usability phase — secondary/optional portal features

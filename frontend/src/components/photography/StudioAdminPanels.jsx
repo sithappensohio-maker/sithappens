@@ -289,14 +289,16 @@ export function StudioSettings() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const show = (cfg) => setForm({ dashboard_url: cfg.dashboard_url || "", gallery_domains: (cfg.gallery_domains || []).join("\n"),
-    default_delivery_days: cfg.default_delivery_days, checklist: (cfg.checklist || []).join("\n") });
+    default_delivery_days: cfg.default_delivery_days, checklist: (cfg.checklist || []).join("\n"),
+    expiry_reminder_days: cfg.expiry_reminder_days ?? 7 });
   useEffect(() => { api.get("/admin/photography/settings").then(({ data }) => show(data)).catch((e) => setError(said(e, "We couldn't load the settings."))); }, []);
 
   const save = async () => {
     setSaving(true);
     try {
       const { data } = await api.put("/admin/photography/settings", { dashboard_url: form.dashboard_url.trim(), gallery_domains: lines(form.gallery_domains),
-        default_delivery_days: Math.max(1, Math.round(Number(form.default_delivery_days) || 14)), checklist: lines(form.checklist) });
+        default_delivery_days: Math.max(1, Math.round(Number(form.default_delivery_days) || 14)), checklist: lines(form.checklist),
+        expiry_reminder_days: Math.min(60, Math.max(0, Math.round(Number(form.expiry_reminder_days) || 0))) });
       show(data);
       toast.success("Settings saved.");
     } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); }
@@ -313,6 +315,8 @@ export function StudioSettings() {
           <textarea className={FIELD} rows={3} value={form.gallery_domains} onChange={(e) => setForm((f) => ({ ...f, gallery_domains: e.target.value }))} data-testid="photo-settings-domains" /></Field>
         <Field label="Gallery ready in (days)" hint="How long after a session its gallery is due, unless the session type says otherwise.">
           <input className={FIELD} type="number" inputMode="numeric" min={1} max={120} value={form.default_delivery_days} onChange={(e) => setForm((f) => ({ ...f, default_delivery_days: e.target.value }))} data-testid="photo-settings-days" /></Field>
+        <Field label="Remind customers before a gallery closes (days)" hint="A gallery with a closing date gets one reminder email this many days before it. 0 turns the reminder off.">
+          <input className={FIELD} type="number" inputMode="numeric" min={0} max={60} value={form.expiry_reminder_days} onChange={(e) => setForm((f) => ({ ...f, expiry_reminder_days: e.target.value }))} data-testid="photo-settings-reminder-days" /></Field>
         <Field label="Session checklist" hint="One step per line. New sessions start with these; sessions already under way keep the list they started with.">
           <textarea className={FIELD} rows={6} value={form.checklist} onChange={(e) => setForm((f) => ({ ...f, checklist: e.target.value }))} data-testid="photo-settings-checklist" /></Field>
         <PremiumButton variant="orange" type="button" disabled={saving} onClick={save} data-testid="photo-settings-save">{saving ? "Saving…" : "Save settings"}</PremiumButton>

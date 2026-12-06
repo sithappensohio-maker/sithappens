@@ -8,6 +8,7 @@ import EmptyState from "./premium/EmptyState";
 import { accentRgb } from "./premium/tokens";
 import { feeSummary, forgetSessionBeingPaid, money, rememberSessionBeingPaid, sessionBeingPaid } from "../lib/photoSessionFee";
 import { payForVideoSession as payAtShopCheckout } from "./video/VideoBookModal";
+import MyPhotoGalleries from "./photography/MyPhotoGalleries";
 
 /* Photography Phase 1 — dedicated full-screen client Photography page.
  * Reuses the existing photography booking service/pricing, the existing
@@ -250,6 +251,8 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
   return (
     <div className="space-y-6 sm:space-y-8 pb-8" data-testid="portal-photography-page">
       <PhotoSessionReturn />
+      {/* The client's own delivered galleries come first: it is what they came for. */}
+      <MyPhotoGalleries />
       {/* Hero */}
       <NeonEdge accentRgb={accentRgb("orange")} intensity="hero" className="p-5 sm:p-10 sh-theme-section-header-client">
         <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 sm:gap-8 text-center sm:text-left">

@@ -8,6 +8,7 @@ import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
 import VideoTakePaymentModal from "../video/VideoTakePaymentModal";
+import StudioGalleries from "./StudioGalleries";
 
 /**
  * One photography session: who, when, what they told us, whether the fee is
@@ -27,7 +28,9 @@ const STAGES = [["in_progress", "Photography in progress"], ["shoot_completed", 
   ["completed", "Completed"]];
 const EVENT_WORDS = { stage: "Status changed", fee_paid: "Fee paid", fee_waived: "Fee waived", notes: "Notes saved", deadline: "Gallery due date changed",
   questionnaire: "Questionnaire saved", gallery_attached: "Gallery added", gallery_published: "Gallery published",
-  gallery_unpublished: "Gallery unpublished", gallery_removed: "Gallery removed" };
+  gallery_unpublished: "Gallery unpublished", gallery_removed: "Gallery removed", gallery_notified: "Customer emailed" };
+// The history never says "emailed" for an email that was only put in the queue.
+const notifiedWord = (d) => (d?.waiting ? "Email to the customer put in the queue" : d?.again ? "Customer emailed again" : "Customer emailed");
 const stageWord = (key) => (STAGES.find(([k]) => k === key) || [key, key || "following the booking"])[1];
 
 function Block({ title, children, testid, action }) {
@@ -90,11 +93,12 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
     } catch (e) { toast.error(formatErr(e.response?.data?.detail) || "That didn't save. Please try again."); }
     setBusy("");
   };
-  const afterMoney = async () => {
-    setPayMode("");
-    try { const { data } = await api.get(base); show(data); } catch { /* the list refresh below still shows it */ }
+  /** Read the session again (a gallery change moves its status and adds to its history). */
+  const reload = useCallback(async () => {
+    try { const { data } = await api.get(`/admin/photography/sessions/${bookingId}`); show(data); } catch { /* what is on screen stays */ }
     onChanged();
-  };
+  }, [bookingId, show, onChanged]);
+  const afterMoney = async () => { setPayMode(""); await reload(); };
 
   if (!session) {
     return (
@@ -183,6 +187,8 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
             </div>
           </Block>
 
+          <StudioGalleries session={session} bookingId={bookingId} canEdit={can("photo_galleries")} closed={closed} onReload={reload} />
+
           <Block title="Checklist" testid="photo-session-checklist">
             {(session.checklist || []).length === 0 && <p className="text-[14px] text-shTextMuted">No checklist steps. Add some in Settings.</p>}
             {(session.checklist || []).map((item) => (
@@ -240,22 +246,12 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
                            onClick={() => send("notes", () => api.put(`${base}/notes`, { notes }), "Notes saved.")} data-testid="photo-session-notes-save">Save notes</PremiumButton>
           </Block>
 
-          <Block title="Galleries" testid="photo-session-galleries">
-            {(session.galleries || []).length === 0 && <p className="text-[14px] text-shTextMuted">No gallery yet.</p>}
-            {(session.galleries || []).map((g) => (
-              <div key={g.id} className="flex flex-wrap items-center justify-between gap-2 text-[15px]">
-                <span className="text-shText font-bold">{g.title}</span>
-                <StatusBadge tone={g.expired ? "error" : g.status === "published" ? "success" : "warning"}>{g.expired ? "Expired" : g.status === "published" ? "With the customer" : "Draft"}</StatusBadge>
-              </div>
-            ))}
-          </Block>
-
           <Block title="What happened" testid="photo-session-timeline">
             {(session.timeline || []).length === 0 && <p className="text-[14px] text-shTextMuted">Nothing yet.</p>}
             <ul className="space-y-1.5">
               {(session.timeline || []).map((ev, i) => (
                 <li key={`${ev.at}-${i}`} className="text-[14px] text-shText">
-                  <span className="font-bold">{EVENT_WORDS[ev.kind] || ev.kind}</span>
+                  <span className="font-bold">{ev.kind === "gallery_notified" ? notifiedWord(ev.detail) : EVENT_WORDS[ev.kind] || ev.kind}</span>
                   {ev.kind === "stage" ? `: ${stageWord(ev.detail?.to)}` : ev.detail?.title ? `: ${ev.detail.title}` : ev.detail?.amount ? `: ${money(ev.detail.amount)}` : ""}
                   <span className="text-shTextMuted"> · {ev.by_name || "the system"} · {new Date(ev.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
                 </li>
