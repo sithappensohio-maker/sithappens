@@ -66,7 +66,7 @@ export default function SharedEventGallery({ base, comeWord = "came" }) {
     "Gallery saved. Nobody has been emailed yet.").then((ok) => ok && setForm(null));
   const send = async (again) => {
     const count = again ? people.sent + people.to_tell : people.to_tell;
-    if (!(await confirm({ title: again ? "Email everyone again?" : "Email the gallery?", confirmText: again ? "Email everyone again" : "Send",
+    if (!(await confirm({ title: again ? "Email everyone again?" : "Email the gallery?", confirmText: again ? "Email everyone again" : "Send", tone: "warning",
       body: again ? `All ${count} people who ${comeWord} get this email again, including those already told.`
         : `${count} ${count === 1 ? "person" : "people"} who ${comeWord} and ${count === 1 ? "has" : "have"} not been told ${count === 1 ? "gets" : "get"} an email with the gallery's link${gallery.gallery_pin ? " and PIN" : ""}.` }))) return;
     await run("send", () => api.post(`${base}/gallery/send`, { again: !!again }),

@@ -569,7 +569,7 @@ export default function PhotoSpecials({ can }) {
                       <span className="block text-[9px] font-black uppercase tracking-widest text-shTextMuted">{r.date}</span>
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] font-black text-shText truncate">{r.dog_name}{r.other_dogs ? <span className="font-bold text-shTextMuted" data-testid={`photo-special-other-dogs-${r.booking_id}`}> + {r.other_dogs}</span> : null}</span>
+                      <span className="block text-[14px] font-black text-shText break-words">{r.dog_name}{r.other_dogs ? <span className="font-bold text-shTextMuted" data-testid={`photo-special-other-dogs-${r.booking_id}`}> + {r.other_dogs}</span> : null}</span>
                       <span className="block text-[12px] text-shTextMuted truncate">{r.client_name}</span>
                       {/* Front Desk still sees the truth: the reservation was
                           allowed without paperwork, it did not invent any. */}
