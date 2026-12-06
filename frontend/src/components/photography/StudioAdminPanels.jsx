@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { todayISO } from "../../lib/date";
+import { compressImage } from "../../lib/imageCompress";
 import { feeSummary } from "../../lib/photoSessionFee";
 import { SESSION_KINDS, blankSessionType, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
@@ -43,18 +44,49 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const setPhoto = (key, value) => setForm((f) => ({ ...f, photo: { ...f.photo, [key]: value } }));
   const classic = !!service && !service.photo;   // priced and paid at check-out today
-  const ready = String(form.name).trim().length > 0 && Number(form.base_price) >= 0 && !saving;
+  // The cover picture: what is saved now (fetched with the staff sign-in, so a
+  // private type's shows too), and what this edit will do to it on Save.
+  const [savedCover, setSavedCover] = useState("");
+  const [cover, setCover] = useState({ picked: "", removed: false });
+  const [reading, setReading] = useState(false);
+  useEffect(() => {
+    if (!service?.photo_cover_id) return undefined;
+    let url = "";
+    let off = false;
+    api.get(`/admin/photography/services/${service.id}/cover`, { responseType: "blob" })
+      .then(({ data }) => { if (!off) { url = URL.createObjectURL(data); setSavedCover(url); } })
+      .catch(() => {});
+    return () => { off = true; if (url) URL.revokeObjectURL(url); };
+  }, [service?.id, service?.photo_cover_id]);
+  const pickCover = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { toast.error("Choose a picture (JPEG, PNG or WEBP)."); return; }
+    setReading(true);
+    try { setCover({ picked: await compressImage(file, { maxWidth: 1600, maxHeight: 1600, quality: 0.82 }), removed: false }); }
+    catch { toast.error("We couldn't read that picture. Try another one."); }
+    setReading(false);
+  };
+  const showing = cover.picked || (cover.removed ? "" : savedCover);
+  const ready = String(form.name).trim().length > 0 && Number(form.base_price) >= 0 && !saving && !reading;
 
   const save = async () => {
     setSaving(true);
+    let id = service?.id;
     try {
       const body = sessionTypeBody(form, service);
       if (service) await api.put(`/services/${service.id}`, body);
-      else await api.post("/services", body);
+      else id = (await api.post("/services", body)).data?.id;
+    } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); setSaving(false); return; }
+    // The session type is saved; its picture is a second step with its own answer.
+    try {
+      if (cover.picked && id) await api.post(`/admin/photography/services/${id}/cover`, { data: cover.picked });
+      else if (cover.removed && service?.photo_cover_id) await api.delete(`/admin/photography/services/${id}/cover`);
       toast.success(service ? "Session type saved." : "Session type added.");
-      onSaved();
-    } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); }
+    } catch (e) { toast.error(`The session type was saved, but its cover picture was not: ${said(e, "please try the picture again.")}`); }
     setSaving(false);
+    onSaved();
   };
 
   return (
@@ -71,6 +103,18 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         )}
         <Field label="Name"><input className={FIELD} value={form.name} maxLength={120} onChange={(e) => set("name", e.target.value)} data-testid="photo-type-name" /></Field>
         <Field label="Description" hint="Shown to clients when they choose a session."><textarea className={FIELD} rows={2} maxLength={500} value={form.description} onChange={(e) => set("description", e.target.value)} data-testid="photo-type-description" /></Field>
+        <div data-testid="photo-type-cover-block">
+          <p className={LABEL}>Cover picture</p>
+          <div className="flex flex-wrap items-center gap-3 mt-1">
+            {showing && <img src={showing} alt="Cover" className="w-28 h-20 rounded-md object-cover border border-shBorder" data-testid="photo-type-cover-preview" />}
+            <label className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-md border border-shBorder text-[14px] font-bold text-shText cursor-pointer">
+              <i className={`fas ${reading ? "fa-spinner fa-spin" : "fa-image"}`} /> {showing ? "Change picture" : "Add a cover picture"}
+              <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={pickCover} data-testid="photo-type-cover" />
+            </label>
+            {showing && <button type="button" className="text-[13px] underline text-shTextMuted min-h-[44px]" onClick={() => setCover({ picked: "", removed: true })} data-testid="photo-type-cover-remove">Remove picture</button>}
+          </div>
+          <span className="block text-[12px] text-shTextMuted mt-1">Shown on this session type&apos;s card on your public Photography page and in the client portal. A wide picture works best.</span>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Kind"><select className={FIELD} value={form.photo.session_kind} onChange={(e) => setPhoto("session_kind", e.target.value)} data-testid="photo-type-kind">
             {SESSION_KINDS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>

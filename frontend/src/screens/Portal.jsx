@@ -777,6 +777,7 @@ export default function Portal() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("view") !== "photography") return;
     params.delete("view");
+    params.delete("book");
     const rest = params.toString();
     window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
   }, []);
@@ -1171,6 +1172,22 @@ export default function Portal() {
     if (dogs.length === 0) setDogModal({ open: true, dog: null });
     else openBookingIfReady();
   };
+  // "Book this session" on the public Photography page lands here after
+  // sign-in (/portal?view=photography&book=<session type>): open that session
+  // type's booking once the services have loaded. Only a photography service
+  // this client is offered is ever opened; anything else is ignored.
+  const [photoBookWanted, setPhotoBookWanted] = useState(() => {
+    if (typeof window === "undefined") return "";
+    const params = new URLSearchParams(window.location.search);
+    return params.get("view") === "photography" ? (params.get("book") || "") : "";
+  });
+  useEffect(() => {
+    if (!photoBookWanted || publicServices.length === 0) return;
+    const wanted = photoBookWanted;
+    setPhotoBookWanted("");
+    if (publicServices.some(s => s.id === wanted && s.service_type === "photography")) goPhotographyBookSession(wanted);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the services arrive
+  }, [photoBookWanted, publicServices]);
   // A refused photography booking's fix-it button. Declared here, before the
   // early returns, and so written with state setters only (see above).
   const photoBookingFixActions = ["upload_vaccines", "sign_waiver", "request_evaluation", "pay_balance",

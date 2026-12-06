@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { shortDate } from "../../lib/bookingBlocks";
 import { money, rememberSessionBeingPaid, forgetSessionBeingPaid } from "../../lib/photoSessionFee";
+import { photoFaqItems } from "../../lib/photoFaq";
 import { whenLabel } from "../../lib/photoStudio";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
@@ -219,19 +220,12 @@ function SessionCard({ session, onReload, onManage }) {
 
 /** Short answers to what customers ask. The numbers and the fee wording are the studio's own. */
 export function PhotoFaq({ studio }) {
-  const days = Number(studio?.gallery_days || 0);
-  const items = [
-    ["What does the session fee cover?", studio?.fee_notice || "The session fee covers your session, the photographer's time, editing and a private online gallery. Digital images, prints and other products are bought separately from your gallery."],
-    ["When will my photos be ready?", `${days ? `Usually within ${days} days of your session` : "A little while after your session"}. We'll email you when your gallery is ready, and it will appear at the top of this page.`],
-    ["How do I see and order my photos?", "Your gallery opens on Pixieset, our gallery partner, in a new tab. There you can pick favourites and order digital images, prints and other products. Photo orders are placed and paid for on Pixieset, not in this app."],
-    ["How do I pay the session fee?", "Some sessions are paid online when you book; others are paid when you arrive. Each of your sessions on this page says which, and shows a Pay button when there is something to pay online."],
-    ["Can I change or cancel a session?", "Yes. Use your bookings on the portal home, or message us. If a session you've paid for is cancelled before it happens, the session fee is refunded."],
-  ];
+  const items = photoFaqItems(studio, "portal");
   return (
     <div data-testid="photography-faq">
       <p className="text-[12px] font-bold uppercase tracking-[0.3em] text-shAccent mb-3"><i className="fas fa-circle-question mr-1.5" />Good to know</p>
       <div className="space-y-2">
-        {items.map(([q, a]) => (
+        {items.map(({ q, a }) => (
           <details key={q} className="rounded-xl border border-shBorder px-4" style={{ background: "var(--sh-card-base)" }}>
             <summary className="min-h-[48px] flex items-center cursor-pointer text-[15px] font-bold text-shText">{q}</summary>
             <p className="text-[14px] text-shTextMuted leading-relaxed pb-4">{a}</p>

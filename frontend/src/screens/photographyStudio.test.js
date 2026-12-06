@@ -26,6 +26,7 @@ jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(
 jest.mock("../lib/theme", () => ({ useTheme: () => ({ branding: {} }), useFeature: () => true, usePortalSurface: () => "staff" }));
 jest.mock("../lib/useConfirm", () => ({ useConfirm: () => jest.fn(async () => true), usePromptDialog: () => mockPrompt }));
 jest.mock("../lib/useStripeTerminalCharge", () => ({ useStripeTerminalCharge: () => ({ charge: null, start: jest.fn(), cancel: jest.fn(), reset: jest.fn() }) }));
+jest.mock("../lib/imageCompress", () => ({ compressImage: jest.fn(async () => "data:image/jpeg;base64,COVER") }));
 jest.mock("../lib/registerBus", () => ({ emitRegisterChanged: jest.fn() }));
 jest.mock("../lib/posAgent", () => ({ openDrawer: jest.fn(() => Promise.resolve()), printReceipt: jest.fn(() => Promise.resolve()) }));
 
@@ -196,6 +197,42 @@ test("session types list only real photography services and save in the server's
   const body = calls(api.post, "/services")[0][1];
   expect(body).toMatchObject({ name: "Puppy Portraits", base_price: 65, service_type: "photography", duration_minutes: 30 });
   expect(body.photo).toMatchObject({ max_pets: 3, included_pets: 1, pay_when: "at_session", visibility: "public", gallery_delivery_days: null });
+  close();
+});
+
+const pickFile = async (id) => {
+  const input = q(id);
+  Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "cover.jpg", { type: "image/jpeg" })] });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  await flush();
+};
+
+test("a session type's cover picture is sent after the type itself, and a failed picture says the type was saved", async () => {
+  const { toast } = require("sonner");
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  // An existing type: the picture goes to that type once its own save has worked.
+  await click("photo-type-edit-s1");
+  expect(q("photo-type-cover-preview")).toBeNull();
+  await pickFile("photo-type-cover");
+  expect(q("photo-type-cover-preview").getAttribute("src")).toBe("data:image/jpeg;base64,COVER");
+  await click("photo-type-save");
+  expect(calls(api.put, "/services/s1")).toHaveLength(1);
+  expect(calls(api.post, "/admin/photography/services/s1/cover")).toEqual([["/admin/photography/services/s1/cover", { data: "data:image/jpeg;base64,COVER" }]]);
+  expect(api.put.mock.invocationCallOrder[0]).toBeLessThan(api.post.mock.invocationCallOrder[api.post.mock.calls.length - 1]);
+
+  // A new type gets its id from the server first; the picture failing does not hide that the type was saved.
+  api.post.mockImplementation((url) => (url === "/services" ? Promise.resolve({ data: { id: "new-1" } })
+    : Promise.reject({ response: { data: { detail: "That file is not a readable image." } } })));
+  await click("photo-type-new");
+  await type("photo-type-name", "Birthday Portraits");
+  await pickFile("photo-type-cover");
+  await click("photo-type-cover-remove");
+  expect(q("photo-type-cover-preview")).toBeNull();
+  await pickFile("photo-type-cover");
+  await click("photo-type-save");
+  expect(calls(api.post, "/admin/photography/services/new-1/cover")).toHaveLength(1);
+  expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/session type was saved, but its cover picture was not: That file is not a readable image/));
   close();
 });
 

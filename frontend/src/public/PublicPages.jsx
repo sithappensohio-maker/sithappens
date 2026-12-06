@@ -1,13 +1,10 @@
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../lib/api";
-import { useAuth } from "../lib/auth";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Section, Cta, usePublicDoors, ContactStrip, FinalCta } from "./PublicBits";
-import { usePublicSite, hoursRows, money, bookingHref } from "./publicSite";
-import { ABOUT, PILLARS, PHOTOGRAPHY } from "./publicContent";
+import { usePublicSite, hoursRows } from "./publicSite";
+import { ABOUT, PILLARS } from "./publicContent";
 
-/* The smaller public pages: About, Pet Photography, Contact. Each is a thin
+/* The smaller public pages: About and Contact (Pet Photography has its own file, PublicPhotography.jsx). Each is a thin
  * page over the same shell, the same business facts, and the same doors. */
 
 export function PublicAbout() {
@@ -67,59 +64,6 @@ export function PublicAbout() {
         </div>
       </Section>
       <Section tone="dark"><FinalCta site={site} onMeetGreet={openMeetGreet} onInquiry={openInquiry} meetGreetEnabled={meetGreetEnabled} testid="site-about-final" /></Section>
-      {modals}
-    </PublicSiteShell>
-  );
-}
-
-export function PublicPhotography() {
-  const { user } = useAuth();
-  const { site, data } = usePublicSite();
-  const { openInquiry, openMeetGreet, modals } = usePublicDoors();
-  const [services, setServices] = useState([]);
-  useEffect(() => {
-    let alive = true;
-    api.get("/public/services").then((r) => { if (alive) setServices((Array.isArray(r.data) ? r.data : []).filter((s) => s.service_type === "photography")); }).catch(() => {});
-    return () => { alive = false; };
-  }, []);
-  const page = data?.photography_page || {};
-  return (
-    <PublicSiteShell testid="public-photography">
-      <section className="relative overflow-hidden sh-theme-login-bg" data-testid="site-photo-hero">
-        <div className="absolute inset-0 pointer-events-none opacity-40" style={{ background: "radial-gradient(circle at 12% 20%, var(--sh-orange) 0%, transparent 38%), radial-gradient(circle at 88% 75%, var(--sh-blue) 0%, transparent 40%)" }} />
-        <div className="relative max-w-6xl mx-auto px-4 sm:px-6 pt-10 pb-10 sm:pt-14 sm:pb-12 sh-splatter">
-          <Eyebrow icon="fa-camera-retro" color="text-shOrange">{PHOTOGRAPHY.eyebrow}</Eyebrow>
-          <Title as="h1" className="text-4xl sm:text-5xl lg:text-6xl">{page.headline || "Capture the moments worth keeping."}</Title>
-          <ul className="mt-4 flex flex-wrap gap-2">
-            {PHOTOGRAPHY.points.map((p) => <li key={p} className="px-3 py-1.5 rounded-full bg-bgPanel border border-bgHover text-[12px] font-black uppercase tracking-wide text-gray-200"><i className="fas fa-camera text-shOrange mr-1.5" />{p}</li>)}
-          </ul>
-          <p className="text-base sm:text-lg text-gray-300 leading-relaxed mt-5 max-w-2xl">{page.body || PHOTOGRAPHY.body}</p>
-          <div className="mt-6 flex flex-col sm:flex-row flex-wrap gap-3">
-            <Cta color="orange" to={bookingHref(user)} icon="fa-camera" testid="site-photo-book">{user ? "Book a session from my portal" : "Book a photo session"}</Cta>
-            {site?.gallery_url && <Cta color="ghost" href={site.gallery_url} icon="fa-images" testid="site-photo-gallery">View photo galleries</Cta>}
-            <Cta color="ghost" onClick={openInquiry} icon="fa-comments" testid="site-photo-ask">Ask questions</Cta>
-          </div>
-        </div>
-      </section>
-      <div className="max-w-6xl mx-auto px-4 sm:px-6"><ContactStrip site={site} /></div>
-      <Section tone="panel" testid="site-photo-packages">
-        <Eyebrow icon="fa-tags">Sessions & pricing</Eyebrow>
-        <Title>Professional dog photography in {site?.city || "Warren"}, {site?.state || "Ohio"}.</Title>
-        {services.length === 0 ? (
-          <p className="text-[15px] text-gray-300 mt-4 max-w-2xl">Session options and pricing are shared when you book. Tell us about your dog and what you're hoping for, and we'll recommend a session.</p>
-        ) : (
-          <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {services.map((s) => (
-              <div key={s.id} className="sh-site-card" style={{ "--card-accent": "var(--sh-orange)" }} data-testid={`site-photo-service-${s.id}`}>
-                <h3 className="text-[18px] font-black uppercase italic tracking-tight text-white">{s.name}</h3>
-                {s.description && <p className="text-[14px] text-gray-300 leading-relaxed mt-2">{s.description}</p>}
-                <p className="mt-3 text-[18px] font-black text-white">{money(s.base_price)}{s.duration_minutes ? <span className="text-[12px] text-gray-500 font-bold"> · {s.duration_minutes} min</span> : null}</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </Section>
-      <Section tone="dark"><FinalCta site={site} onMeetGreet={openMeetGreet} onInquiry={openInquiry} meetGreetEnabled={data?.meet_greet_enabled !== false} testid="site-photo-final" /></Section>
       {modals}
     </PublicSiteShell>
   );
