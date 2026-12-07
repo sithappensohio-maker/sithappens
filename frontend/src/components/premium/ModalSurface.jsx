@@ -1,9 +1,16 @@
+import { createPortal } from "react-dom";
+
 /* Reusable client-portal modal/drawer shell — near-black raised surface,
  * soft shadow, subtle illuminated edge, clean close button. Replaces
  * ad-hoc bright/white modal containers screen-by-screen. Callers keep
- * their own form logic/state; this only supplies the chrome. */
+ * their own form logic/state; this only supplies the chrome.
+ *
+ * Drawn on the page itself (a portal), never inside the card that opened
+ * it. A card with a Theme Studio "Card Frame" clips everything inside it to
+ * its own shape (NeonEdge's clip-path), a full-screen window included: the
+ * window showed only where it overlapped its card, its top and bottom cut off. */
 export default function ModalSurface({ title, onClose, children, footer, maxWidth = "max-w-md", testId }) {
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.65)" }}>
       <div
         data-testid={testId}
@@ -21,6 +28,7 @@ export default function ModalSurface({ title, onClose, children, footer, maxWidt
         <div className="p-5 overflow-y-auto">{children}</div>
         {footer && <div className="px-5 py-4 border-t border-shBorder shrink-0">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

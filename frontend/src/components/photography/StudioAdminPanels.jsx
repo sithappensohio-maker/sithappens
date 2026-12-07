@@ -162,6 +162,32 @@ export function StudioSessionTypes() {
     .then(({ data }) => { setRows((data || []).filter((s) => s.service_type === "photography" && !s.photo_special_only && !s.is_addon)); setError(""); })
     .catch((e) => setError(said(e, "We couldn't load the session types."))), []);
   useEffect(() => { load(); }, [load]);
+  const confirm = useConfirm();
+  const [deleting, setDeleting] = useState("");   // the id being deleted
+
+  // The server decides whether a type can go: it refuses while a session of it
+  // is still booked or still owes its fee, and says so in its own words.
+  const remove = async (s) => {
+    const body = s.is_default
+      ? "This is one of the built-in services, so it is switched off rather than removed: it stays in this list as Not offered."
+      : "Clients can no longer book it. Sessions already finished keep their history, income and galleries. This cannot be undone.";
+    if (!(await confirm({ title: `Delete "${s.name}"?`, body, confirmText: "Delete", tone: "danger" }))) return;
+    setDeleting(s.id);
+    try {
+      try { await api.delete(`/services/${s.id}`); }
+      catch (e) {
+        // Refused only because some clients have their own price on it: ask once more, then go ahead.
+        const data = e.response?.data;
+        if (e.response?.status !== 409 || data?.detail_object?.code === "photo_type_in_use") throw e;
+        const warning = String(data?.detail || "").replace(/\s*Pass force=true to proceed anyway\.?/, "");
+        if (!(await confirm({ title: "Delete it anyway?", body: warning, confirmText: "Delete anyway", tone: "danger" }))) { setDeleting(""); return; }
+        await api.delete(`/services/${s.id}`, { params: { force: true } });
+      }
+      toast.success(s.is_default ? `"${s.name}" is switched off.` : `"${s.name}" deleted.`);
+      load();
+    } catch (e) { toast.error(said(e, "That didn't delete. Please try again."), { duration: 12000 }); }
+    setDeleting("");
+  };
 
   return (
     <AdminSection title="Session types" icon="fa-tags" accent="orange" testid="photo-studio-types"
@@ -172,9 +198,14 @@ export function StudioSessionTypes() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {(rows || []).map((s) => (
           <div key={s.id} className="rounded-xl border border-shBorder p-4 space-y-2" data-testid={`photo-type-${s.id}`}>
-            <div className="flex items-start justify-between gap-3">
-              <p className="text-[16px] font-black text-shText break-words min-w-0">{s.name}</p>
-              <PremiumButton variant="secondary" type="button" onClick={() => setEditing(s)} data-testid={`photo-type-edit-${s.id}`}>Edit</PremiumButton>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <p className="text-[16px] font-black text-shText break-words min-w-[9rem] flex-1">{s.name}</p>
+              <div className="flex gap-2 shrink-0">
+                <PremiumButton variant="secondary" type="button" onClick={() => setEditing(s)} disabled={deleting === s.id} data-testid={`photo-type-edit-${s.id}`}>Edit</PremiumButton>
+                <PremiumButton variant="secondary" className="!text-red-300 hover:!border-red-400/50 disabled:opacity-50" type="button" onClick={() => remove(s)} disabled={!!deleting} aria-label={`Delete ${s.name}`} data-testid={`photo-type-delete-${s.id}`}>
+                  <i className={`fas ${deleting === s.id ? "fa-spinner fa-spin" : "fa-trash"}`} /> Delete
+                </PremiumButton>
+              </div>
             </div>
             <p className="text-[15px] text-shAccent font-bold">{s.session_fee ? feeSummary(s) : money(s.base_price)}{s.duration_minutes ? <span className="text-shTextMuted font-normal"> · {s.duration_minutes} min</span> : null}</p>
             <div className="flex flex-wrap gap-1.5">
