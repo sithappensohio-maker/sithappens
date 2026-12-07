@@ -760,23 +760,32 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
     # "today" as an event id.
     @api.get("/admin/events/today")
     async def admin_events_today(date: str = Query(default=""), user: dict = Depends(manage)):
-        """Front Desk's "Sell photos": the events on today that sell photos.
+        """Front Desk's "Sell photos": the events that sell photos, today's
+        apart from the rest.
 
         An event is on today from the day it starts to the day it ends, by the
-        business's calendar. One with photos switched off is left out, because
-        an order for it would be refused. Names only: the sale itself still
-        goes through the event's own photo-order routes."""
+        business's calendar. `others` is every other event that has photo
+        packages, the most recent first: photos are also bought on a day the
+        event is not on. One with photos switched off is in neither, because
+        an order for it would be refused. Names and days only: the sale itself
+        still goes through the event's own photo-order routes."""
         day = (date or "").strip()[:10] or _today()
-        out = []
+        out, others = [], []
         async for ev in db.events.find({}, {"_id": 0, "id": 1, "name": 1, "slug": 1, "start_at": 1, "end_at": 1,
                                             "photos_enabled": 1, "photos_title": 1, "photo_packages": 1}).sort("start_at", 1):
             first = _business_day(ev.get("start_at"), business_tz)
             last = _business_day(ev.get("end_at"), business_tz) or first
-            if not first or not (first <= day <= last) or not ev.get("photos_enabled", True):
+            if not ev.get("photos_enabled", True):
                 continue
-            out.append({"id": ev["id"], "name": ev.get("name") or "", "slug": ev.get("slug"),
-                        "photos_title": ev.get("photos_title") or "", "packages": len(ev.get("photo_packages") or [])})
-        return {"date": day, "events": out}
+            row = {"id": ev["id"], "name": ev.get("name") or "", "slug": ev.get("slug"),
+                   "photos_title": ev.get("photos_title") or "", "packages": len(ev.get("photo_packages") or []),
+                   "first_day": first, "last_day": last}
+            if first and first <= day <= last:
+                out.append(row)
+            elif row["packages"]:
+                others.append(row)
+        others.sort(key=lambda x: x["last_day"] or "", reverse=True)
+        return {"date": day, "events": out, "others": others}
 
     @api.get("/admin/events/{event_id}")
     async def admin_get_event(event_id: str, user: dict = Depends(manage)):

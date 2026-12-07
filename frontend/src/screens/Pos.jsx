@@ -34,7 +34,7 @@ import AdminBookingModal from "../components/AdminBookingModal";
 import WalkInModal from "../components/WalkInModal";
 import GuestDogModal from "../components/GuestDogModal";
 import SellPhotosModal from "../components/frontdesk/SellPhotosModal";
-import { loadPhotoSalesToday } from "../lib/photoDesk";
+import { loadPhotoSales } from "../lib/photoDesk";
 import { friendsFamilyOn } from "../lib/friendsFamily";
 import PrintifyFulfillmentModal from "../components/PrintifyFulfillmentModal";
 import PrintifyStockDecisionModal from "../components/PrintifyStockDecisionModal";
@@ -192,18 +192,22 @@ export default function Pos({ onOpenShopManager } = {}) {
   // so the new pair is handed straight to the booking modal.
   const [walkInOpen, setWalkInOpen] = useState(false);
   const [walkInBooking, setWalkInBooking] = useState(null);
-  // "Sell photos" — only on a day with a Photo Special or an event, and only
-  // for staff who could open those screens anyway (the server asks for the
-  // same permission). It opens their own sale screen; see SellPhotosModal.
+  // "Sell photos" — always there (owner, 2026-12-06: "selling photos should
+  // always be available"), for staff who could open the Photo Specials and
+  // Events screens anyway (the server asks for the same permission). It opens
+  // their own sale screen; see SellPhotosModal. The list says what is on
+  // today (the window opens on it) and what else can be picked; it is read
+  // again each time the window opens, so a special set up today is there.
+  // null = not read yet, false = could not be read.
   const canSellPhotos = can("manage_events");
-  const [photoPlaces, setPhotoPlaces] = useState([]);
+  const [photoPlaces, setPhotoPlaces] = useState(null);
   const [sellPhotosOpen, setSellPhotosOpen] = useState(false);
-  useEffect(() => {
-    if (!canSellPhotos) return undefined;
-    let alive = true;
-    loadPhotoSalesToday().then((list) => { if (alive) setPhotoPlaces(list); }).catch(() => {});
-    return () => { alive = false; };
+  const loadPhotoPlaces = useCallback(() => {
+    if (!canSellPhotos) return;
+    loadPhotoSales().then(setPhotoPlaces).catch(() => setPhotoPlaces((had) => had || false));
   }, [canSellPhotos]);
+  useEffect(() => { loadPhotoPlaces(); }, [loadPhotoPlaces]);
+  const photosToday = (photoPlaces || []).filter((p) => p.today);
   // Front Desk V2 — "Book a Service" quick action opens the SAME existing
   // AdminBookingModal used everywhere else, just without the check-in preset.
   const [bookServiceOpen, setBookServiceOpen] = useState(false);
@@ -1925,10 +1929,11 @@ export default function Pos({ onOpenShopManager } = {}) {
                                   sub="Not a client yet — nail trim, bath" onClick={() => setWalkInOpen(true)}
                                   testid="pos-quick-walk-in"/>
           )}
-          {canSellPhotos && photoPlaces.length > 0 && (
+          {canSellPhotos && (
             <FrontDeskQuickAction icon="fa-camera-retro" tone="teal" title="Sell Photos"
-                                  sub={photoPlaces.length === 1 ? `${photoPlaces[0].name} · today` : `${photoPlaces.length} photo events today`}
-                                  onClick={() => setSellPhotosOpen(true)} testid="pos-quick-sell-photos"/>
+                                  sub={photosToday.length === 1 ? `${photosToday[0].name} · today`
+                                    : photosToday.length > 1 ? `${photosToday.length} photo events today` : "Photo Specials & events"}
+                                  onClick={() => { loadPhotoPlaces(); setSellPhotosOpen(true); }} testid="pos-quick-sell-photos"/>
           )}
           <FrontDeskQuickAction icon="fa-bag-shopping" tone="purple" title="Online Orders"
                                 sub="Manage pickups & fulfillment" onClick={() => toggleRegisterPanel("orders")}
@@ -3043,7 +3048,7 @@ export default function Pos({ onOpenShopManager } = {}) {
         />
       )}
       {sellPhotosOpen && (
-        <SellPhotosModal places={photoPlaces} can={can} onClose={() => setSellPhotosOpen(false)} />
+        <SellPhotosModal places={photoPlaces} can={can} onRetry={loadPhotoPlaces} onClose={() => setSellPhotosOpen(false)} />
       )}
       {walkInOpen && (
         <WalkInModal

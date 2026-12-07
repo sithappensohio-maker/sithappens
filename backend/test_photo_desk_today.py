@@ -5,6 +5,8 @@
     next day in UTC), and never one whose photos are switched off;
   * it is not swallowed by /admin/events/{event_id}, and only staff who run
     events may read it;
+  * every OTHER special and event that has something to sell is listed too,
+    the most recent first, because photos are also bought on a later day;
   * a Photo Special on today's list says whether it has a price list, and the
     desk can start and ring up an order from today's reservation through the
     special's own photo-order routes.
@@ -68,10 +70,23 @@ def test_an_event_is_on_from_the_day_it_starts_to_the_day_it_ends_by_ohio_s_cale
     for gone in (tomorrow, over, photos_off):
         assert gone["id"] not in mine
     assert mine[afternoon["id"]] == {"id": afternoon["id"], "name": afternoon["name"], "slug": afternoon["slug"],
-                                     "photos_title": "Booth photos", "packages": 1}
+                                     "photos_title": "Booth photos", "packages": 1, "first_day": DAY, "last_day": DAY}
+    assert (mine[evening["id"]]["first_day"], mine[weekend["id"]]["first_day"], mine[weekend["id"]]["last_day"]) == (DAY, "2031-10-23", "2031-10-25")
     assert mine[no_list_yet["id"]]["packages"] == 0, "listed, so the desk is told it has no price list yet"
-    # The day after, only the weekend event and tomorrow's are on.
-    assert set(_mine(_today(owner, "2031-10-25"))) == {weekend["id"], tomorrow["id"]}
+
+    # Every other event with something to sell can still be picked, the most recent first.
+    others = [e for e in out["others"] if e["name"].startswith(TAG)]
+    assert [e["id"] for e in others] == [tomorrow["id"], over["id"]]
+    assert others[1] == {"id": over["id"], "name": over["name"], "slug": over["slug"], "photos_title": "Booth photos",
+                         "packages": 1, "first_day": "2031-10-23", "last_day": "2031-10-23"}
+    assert photos_off["id"] not in {e["id"] for e in out["others"]}, "photos switched off: an order would be refused"
+
+    # The day after, only the weekend event and tomorrow's are on; the rest moved to the other list.
+    next_day = _today(owner, "2031-10-25")
+    assert set(_mine(next_day)) == {weekend["id"], tomorrow["id"]}
+    later = {e["id"] for e in next_day["others"]}
+    assert {afternoon["id"], evening["id"], no_end["id"], over["id"]} <= later
+    assert no_list_yet["id"] not in later, "off its day, an event with no price list has nothing to offer"
 
 
 def test_with_no_date_it_is_the_business_s_today():
@@ -107,6 +122,22 @@ def test_the_desk_sells_from_today_s_special_through_the_special_s_own_routes():
     assert by_id[sp["id"]]["special"]["packages"] == len(PACKAGES) and by_id[sp["id"]]["special"]["photos_title"] == "Howl-O-Ween Portraits"
     assert by_id[sp["id"]]["booked_count"] == 1 and by_id[sp["id"]]["date"] == day
     assert by_id[bare["id"]]["special"]["packages"] == 0
+    assert (by_id[sp["id"]]["special"]["first_day"], by_id[sp["id"]]["special"]["last_day"]) == (day, day)
+    assert not {sp["id"], bare["id"]} & {x["id"] for x in listed["others"]}
+
+    # On any other day the special is still offered (someone comes back to buy), unless it has nothing to sell.
+    off_day = run(_http.get("/api/admin/photo-specials/today?date=2019-01-01", headers=_auth(owner))).json()
+    assert sp["id"] not in {x["special"]["id"] for x in off_day["specials"]}
+    mine = {x["id"]: x for x in off_day["others"]}
+    assert mine[sp["id"]] == {"id": sp["id"], "name": sp["name"], "slug": sp["slug"], "photos_title": "Howl-O-Ween Portraits",
+                              "packages": len(PACKAGES), "first_day": day, "last_day": day}
+    assert bare["id"] not in mine
+    days = [x["last_day"] or "" for x in off_day["others"]]
+    assert days == sorted(days, reverse=True), "the most recent first"
+    newer = _create(owner)                      # runs on a later day than `sp`
+    assert newer["dates"][0] > day
+    order = [x["id"] for x in run(_http.get("/api/admin/photo-specials/today?date=2019-01-01", headers=_auth(owner))).json()["others"]]
+    assert order.index(newer["id"]) < order.index(sp["id"]), "the most recent first"
 
     # What the window reads next: today's reservations, with how to reach the customer.
     rows = run(_http.get(f"/api/admin/photo-specials/{sp['id']}/reservations?date={day}", headers=_auth(owner))).json()
