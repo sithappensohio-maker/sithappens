@@ -48,6 +48,16 @@ from domains.pos import given_back
 PHOTO_ORDER_STATUSES = ("ordered", "paid", "ready", "sent", "refunded")
 PAID_STATUSES = ("paid", "ready", "sent")
 PRINT_STATUSES = ("none", "pending", "ready", "picked_up", "mailed")
+# Photos are paid for before they are taken, so an order starts with no photo
+# numbers. "Waiting for photos" is the one rule for who is still to be
+# photographed: paid, and no photo numbers written on the order yet. The list
+# filter, the count and the flag on each order all read it from here.
+WAITING_FOR_PHOTOS = "waiting_photos"
+WAITING_FOR_PHOTOS_QUERY = {"status": "paid", "shot_ref": {"$in": ["", None]}}
+
+
+def waiting_for_photos(order: dict) -> bool:
+    return order.get("status") == "paid" and not (order.get("shot_ref") or "").strip()
 PREFIX_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{1,11}$")
 
 
@@ -224,6 +234,7 @@ def register_photo_order_routes(
         o["print"] = (o.get("package") or {}).get("print") or ""
         o["digitals"] = int((o.get("package") or {}).get("digitals") or 0)
         o["refunded_amount"] = round(float(o.get("refunded_amount") or 0), 2)
+        o["waiting_for_photos"] = waiting_for_photos(o)
         return o
 
     async def _refresh(owner_id: str, oid: Optional[str] = None) -> None:
@@ -261,10 +272,11 @@ def register_photo_order_routes(
 
     async def _summary(owner_id: str) -> dict:
         await _refresh(owner_id)
-        rows = await orders.find({owner_field: owner_id}, {"_id": 0, "status": 1, "total": 1, "refunded_amount": 1, "package": 1, "print_status": 1}).to_list(5000)
+        rows = await orders.find({owner_field: owner_id}, {"_id": 0, "status": 1, "total": 1, "refunded_amount": 1, "package": 1, "print_status": 1, "shot_ref": 1}).to_list(5000)
         paid = [r for r in rows if r.get("status") in PAID_STATUSES]
         return {
             "orders": len(rows),
+            "waiting_photos": sum(1 for r in rows if waiting_for_photos(r)),
             "revenue": round(sum(max(0.0, float(r.get("total") or 0) - float(r.get("refunded_amount") or 0)) for r in paid), 2),
             "unpaid": sum(1 for r in rows if r.get("status") == "ordered"),
             "to_send": sum(1 for r in rows if r.get("status") in ("paid", "ready") and int((r.get("package") or {}).get("digitals") or 0) > 0),
@@ -294,13 +306,19 @@ def register_photo_order_routes(
         await load_owner(owner_id)
         await _refresh(owner_id)
         query: Dict[str, Any] = {owner_field: owner_id}
+        waiting = status == WAITING_FOR_PHOTOS
         if status in PHOTO_ORDER_STATUSES:
             query["status"] = status
+        elif waiting:
+            query.update(WAITING_FOR_PHOTOS_QUERY)
         term = (q or "").strip()[:80]
         if term:
             rx = _search_re(term)
             query["$or"] = [{"primary_contact": rx}, {"email": rx}, {"order_number": rx}, {"dogs": rx}, {"shot_ref": rx}, {"phone_digits": _search_re(_digits(term))} if len(_digits(term)) >= 3 else {"order_number": rx}]
-        rows = await orders.find(query, {"_id": 0}).sort("created_at", -1).to_list(2000)
+        # Who is waiting reads as a line: whoever paid first is next.
+        cursor = orders.find(query, {"_id": 0})
+        cursor = cursor.sort([("paid_at", 1), ("created_at", 1)]) if waiting else cursor.sort("created_at", -1)
+        rows = await cursor.to_list(2000)
         return {"orders": [_order_row(r) for r in rows], "count": len(rows)}
 
     @api.post(path)
@@ -360,6 +378,10 @@ def register_photo_order_routes(
             patch["dogs"] = [_clean(d, 60) for d in body.dogs if _clean(d, 60)]
         if body.shot_ref is not None:
             patch["shot_ref"] = _clean(body.shot_ref, 120)
+            if patch["shot_ref"] != (o.get("shot_ref") or ""):
+                # Who wrote the photo numbers down, and when.
+                patch["shot_ref_at"] = _now_iso()
+                patch["shot_ref_by"] = {"id": user.get("id"), "name": user.get("name") or user.get("email") or ""}
         if body.notes is not None:
             patch["notes"] = _clean(body.notes, 500)
         if body.delivery_link is not None:
