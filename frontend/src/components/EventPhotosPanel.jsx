@@ -9,6 +9,7 @@
    the one shared engine in backend/domains/photo_orders. `EventPhotosPanel`
    (default export) is the event flavour: it searches registrations. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, formatErr } from "../lib/api";
 import { toast } from "sonner";
 import SharedEventGallery from "./photography/SharedEventGallery";
@@ -29,7 +30,12 @@ export const STATUS_META = {
   refunded: { label: "Refunded", tone: "red" },  // its register sale was voided, returned or refunded in full
 };
 export const PRINT_STATUS = [["none", "No print"], ["pending", "Print pending"], ["ready", "Print ready"], ["picked_up", "Picked up"], ["mailed", "Mailed"]];
-const FILTERS = [["all", "All"], ["ordered", "Unpaid"], ["paid", "Paid"], ["ready", "Ready"], ["sent", "Sent"], ["refunded", "Refunded"]];
+// Photos are paid for before they are taken. "Waiting for photos" is the
+// server's own list of paid orders with no photo numbers yet, oldest first:
+// the line for the camera. The server decides who is on it (`waiting_for_photos`).
+export const WAITING = "waiting_photos";
+const FILTERS = [["all", "All"], ["ordered", "Unpaid"], [WAITING, "Waiting for photos"], ["paid", "Paid"], ["ready", "Ready"], ["sent", "Sent"], ["refunded", "Refunded"]];
+const WAITING_REFRESH_MS = 15000;
 
 function newKey() {
   try { return crypto.randomUUID(); } catch { return `k-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
@@ -59,8 +65,15 @@ function Pill({ tone = "muted", children, testid }) {
 
 function Sheet({ title, icon, onClose, children, testid, wide = false }) {
   useEffect(() => { const onKey = (e) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [onClose]);
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4" onClick={onClose} data-testid={testid}>
+  // Drawn on the page itself, not inside whatever holds the order list. Front
+  // Desk's Sell Photos is a scrolling window with a blurred backdrop, and a
+  // blurred (or framed) parent pins a "fixed" child to itself: scrolled down a
+  // long list, this window opened off the top of the screen. Layer 130 keeps
+  // it above that window (120) and under the confirm dialogs (200); the layer
+  // numbers are spelled plainly here because lib/confirmOnTop.test.js reads
+  // every z-class in the source, comments included.
+  return createPortal(
+    <div className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4" onClick={onClose} data-testid={testid}>
       <div className={`bg-bgPanel border border-bgHover rounded-t-2xl sm:rounded-2xl w-full ${wide ? "max-w-2xl" : "max-w-lg"} p-4 sm:p-6 shadow-2xl max-h-[calc(var(--app-height,100vh)_-_1rem)] overflow-y-auto sh-modal-surface`} onClick={(e) => e.stopPropagation()}>
         <div className="flex justify-between items-start mb-3">
           <h3 className="text-lg font-black text-white uppercase italic tracking-tight pr-2"><i className={`fas ${icon} text-shGreen mr-2`} />{title}</h3>
@@ -68,7 +81,8 @@ function Sheet({ title, icon, onClose, children, testid, wide = false }) {
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -144,7 +158,7 @@ function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, li
           <div><label className={labelCls}>Email <span className="normal-case font-normal">(for delivery)</span></label><input required type="email" value={f.email} onChange={(e) => set("email")(e.target.value)} className={inputCls} data-testid="photo-order-email" /></div>
           <div><label className={labelCls}>Phone</label><input type="tel" value={f.phone} onChange={(e) => set("phone")(e.target.value)} className={inputCls} data-testid="photo-order-phone" /></div>
           <div><label className={labelCls}>Dogs in the shot <span className="normal-case font-normal">(comma separated)</span></label><input value={f.dogs} onChange={(e) => set("dogs")(e.target.value)} className={inputCls} data-testid="photo-order-dogs" placeholder="Waffles, Pickles" /></div>
-          <div><label className={labelCls}>Shot reference <span className="normal-case font-normal">(frame # / note to find the file)</span></label><input value={f.shot_ref} onChange={(e) => set("shot_ref")(e.target.value)} className={inputCls} data-testid="photo-order-shot" placeholder="e.g. IMG_0412–0418" /></div>
+          <div><label className={labelCls}>Photo numbers <span className="normal-case font-normal">(leave empty if the photos aren't taken yet)</span></label><input value={f.shot_ref} onChange={(e) => set("shot_ref")(e.target.value)} className={inputCls} data-testid="photo-order-shot" placeholder="e.g. IMG_0412–0418" /></div>
           <div><label className={labelCls}>Notes</label><input value={f.notes} onChange={(e) => set("notes")(e.target.value)} className={inputCls} data-testid="photo-order-notes" placeholder="Family in the shot, costume, anything for editing" /></div>
         </div>
         <div>
@@ -352,6 +366,41 @@ function SendSheet({ base, order, onClose, onSent }) {
   );
 }
 
+/* ---------------- Photo numbers ----------------
+   Written on the order after the pictures are taken (the sale comes first).
+   Saving them takes the order off "Waiting for photos"; clearing them puts a
+   paid order back on it. Only the order's own note changes: no money moves. */
+function ShotSheet({ base, order, onClose, onSaved }) {
+  const [value, setValue] = useState(order.shot_ref || "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const save = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setErr(""); setBusy(true);
+    const numbers = value.trim();
+    try {
+      const { data } = await api.patch(`${base}/photo-orders/${order.id}`, { shot_ref: numbers });
+      toast.success(numbers ? `Photo numbers saved for ${order.order_number}` : `Photo numbers cleared for ${order.order_number}`);
+      onSaved(data);
+    } catch (ex) { setErr(formatErr(ex.response?.data?.detail) || "That didn't save. Try again."); setBusy(false); }
+  };
+  return (
+    <Sheet title={`Photo numbers · ${order.order_number}`} icon="fa-camera" onClose={onClose} testid="photo-order-numbers">
+      <p className="text-[15px] text-shText"><span className="font-black text-white">{order.primary_contact}</span>{order.dogs?.length ? ` · ${order.dogs.join(", ")}` : ""}</p>
+      <p className="text-[13px] text-shTextMuted">{order.package_name}{order.qty > 1 ? ` × ${order.qty}` : ""}</p>
+      <form onSubmit={save}>
+        <label className={`${labelCls} block mt-3`} htmlFor="po-numbers">Which photos are theirs?</label>
+        <input id="po-numbers" autoFocus value={value} onChange={(e) => setValue(e.target.value)} maxLength={120} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+               className={`${inputCls} text-[20px] font-black tracking-wide`} placeholder="e.g. 0412-0418" data-testid="photo-order-numbers-input" />
+        <p className="mt-1 text-[12px] text-shTextMuted">The first and last number on the camera is enough. You can change this later.</p>
+        {err && <div className="mt-3 text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="photo-order-numbers-error">{err}</div>}
+        <button type="submit" disabled={busy} data-testid="photo-order-numbers-save" className="mt-4 w-full min-h-[56px] rounded-xl bg-shGreen text-bgHeader font-black text-[15px] uppercase tracking-widest disabled:opacity-50">{busy ? "Saving…" : "Save photo numbers"}</button>
+      </form>
+    </Sheet>
+  );
+}
+
 /* ---------------- Panel ---------------- */
 export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel = "Find a customer", searchPlaceholder = "Name or dog",
   linkedLabel = "Linked to their booking", subtitle = "Ring up the package, deliver within the week.",
@@ -365,8 +414,10 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
   const [creating, setCreating] = useState(false);
   const [paying, setPaying] = useState(null);
   const [sending, setSending] = useState(null);
+  const [numbering, setNumbering] = useState(null);
   const [busy, setBusy] = useState("");
   const [lastChange, setLastChange] = useState(0);
+  const loadSeq = useRef(0);   // an answer that was asked for before a save must not put the old list back
   const canPay = !!can?.("take_payments");
   // Opened with a customer already in hand (a reservation): go straight to a
   // prefilled new order.
@@ -374,21 +425,43 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
     if (startOrder) { setCreating(startOrder); onStartOrderUsed?.(); }
   }, [startOrder, onStartOrderUsed]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // `quiet` is the waiting list keeping itself up to date: no "Loading…"
+  // flicker, and a missed beat (wifi blip) says nothing.
+  const load = useCallback(async (quiet = false) => {
+    const mine = ++loadSeq.current;
+    if (!quiet) setLoading(true);
     try {
       const [o, s] = await Promise.all([
         api.get(`${base}/photo-orders`, { params: { q: q.trim(), status: filter } }),
         api.get(`${base}/photo-orders/summary`),
       ]);
+      if (mine !== loadSeq.current) return;
       setOrders(o.data.orders || []); setSummary(s.data); setErr("");
-    } catch (e) { setErr(formatErr(e.response?.data?.detail) || "Couldn't load photo orders."); }
+    } catch (e) {
+      if (mine !== loadSeq.current) return;
+      if (!quiet) setErr(formatErr(e.response?.data?.detail) || "Couldn't load photo orders.");
+    }
     setLoading(false);
   }, [base, q, filter]);
-  useEffect(() => { const t = setTimeout(load, q ? 200 : 0); return () => clearTimeout(t); }, [load, q]);
+  useEffect(() => { const t = setTimeout(() => load(), q ? 200 : 0); return () => clearTimeout(t); }, [load, q]);
+
+  // The studio's screen and the front desk's are two devices: someone who
+  // pays out front must turn up on the waiting list in the studio by itself.
+  const sheetOpen = !!(creating || paying || sending || numbering);
+  useEffect(() => {
+    if (filter !== WAITING || sheetOpen) return undefined;
+    const t = setInterval(() => { if (!document.hidden) load(true); }, WAITING_REFRESH_MS);
+    return () => clearInterval(t);
+  }, [filter, sheetOpen, load]);
 
   const apply = (data) => {
-    if (data.order) setOrders((os) => (os.some((o) => o.id === data.order.id) ? os.map((o) => (o.id === data.order.id ? data.order : o)) : [data.order, ...os]));
+    loadSeq.current += 1;   // what was just saved is newer than any list still on its way
+    setLoading(false);
+    if (data.order) setOrders((os) => {
+      const next = os.some((o) => o.id === data.order.id) ? os.map((o) => (o.id === data.order.id ? data.order : o)) : [data.order, ...os];
+      // On the waiting list an order leaves the moment it stops waiting.
+      return filter === WAITING ? next.filter((o) => o.waiting_for_photos) : next;
+    });
     if (data.summary) setSummary(data.summary);
   };
   const patch = async (order, body, msg) => {
@@ -441,14 +514,15 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
       </div>
       <div className="relative">
         <i className="fas fa-magnifying-glass absolute left-4 top-1/2 -translate-y-1/2 text-shTextMuted" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, email, order #, dog or shot" inputMode="search" data-testid="photo-orders-search"
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, email, order #, dog or photo number" inputMode="search" data-testid="photo-orders-search"
                className="w-full bg-bgPanel border border-bgHover rounded-2xl pl-11 pr-4 py-3.5 text-white text-[16px] focus:border-shGreen outline-none" />
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {FILTERS.map(([k, label]) => <button key={k} type="button" onClick={() => setFilter(k)} aria-pressed={filter === k} data-testid={`photo-filter-${k}`} className={`min-h-[36px] px-3 rounded-lg text-[11px] font-black uppercase tracking-widest ${filter === k ? "bg-shSurfaceRaised text-shText ring-1 ring-bgHover" : "text-shTextMuted"}`}>{label}</button>)}
+        {FILTERS.map(([k, label]) => <button key={k} type="button" onClick={() => setFilter(k)} aria-pressed={filter === k} data-testid={`photo-filter-${k}`} className={`min-h-[36px] px-3 rounded-lg text-[11px] font-black uppercase tracking-widest ${filter === k ? "bg-shSurfaceRaised text-shText ring-1 ring-bgHover" : "text-shTextMuted"}`}>{label}{k === WAITING && summary?.waiting_photos > 0 && <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-shOrange text-bgHeader tabular-nums" data-testid="photo-waiting-count">{summary.waiting_photos}</span>}</button>)}
         <span className="ml-auto text-[12px] text-shTextMuted">{loading ? "Loading…" : `${orders.length} shown`}</span>
       </div>
-      {!loading && orders.length === 0 && <p className="text-shTextMuted text-[14px] py-6 text-center" data-testid="photo-orders-empty">No photo orders yet.</p>}
+      {filter === WAITING && <p className="text-[12px] text-shTextMuted" data-testid="photo-waiting-hint">Paid and not photographed yet, whoever paid first at the top. Type in their photo numbers after the shoot and they leave this list. It keeps itself up to date.</p>}
+      {!loading && orders.length === 0 && <p className="text-shTextMuted text-[14px] py-6 text-center" data-testid="photo-orders-empty">{filter === WAITING ? (q.trim() ? "Nobody waiting for photos matches that." : "Nobody is waiting for photos.") : "No photo orders yet."}</p>}
       <div className="space-y-2">
         {orders.map((o) => {
           const st = STATUS_META[o.status] || STATUS_META.ordered;
@@ -458,9 +532,11 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
                 <div className="min-w-0 flex-1">
                   <p className="text-[16px] font-black text-white leading-tight">{o.primary_contact} <span className="font-mono text-shBlue text-[12px] ml-1">{o.order_number}</span></p>
                   <p className="text-[13px] text-shText mt-0.5">{o.package_name}{o.qty > 1 ? ` × ${o.qty}` : ""} · <span className="tabular-nums">{money(o.total ?? o.list_total)}</span>{o.receipt_number ? <span className="text-shTextMuted"> · receipt {o.receipt_number}</span> : null}{o.refunded_amount > 0 ? <span className="text-red-300" data-testid={`photo-order-given-back-${o.id}`}> · {money(o.refunded_amount)} given back</span> : null}</p>
-                  <p className="text-[12px] text-shTextMuted mt-0.5 truncate">{o.email}{o.phone ? ` · ${o.phone}` : ""}{o.dogs?.length ? ` · ${o.dogs.join(", ")}` : ""}{o.shot_ref ? ` · shot ${o.shot_ref}` : ""}</p>
+                  <p className="text-[12px] text-shTextMuted mt-0.5 truncate">{o.email}{o.phone ? ` · ${o.phone}` : ""}{o.dogs?.length ? ` · ${o.dogs.join(", ")}` : ""}</p>
+                  {o.shot_ref && <p className="text-[13px] font-black text-shGreen mt-0.5 break-words" data-testid={`photo-order-shot-${o.id}`}><i className="fas fa-camera mr-1.5" />Photos {o.shot_ref}</p>}
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     <Pill tone={st.tone} testid={`photo-order-status-${o.id}`}>{st.label}</Pill>
+                    {o.waiting_for_photos && <Pill tone="orange" testid={`photo-order-waiting-${o.id}`}><i className="fas fa-camera" />Waiting for photos</Pill>}
                     {o.contestant_numbers?.length > 0 && <Pill tone="orange"><i className="fas fa-hat-wizard" />{o.contestant_numbers.map((n) => `#${String(n).padStart(3, "0")}`).join(" ")}</Pill>}
                     {o.print_status && o.print_status !== "none" && !(o.status === "refunded" && ["pending", "ready"].includes(o.print_status)) && <Pill>{PRINT_STATUS.find(([k]) => k === o.print_status)?.[1]}</Pill>}
                     {o.sent_at && <Pill tone="green"><i className="fas fa-check" />Sent {fmtWhen(o.sent_at)}</Pill>}
@@ -468,6 +544,8 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
                 </div>
                 <div className="flex flex-wrap sm:flex-col gap-1.5 shrink-0 sm:w-[150px]">
                   {o.status === "ordered" && canPay && <button type="button" onClick={() => setPaying(o)} data-testid={`photo-order-pay-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shGreen text-bgHeader font-black text-[12px] uppercase tracking-widest">Take payment</button>}
+                  {o.status !== "refunded" && <button type="button" onClick={() => setNumbering(o)} disabled={busy === o.id} data-testid={`photo-order-numbers-${o.id}`}
+                                                      className={`min-h-[44px] px-3 rounded-xl font-black text-[12px] uppercase tracking-widest ${o.waiting_for_photos ? "bg-shGreen text-bgHeader" : "bg-shSurfaceRaised text-shText border border-bgHover"}`}>{o.shot_ref ? "Change photo numbers" : "Add photo numbers"}</button>}
                   {o.status === "paid" && <button type="button" onClick={() => patch(o, { status: "ready" }, "Marked ready")} disabled={busy === o.id} data-testid={`photo-order-ready-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shSurfaceRaised text-shText font-black text-[12px] uppercase tracking-widest border border-bgHover">Mark ready</button>}
                   {(o.status === "paid" || o.status === "ready") && <button type="button" onClick={() => setSending(o)} data-testid={`photo-order-send-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shBlue text-white font-black text-[12px] uppercase tracking-widest">Send photos</button>}
                   {o.print && o.status !== "refunded" && (
@@ -488,6 +566,7 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
                                   onCreated={(data) => { setCreating(false); apply(data); onOrdersChanged?.(); if (canPay) setPaying(data.order); }} />}
       {paying && <PaymentSheet base={base} order={paying} onClose={() => setPaying(null)} onPaid={(data, change) => { setPaying(null); apply(data); onOrdersChanged?.(); if (change > 0) setLastChange(change); }} />}
       {sending && <SendSheet base={base} order={sending} onClose={() => setSending(null)} onSent={(data) => { setSending(null); apply(data); }} />}
+      {numbering && <ShotSheet base={base} order={numbering} onClose={() => setNumbering(null)} onSaved={(data) => { setNumbering(null); apply(data); }} />}
     </div>
   );
 }
