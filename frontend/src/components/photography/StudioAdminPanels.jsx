@@ -4,7 +4,7 @@ import { api, formatErr } from "../../lib/api";
 import { todayISO } from "../../lib/date";
 import { compressImage } from "../../lib/imageCompress";
 import { feeSummary } from "../../lib/photoSessionFee";
-import { SESSION_KINDS, blankSessionType, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
+import { SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
 import AdminSection from "../admin/AdminSection";
 import AdminTable from "../admin/AdminTable";
@@ -144,7 +144,20 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <Field label="Location"><input className={FIELD} value={form.photo.location} maxLength={160} onChange={(e) => setPhoto("location", e.target.value)} data-testid="photo-type-location" /></Field>
         <Field label="What the fee includes" hint="Leave empty for the standard notice: digital images and prints are sold separately. Fill in only if this session includes some, e.g. “3 edited digital images”.">
           <input className={FIELD} value={form.photo.fee_includes} maxLength={300} onChange={(e) => setPhoto("fee_includes", e.target.value)} data-testid="photo-type-includes" /></Field>
-        <Field label="Cancellation policy" hint="Shown to clients before they pay."><textarea className={FIELD} rows={2} maxLength={1500} value={form.photo.cancellation_policy} onChange={(e) => setPhoto("cancellation_policy", e.target.value)} data-testid="photo-type-policy" /></Field>
+        <Field label="Cancellation policy" hint="Shown to clients before they pay. It is your wording: the three settings below are what the app actually does, so keep the two in step."><textarea className={FIELD} rows={2} maxLength={1500} value={form.photo.cancellation_policy} onChange={(e) => setPhoto("cancellation_policy", e.target.value)} data-testid="photo-type-policy" /></Field>
+        <div className="rounded-lg border border-shBorder p-3 space-y-3" data-testid="photo-type-change-rules">
+          <p className={LABEL}>Cancelling and moving a booked session</p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Notice for a free change (hours)"><input className={FIELD} type="number" inputMode="numeric" min={1} max={720} value={form.photo.change_notice_hours} onChange={(e) => setPhoto("change_notice_hours", e.target.value)} data-testid="photo-type-notice" /></Field>
+            <Field label="Refund if cancelled later (%)" hint="100 = always a full refund."><input className={FIELD} type="number" inputMode="numeric" min={0} max={100} step={5} value={form.photo.late_cancel_refund_pct} onChange={(e) => setPhoto("late_cancel_refund_pct", e.target.value)} data-testid="photo-type-late-refund" /></Field>
+            <Field label="Moves a client can make online" hint="0 = they ask you."><input className={FIELD} type="number" inputMode="numeric" min={0} max={5} value={form.photo.client_moves_included} onChange={(e) => setPhoto("client_moves_included", e.target.value)} data-testid="photo-type-moves" /></Field>
+          </div>
+          <ul className="text-[13px] text-shText space-y-1" data-testid="photo-type-change-words">
+            <li><i className="fas fa-rotate-left text-shAccent mr-2" />{changeTermsWords(form.photo).cancel}</li>
+            <li><i className="fas fa-calendar-day text-shAccent mr-2" />{changeTermsWords(form.photo).move}</li>
+          </ul>
+          <p className="text-[12px] text-shTextMuted">A client who cancels late is shown the amounts and must agree first. When staff cancel a session late, they choose between keeping that share and refunding in full. Sessions already booked keep the terms they were booked under.</p>
+        </div>
         <Field label="How to prepare"><textarea className={FIELD} rows={2} maxLength={2000} value={form.photo.prep_instructions} onChange={(e) => setPhoto("prep_instructions", e.target.value)} data-testid="photo-type-prep" /></Field>
         <label className="flex items-center gap-3 min-h-[44px] cursor-pointer text-[15px] text-shText">
           <input type="checkbox" className="w-5 h-5" checked={form.active} onChange={(e) => set("active", e.target.checked)} data-testid="photo-type-active" />Offered now (untick to stop taking bookings for it)

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { shortDate } from "../../lib/bookingBlocks";
+import { todayISO } from "../../lib/date";
 import { money, rememberSessionBeingPaid, forgetSessionBeingPaid } from "../../lib/photoSessionFee";
 import { photoFaqItems } from "../../lib/photoFaq";
 import { whenLabel } from "../../lib/photoStudio";
+import { formatTime12 } from "../../lib/videoSessions";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import SectionCard from "../premium/SectionCard";
@@ -32,6 +34,12 @@ const clock = (iso) => (iso ? new Date(iso).toLocaleTimeString(undefined, { hour
 export function feeWords(fee, state) {
   if (!fee || !fee.applies) return "";
   const price = money(fee.price);
+  if (Number(fee.kept_amount) > 0) {
+    // Cancelled late: part (or all) of the fee was kept, under the terms it was booked with.
+    const why = `cancelled less than ${fee.kept_notice_hours || 24} hours ahead`;
+    if (fee.refund_state === "kept") return `Session fee ${money(fee.kept_amount)}: not refunded (${why}).`;
+    return `Session fee: ${money(fee.refund_amount)} ${fee.state === "refunded" ? "refunded" : "coming back"}, ${money(fee.kept_amount)} kept (${why}).`;
+  }
   if (fee.state === "paid") return `Session fee ${price}: paid.`;
   if (fee.state === "waived") return "No session fee to pay.";
   if (fee.state === "refunded") return `Session fee ${money(fee.refund_amount || fee.paid_amount || fee.price)}: refunded.`;
@@ -137,9 +145,142 @@ function QuestionnaireModal({ session, onClose, onSaved }) {
   );
 }
 
+/**
+ * Cancel my session. The amounts are the server's (`session.change.cancel`):
+ * what comes back and, when it is cancelled late, what is kept. Pressing the
+ * button is the client agreeing to them. If the terms changed while this was
+ * open (the notice ran out), the server refuses and the new amounts are shown.
+ */
+function CancelSessionModal({ session, onClose, onDone, onReload }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const terms = session.change?.cancel || {};
+  const late = !!terms.late;
+
+  const cancel = async () => {
+    setBusy(true); setError("");
+    try {
+      const { data } = await api.post(`/portal/photography/sessions/${session.booking_id}/cancel`, { agreed: late });
+      toast.success(data?.message || "Your session is cancelled.", { duration: 12000 });
+      onDone();
+    } catch (e) {
+      setError(formatErr(e.response?.data?.detail) || "That didn't cancel. Please try again.");
+      setBusy(false);
+      onReload();   // what comes back may have just changed: show it as it is now
+    }
+  };
+
+  return (
+    <ModalSurface title="Cancel this session?" onClose={busy ? undefined : onClose} testId="my-session-cancel-modal"
+                  footer={<div className="flex flex-wrap justify-end gap-2">
+                    <PremiumButton variant="ghost" type="button" disabled={busy} onClick={onClose} data-testid="my-session-cancel-keep">Keep my session</PremiumButton>
+                    <PremiumButton variant="danger" type="button" disabled={busy} onClick={cancel} data-testid="my-session-cancel-confirm">
+                      {busy ? "Cancelling…" : late ? (terms.refund > 0 ? `Cancel and refund ${money(terms.refund)}` : "Cancel with no refund") : "Cancel my session"}
+                    </PremiumButton>
+                  </div>}>
+      <div className="space-y-3">
+        <p className="text-[15px] text-shText"><span className="font-black">{session.service_name}</span> · {whenLabel(session)}{petsInWords(session.pets) ? ` · ${petsInWords(session.pets)}` : ""}</p>
+        {terms.words && (
+          <p className={`text-[15px] rounded-lg border p-3 ${late ? "border-shOrange/50 bg-shOrange/10 text-shText" : "border-shBorder text-shText"}`} data-testid="my-session-cancel-money">
+            <i className={`fas ${late ? "fa-triangle-exclamation text-shOrange" : "fa-rotate-left text-shAccent"} mr-2`} />{terms.words}
+          </p>
+        )}
+        {!terms.words && <p className="text-[14px] text-shTextMuted">Nothing has been paid for this session, so there is nothing to refund.</p>}
+        <p className="text-[13px] text-shTextMuted">This can&apos;t be undone. You&apos;re welcome to book a new session whenever you like.</p>
+        {error && <p className="text-[14px] text-red-300" role="alert" data-testid="my-session-cancel-error">{error}</p>}
+      </div>
+    </ModalSurface>
+  );
+}
+
+/**
+ * Move my session to another time. The times offered are the same grid a new
+ * booking is offered (GET /bookings/time-slots), with this session's own
+ * place not counted as taken. The server is the judge of the move itself.
+ */
+function MoveSessionModal({ session, onClose, onDone }) {
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("");
+  const [slots, setSlots] = useState(null);
+  const [slotState, setSlotState] = useState("idle");   // idle | loading | failed
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const left = Number(session.change?.moves_left || 0);
+
+  useEffect(() => {
+    if (!date) { setSlots(null); return undefined; }
+    let stale = false;
+    setSlotState("loading");
+    api.get("/bookings/time-slots", { params: { date_str: date, service_type: "photography", service_id: session.service_id, moving_booking_id: session.booking_id } })
+      .then(({ data }) => { if (!stale) { setSlots(data); setSlotState("idle"); } })
+      .catch(() => { if (!stale) { setSlots(null); setSlotState("failed"); } });
+    return () => { stale = true; };
+  }, [date, session.service_id, session.booking_id]);
+
+  const same = date === session.date && time === session.time;
+  const move = async () => {
+    setBusy(true); setError("");
+    try {
+      await api.post(`/portal/photography/sessions/${session.booking_id}/move`, { date, time });
+      toast.success(`Your session is now ${whenLabel({ date, time })}.`);
+      onDone();
+    } catch (e) {
+      setError(formatErr(e.response?.data?.detail) || "That didn't move. Please try again.");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalSurface title="Move this session" onClose={busy ? undefined : onClose} maxWidth="max-w-lg" testId="my-session-move-modal"
+                  footer={<div className="flex flex-wrap justify-end gap-2">
+                    <PremiumButton variant="ghost" type="button" disabled={busy} onClick={onClose} data-testid="my-session-move-keep">Keep its time</PremiumButton>
+                    <PremiumButton variant="orange" type="button" disabled={busy || !date || !time || same} onClick={move} data-testid="my-session-move-confirm">
+                      {busy ? "Moving…" : date && time ? `Move to ${whenLabel({ date, time })}` : "Pick a day and time"}
+                    </PremiumButton>
+                  </div>}>
+      <div className="space-y-3">
+        <p className="text-[15px] text-shText"><span className="font-black">{session.service_name}</span> is booked for <span className="font-bold">{whenLabel(session)}</span>.</p>
+        <p className="text-[14px] text-shText rounded-lg border border-shBorder p-3" data-testid="my-session-move-left">
+          <i className="fas fa-circle-info text-shAccent mr-2" />
+          {left === 1 ? "Your session includes one move, and this uses it. After it, message us if you need another time." : `You can move this session ${left} more times.`}
+        </p>
+        <div>
+          <label className="block text-[13px] font-black uppercase tracking-widest text-shTextMuted" htmlFor="my-session-move-date">Pick a new day</label>
+          <input id="my-session-move-date" type="date" value={date} min={todayISO()} onChange={(e) => { setDate(e.target.value); setTime(""); }}
+                 className={`${FIELD} mt-1`} data-testid="my-session-move-date" />
+        </div>
+        {date && (
+          <div>
+            <p className="block text-[13px] font-black uppercase tracking-widest text-shTextMuted">Open times</p>
+            {slotState === "loading" && <p className="text-[14px] text-shTextMuted mt-2"><i className="fas fa-spinner fa-spin mr-1" />Checking openings…</p>}
+            {slotState === "failed" && <p className="text-[14px] text-shOrange mt-2">We couldn&apos;t load the times for that day. Pick the day again to retry.</p>}
+            {slotState === "idle" && slots?.closed && <p className="text-[14px] text-shOrange mt-2" data-testid="my-session-move-closed">We&apos;re closed for photography that day. Please pick another day.</p>}
+            {slotState === "idle" && slots && !slots.closed && (
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 mt-2 max-h-56 overflow-y-auto p-1">
+                {!(slots.slots || []).some((s) => s.available) && <p className="col-span-full text-[14px] text-shTextMuted text-center py-3" data-testid="my-session-move-none">No open times that day. Please pick another day.</p>}
+                {(slots.slots || []).filter((s) => s.available).map((s) => (
+                  <button key={s.time} type="button" onClick={() => setTime(s.time)} data-testid={`my-session-move-slot-${s.time}`} aria-pressed={time === s.time}
+                          className={`min-h-[44px] rounded text-[14px] font-black border ${time === s.time ? "bg-shAccent text-black border-shAccent" : "border-shBorder text-shText hover:border-shAccent"}`}>
+                    {formatTime12(s.time)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {error && <p className="text-[14px] text-red-300" role="alert" data-testid="my-session-move-error">{error}</p>}
+      </div>
+    </ModalSurface>
+  );
+}
+
 function SessionCard({ session, onReload, onManage }) {
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [changing, setChanging] = useState("");   // "" | "cancel" | "move"
+  const change = session.change || null;
+  // A session this screen can't cancel or move itself (an older kind with no fee of its own) still goes to My Bookings.
+  const handledHere = !!change && (change.can_cancel || change.can_move || !!change.cancel_blocked || !!change.move_blocked);
   const payKey = useRef(null);
   const fee = session.fee || {};
   const ahead = session.when === "upcoming";
@@ -207,13 +348,28 @@ function SessionCard({ session, onReload, onManage }) {
             <i className="fas fa-clipboard-list" /> {session.questionnaire.answered ? "Change my answers" : "Tell us about your pet"}
           </PremiumButton>
         )}
-        {ahead && session.state !== "holding" && onManage && (
+        {ahead && change?.can_move && (
+          <PremiumButton variant="secondary" type="button" onClick={() => setChanging("move")} data-testid="my-session-move">
+            <i className="fas fa-calendar-day" /> Move it
+          </PremiumButton>
+        )}
+        {ahead && change?.can_cancel && (
+          <PremiumButton variant="ghost" type="button" onClick={() => setChanging("cancel")} data-testid="my-session-cancel">Cancel session</PremiumButton>
+        )}
+        {ahead && session.state !== "holding" && onManage && !handledHere && (
           <PremiumButton variant="ghost" type="button" onClick={onManage} data-testid="my-session-manage">Change or cancel</PremiumButton>
         )}
       </div>
+      {ahead && handledHere && (change.move_blocked || change.cancel_blocked) && (
+        <p className="text-[13px] text-shTextMuted mt-2" data-testid="my-session-change-note">
+          {[change.move_blocked, change.cancel_blocked].filter(Boolean).join(" ")}
+        </p>
+      )}
       {fee.can_pay_online && <p className="text-[12px] text-shTextMuted mt-2">The session fee doesn&apos;t include digital images or prints. You choose those from your gallery afterwards.</p>}
 
       {asking && <QuestionnaireModal session={session} onClose={() => setAsking(false)} onSaved={() => { setAsking(false); onReload(); }} />}
+      {changing === "cancel" && <CancelSessionModal session={session} onClose={() => setChanging("")} onReload={onReload} onDone={() => { setChanging(""); onReload(); }} />}
+      {changing === "move" && <MoveSessionModal session={session} onClose={() => setChanging("")} onDone={() => { setChanging(""); onReload(); }} />}
     </SectionCard>
   );
 }

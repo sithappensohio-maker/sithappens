@@ -179,6 +179,18 @@ async def assert_refundable(order: dict, line: dict) -> None:
                 "so its fee can't be refunded automatically."))
 
 
+async def line_refund_amount(order: dict, line: dict, amount: float) -> float:
+    """What the Shop refunds for a photography session's line: `amount` (what
+    is left of the line), less what a late cancellation keeps. Read from the
+    session, never from a request, so the Shop's refund screen and the cancel
+    itself can only ever send back the same figure."""
+    key = line.get("photo_session_key") or key_for(line.get("ref_id"))
+    if not key:
+        return amount
+    kept = fees.kept_of(await fees._fee_row(_g, key))
+    return round(max(0.0, float(amount or 0) - kept), 2) if kept > 0.005 else amount
+
+
 async def revoke_line(order: dict, line: dict, attempt_id: str) -> None:
     """After Stripe confirms the refund: the session is no longer paid for, so
     it is cancelled and its time freed. Marks the line refunded so a Retry
@@ -212,7 +224,9 @@ async def refund_cancelled(g: dict, bookings: List[dict], fee: dict, user: Optio
     order_id, item_id = fee.get("paid_order_id"), fee.get("paid_item_id")
     if not order_id:
         return {"state": "none"}
-    amount = round(float(fee.get("paid_amount") or 0), 2)
+    # What goes back: everything paid, less what a late cancellation keeps. The Shop's
+    # refund works the same amount out for itself (line_refund_amount, below).
+    amount = fees._due_back(fee, fee.get("paid_amount"))
     db, key = g["db"], sessions.key_of(bookings[0])
     try:
         if fee.get("refunded"):
@@ -257,8 +271,11 @@ async def flag_order(g: dict, bookings: List[dict], fee: dict, why: str = "") ->
     try:
         db = g["db"]
         lead = sessions.lead_of(bookings)
+        kept = fees.kept_of(fee)
         reason = (f"{fees._dogs(bookings)}'s photography session on {fees._when(lead)} was cancelled, and "
                   f"${float(fee.get('paid_amount') or 0):.2f} was paid for it online. Refund the photography session on this order."
+                  + (f" It was cancelled late, so ${kept:.2f} is kept and ${fees._due_back(fee, fee.get('paid_amount')):.2f} goes back: "
+                     "the refund here sends that amount." if kept > 0.005 else "")
                   + (f" {why}" if why else ""))
         res = await db.shop_orders.update_one(
             {"id": order_id, "lines.kind": KIND},

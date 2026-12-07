@@ -45,8 +45,27 @@ export const blankSessionType = () => ({
   name: "", description: "", base_price: 50, duration_minutes: 30, active: true,
   photo: { session_kind: "studio", included_pets: 1, max_pets: 1, extra_pet_fee: 0, buffer_before_minutes: 0,
     buffer_after_minutes: 0, location: "", gallery_delivery_days: "", cancellation_policy: "", prep_instructions: "",
-    fee_includes: "", pay_when: "online", visibility: "public", available_from: "", available_until: "" },
+    fee_includes: "", pay_when: "online", visibility: "public", available_from: "", available_until: "",
+    // Changing a booked session. These starting values are "as it always was": a full
+    // refund whenever it is cancelled, and clients ask the studio to move it.
+    change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0 },
 });
+
+// What a session type's three change settings mean, in one sentence each, for the form
+// (the server's rule: backend/domains/photography/change_rules.py).
+export function changeTermsWords(photo) {
+  const n = (v, fallback) => (String(v ?? "").trim() === "" || Number.isNaN(Number(v)) ? fallback : Number(v));
+  const hours = Math.max(1, Math.round(n(photo?.change_notice_hours, 24)));
+  const pct = Math.min(100, Math.max(0, Math.round(n(photo?.late_cancel_refund_pct, 100))));
+  const moves = Math.min(5, Math.max(0, Math.round(n(photo?.client_moves_included, 0))));
+  const cancel = pct >= 100
+    ? "A cancelled session's fee is always refunded in full."
+    : `Cancelled ${hours} hours or more ahead: refunded in full. Cancelled later than that: ${pct === 0 ? "nothing is refunded" : `${pct}% is refunded and ${100 - pct}% is kept`}.`;
+  const move = moves === 0
+    ? "Clients ask you to move a session; they can't move it online."
+    : `A client can move it online ${moves === 1 ? "once" : `${moves} times`}, up to ${hours} hours before it starts.`;
+  return { cancel, move };
+}
 
 // What is sent to PUT/POST /services for a session type: the service's own
 // fields plus its photography block. Numbers are numbers; an empty gallery
@@ -84,6 +103,10 @@ export function sessionTypeBody(form, existing = null) {
       // A seasonal session type: the first and last day a client can book it on (empty = all year).
       available_from: p.available_from || null,
       available_until: p.available_until || null,
+      // Changing a booked session: notice for a free change, the share refunded after it, a client's own online moves.
+      change_notice_hours: Math.min(720, Math.max(1, Math.round(num(p.change_notice_hours, 24)))),
+      late_cancel_refund_pct: Math.min(100, Math.max(0, Math.round(num(p.late_cancel_refund_pct, 100)))),
+      client_moves_included: Math.min(5, Math.max(0, Math.round(num(p.client_moves_included, 0)))),
     },
   };
 }

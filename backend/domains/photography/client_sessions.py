@@ -18,10 +18,10 @@ Rules:
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
-from domains.photography import fee as session_fee, questionnaire, service_fields, sessions, studio_settings
+from domains.photography import client_changes, fee as session_fee, questionnaire, service_fields, sessions, studio_settings
 
 PAST_DAYS = 400          # how far back a client's finished sessions are listed
 MAX_PAST = 24
@@ -77,7 +77,7 @@ def _state(status: str, holding: bool, gallery_ready: bool, upcoming: bool) -> t
 
 
 def _view(bookings: List[dict], row: Optional[dict], service: Optional[dict], cfg: dict, *,
-          client_id: str, today: str, gallery_ready: bool) -> dict:
+          client_id: str, today: str, gallery_ready: bool, clock: Optional[dict] = None) -> dict:
     row = row or {}
     mine = [b for b in bookings if client_id in (b.get("client_id"), b.get("bill_to_client_id"))]
     own_live = sessions.live_of([b for b in mine if b.get("client_id") == client_id]) or sessions.live_of(mine) or mine
@@ -121,6 +121,11 @@ def _view(bookings: List[dict], row: Optional[dict], service: Optional[dict], cf
         "fee_notice": described.get("notice") or "",
         "questionnaire": {"answered": answers["answered"],
                           "can_edit": key in ("holding", "pending", "confirmed", "in_studio")},
+        # Cancelling it or moving it from here: whether each is possible now, and the money a cancel moves.
+        "service_id": lead.get("service_id"),
+        "change": client_changes.options(bookings, row, client_id=client_id,
+                                         open_to_change=bool(clock) and upcoming and key in ("pending", "confirmed"),
+                                         **(clock or {"now": None, "tz": None, "cutoff_hours": 24})),
     }
 
 
@@ -143,7 +148,14 @@ async def mine(g: dict, client_id: str) -> dict:
     keys = list(by_key)
     rows = {r["session_key"]: r for r in await db.photo_sessions.find(
         {"session_key": {"$in": keys}},
-        {"_id": 0, "session_key": 1, "stage": 1, "fee": 1, "deliver_by": 1, "questionnaire.saved_at": 1}).to_list(len(keys))}
+        {"_id": 0, "session_key": 1, "stage": 1, "fee": 1, "deliver_by": 1, "questionnaire.saved_at": 1,
+         "client_moves": 1}).to_list(len(keys))}
+    rules = (await g["get_settings"]()).get("booking_rules") or {}
+    try:
+        cutoff = max(0, int(rules.get("cancellation_cutoff_hours", 24)))
+    except (TypeError, ValueError):
+        cutoff = 24
+    clock = {"now": datetime.now(g["BUSINESS_TZ"]), "tz": g["BUSINESS_TZ"], "cutoff_hours": cutoff}
     service_ids = list({b.get("service_id") for group in by_key.values() for b in group if b.get("service_id")})
     services = {s["id"]: s for s in await db.services.find({"id": {"$in": service_ids}}, {"_id": 0}).to_list(len(service_ids) or 1)}
     ready: Dict[str, bool] = {}
@@ -158,7 +170,7 @@ async def mine(g: dict, client_id: str) -> dict:
         if not any(client_id in (b.get("client_id"), b.get("bill_to_client_id")) for b in group):
             continue
         views.append(_view(group, rows.get(key), services.get(sessions.lead_of(group).get("service_id")), cfg,
-                           client_id=client_id, today=today.isoformat(), gallery_ready=ready.get(key, False)))
+                           client_id=client_id, today=today.isoformat(), gallery_ready=ready.get(key, False), clock=clock))
     order = lambda v: (v["date"] or "", v["time"] or "", v["session_key"])   # noqa: E731
     upcoming = sorted([v for v in views if v["when"] == "upcoming"], key=order)
     past = sorted([v for v in views if v["when"] == "past"], key=order, reverse=True)[:MAX_PAST]

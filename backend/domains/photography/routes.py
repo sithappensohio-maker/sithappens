@@ -14,6 +14,7 @@ published galleries.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from typing import List, Optional
 
 from fastapi import Depends, HTTPException, Query, Request
@@ -21,8 +22,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from domains.photography import (
-    client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page, questionnaire, report,
-    sessions, studio_settings,
+    change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
+    questionnaire, report, sessions, studio_settings,
 )
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
@@ -39,6 +40,10 @@ class PhotoStageIn(BaseModel):
 class PhotoMoveIn(BaseModel):
     date: str = Field(min_length=8, max_length=10)
     time: str = Field(min_length=4, max_length=5)   # "14:30"
+
+
+class PhotoClientCancelIn(BaseModel):
+    agreed: bool = False   # "I have seen what comes back" for a late cancellation
 
 
 class PhotoNotesIn(BaseModel):
@@ -125,7 +130,15 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     async def _fee_view(booking_id: str, *, staff: bool) -> dict:
         bookings, session_fee = await fee.load(g, booking_id)
-        return fee.view(session_fee, bookings, staff=staff)
+        out = fee.view(session_fee, bookings, staff=staff)
+        if staff and session_fee and sessions.live_of(bookings):
+            # What cancelling it right now would do to the fee (the cancel box offers both ways).
+            tz = g["BUSINESS_TZ"]
+            out["cancel_now"] = {
+                **change_rules.cancel_terms(bookings, session_fee, now=datetime.now(tz), tz=tz),
+                # Only the cancel that ends the session moves its money: one dog of two leaving does not.
+                "ends_session": [b["id"] for b in sessions.live_of(bookings)] == [booking_id]}
+        return out
 
     async def _session_view(booking_id: str, user: dict) -> dict:
         out = await sessions.detail(g, booking_id)
@@ -200,7 +213,8 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     @api.get("/admin/photography/sessions/{booking_id}/fee")
     async def admin_photo_fee(booking_id: str, user: dict = Depends(staff_only)):
-        if not (g["_perms_for"](user).get("take_payments") or g["_perms_for"](user).get("photo_sessions")):
+        perms = g["_perms_for"](user)   # (booking_edit: whoever cancels a session sees what the cancel does to its fee)
+        if not (perms.get("take_payments") or perms.get("photo_sessions") or perms.get("booking_edit")):
             raise HTTPException(status_code=403, detail="Missing permission: take_payments or photo_sessions")
         await fee.release_lapsed(g)
         return await _fee_view(booking_id, staff=True)
@@ -247,6 +261,24 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         if user["client_id"] not in [b.get("client_id") for b in bookings] + [b.get("bill_to_client_id") for b in bookings]:
             raise HTTPException(status_code=404, detail="Photography session not found.")
         return fee.view(session_fee, bookings, staff=False)
+
+    # A client changing their own booked session (change_rules.py says when they may).
+
+    @api.post("/portal/photography/sessions/{booking_id}/cancel")
+    async def portal_photo_session_cancel(booking_id: str, body: PhotoClientCancelIn, user: dict = Depends(get_current_user)):
+        """Cancel my session. A late cancellation that keeps part of the fee is
+        refused until `agreed` says the client has seen the amounts."""
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        return await client_changes.cancel(g, booking_id, user, body.agreed)
+
+    @api.post("/portal/photography/sessions/{booking_id}/move")
+    async def portal_photo_session_move(booking_id: str, body: PhotoMoveIn, user: dict = Depends(get_current_user)):
+        """Move my session to another time, where its terms include a move."""
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        await moving.client_move(g, booking_id, body.date, body.time, user)
+        return {"ok": True}
 
     # ------------------------------------------------------- questionnaire
 
@@ -399,6 +431,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "public_photography_page": public_photography_page, "admin_photo_cover_save": admin_photo_cover_save,
         "admin_photo_cover_remove": admin_photo_cover_remove,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
+        "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,
         "admin_photo_session_questionnaire": admin_photo_session_questionnaire,
         "portal_photo_questionnaire": portal_photo_questionnaire,

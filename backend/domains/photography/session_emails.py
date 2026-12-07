@@ -103,15 +103,22 @@ def refund_words(fee: Optional[dict]) -> str:
     if not fee.get("paid"):
         return "Nothing had been paid, so there is nothing to refund."
     refund = fee.get("refund") or {}
-    amount = _usd(refund.get("amount") or fee.get("paid_amount") or fee.get("price"))
+    paid = fee.get("paid_amount") or fee.get("price")
+    # Cancelled late: part (or all) of the fee was kept, under the terms the session was booked with.
+    late, kept = fee.get("late_cancel") or {}, fees.kept_of(fee)
+    why = f"because the session was cancelled less than {int(late.get('notice_hours') or 24)} hours before it started"
+    if kept > 0.005 and str(refund.get("state") or "") == "kept":
+        return f"Your {_usd(paid)} session fee is not refunded, {why}."
+    kept_words = f" {_usd(kept)} of your {_usd(paid)} session fee was kept, {why}." if kept > 0.005 else ""
+    amount = _usd(refund.get("amount") or (fees._due_back(fee, paid) if kept > 0.005 else paid))
     desk = bool(fee.get("paid_in_person"))
     state = "sent" if fee.get("refunded") else str(refund.get("state") or "")
     if state == "sent":
         return (f"{amount} has been refunded." if desk else
-                f"{amount} has been refunded to the card you paid with. It can take a few business days to show.")
+                f"{amount} has been refunded to the card you paid with. It can take a few business days to show.") + kept_words
     if state == "pending":
-        return f"Your {amount} refund is on its way to the card you paid with. It can take a few business days to show."
-    return f"We owe you {amount} back and will be in touch to return it."
+        return f"Your {amount} refund is on its way to the card you paid with. It can take a few business days to show." + kept_words
+    return f"We owe you {amount} back and will be in touch to return it." + kept_words
 
 
 async def _customers(g: dict, bookings: List[dict]) -> List[dict]:

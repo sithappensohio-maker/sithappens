@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { bookingFailure, shortDate } from "../../lib/bookingBlocks";
 import { addDaysISO, todayISO } from "../../lib/date";
-import { feeSummary, maxPetsFor, money, paysOnline, rememberSessionBeingPaid, sessionFeeFor } from "../../lib/photoSessionFee";
+import { changeTermsLines, feeSummary, maxPetsFor, money, paysOnline, rememberSessionBeingPaid, sessionFeeFor } from "../../lib/photoSessionFee";
 import { formatTime12 } from "../../lib/videoSessions";
 import BookingBlockNotice from "../BookingBlockNotice";
 import PremiumButton from "../premium/PremiumButton";
@@ -310,6 +310,11 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
             </p>
             {service.session_fee?.cancellation_policy && (
               <p className="text-[13px] text-shTextMuted whitespace-pre-wrap" data-testid="photo-book-policy"><span className="font-black text-shText">Cancelling: </span>{service.session_fee.cancellation_policy}</p>
+            )}
+            {changeTermsLines(service).length > 0 && (
+              <ul className="text-[13px] text-shText space-y-1" data-testid="photo-book-change-terms">
+                {changeTermsLines(service).map((line) => <li key={line}><i className="fas fa-circle-check text-shAccent mr-2" />{line}</li>)}
+              </ul>
             )}
             <p className="text-[14px] text-shTextMuted" data-testid="photo-book-payment-line">
               {online ? `Your time is held for a few minutes while you pay. It is confirmed once the ${money(fee)} payment goes through.` : service.payment?.detail}

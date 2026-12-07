@@ -5880,7 +5880,10 @@ async def reject_booking(booking_id: str, user: dict = Depends(require_admin)):
     return booking
 
 async def cancel_booking(booking_id: str, forfeit: bool = False, user: dict = Depends(get_current_user),
-                         undo_check_in: bool = False):
+                         undo_check_in: bool = False, late_cancel: bool = False):
+    # `late_cancel` is for a photography session cancelled with less notice than its session type
+    # asks (photography/change_rules.py): from a client it says "I have seen what comes back";
+    # from staff it says "keep the late share" (without it, staff refund in full).
     # Who may cancel is settled before the money lock below, so an account
     # without the right can't hold up this client's checkouts (guards.py).
     booking_guards.require_cancel_rights(user, forfeit, _perms_for)
@@ -5891,6 +5894,9 @@ async def cancel_booking(booking_id: str, forfeit: bool = False, user: dict = De
         own, _coll, _archived = await _load_booking_for_financial_correction(booking_id)
         if own and own.get("client_id") != user.get("client_id"):
             raise HTTPException(status_code=403, detail="Not allowed")
+    # A photography session being cancelled late: what its terms keep, read before the cancel
+    # (a client who hasn't been shown the amounts is refused here, and nothing is cancelled).
+    photo_late = await photo_fee.before_cancel(globals(), booking_id, user, late_cancel)
     # Serialize every cancellation with checkout/refund/adjustment activity.
     # Otherwise a cancellation and checkout could both pass their first read
     # and then update money/credits in conflicting directions.
@@ -5900,8 +5906,9 @@ async def cancel_booking(booking_id: str, forfeit: bool = False, user: dict = De
     finally:
         await _release_booking_financial_correction_guard(owner, keys, client_id, operation_id)
     await _flag_paid_addons_of_closed_booking(booking_id)
-    # The last booking of a photography session whose fee was paid: the money goes back.
-    photo_refund = await photo_fee.after_closed(globals(), booking_id, user)
+    # The last booking of a photography session whose fee was paid: the money goes back
+    # (all of it, or what a late cancellation leaves).
+    photo_refund = await photo_fee.after_closed(globals(), booking_id, user, late=photo_late)
     if photo_refund and isinstance(out, dict):
         out["refund"] = photo_refund   # tells the screen how the refund went
     await photo_session_emails.after_cancel(globals(), booking_id, user)   # the customer is told, with what happens to the fee
@@ -5964,9 +5971,13 @@ async def _cancel_booking_impl(booking_id: str, forfeit: bool, user: dict, undo_
     starts = booking_guards.visit_start(booking, lambda b: _booking_start_local(b, settings), BUSINESS_TZ)
     # Cancellation cutoff for clients only (admins + employees bypass)
     if user.get("role") == "client":
-        cutoff_hours = int(settings.get("booking_rules", {}).get("cancellation_cutoff_hours", 24))
-        if starts and starts - datetime.now(BUSINESS_TZ) < timedelta(hours=cutoff_hours):
-            raise booking_guards.cancel_cutoff_block(cutoff_hours, starts)
+        # A photography session booked under a late-cancellation rule is cancellable online until
+        # it starts, and the rule says what comes back (photography/change_rules.py). Anything
+        # else stops at the usual cutoff.
+        if not await photo_fee.client_cancels_by_rule(globals(), booking):
+            cutoff_hours = int(settings.get("booking_rules", {}).get("cancellation_cutoff_hours", 24))
+            if starts and starts - datetime.now(BUSINESS_TZ) < timedelta(hours=cutoff_hours):
+                raise booking_guards.cancel_cutoff_block(cutoff_hours, starts)
     update_payload: Dict[str, Any] = {"status": "cancelled", "cancelled_at": now_iso()}
     if forfeit:
         # Snapshot the fee at the moment of cancellation so later price changes
@@ -6198,6 +6209,7 @@ async def list_time_slots(
     duration: Optional[int] = None,
     service_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
+    moving_booking_id: Optional[str] = None,
 ):
     """Return the candidate slots for a given date and time-slotted service.
     Each slot is marked available/blocked; the blocking pool is shared across
@@ -6255,6 +6267,16 @@ async def list_time_slots(
     # Every live timed appointment on this date — lessons, grooming, portraits
     # and Meet & Greets (audit #34) — to see if each candidate slot overlaps one.
     existing = await time_pool.appointments(db, date_str, settings=settings, default_minutes=_get_default_duration)
+    if moving_booking_id:
+        # Picking a new time for an appointment that is being moved: its own place is not "taken".
+        # Only for staff, or the client the appointment belongs to.
+        moving = await db.bookings.find_one(
+            {"id": moving_booking_id}, {"_id": 0, "id": 1, "group_id": 1, "client_id": 1, "bill_to_client_id": 1})
+        if moving and (user.get("role") != "client" or user.get("client_id") in (moving.get("client_id"), moving.get("bill_to_client_id"))):
+            own_ids = {moving_booking_id}
+            if moving.get("group_id"):
+                own_ids |= {b["id"] async for b in db.bookings.find({"group_id": moving["group_id"]}, {"_id": 0, "id": 1})}
+            existing = [b for b in existing if b.get("id") not in own_ids]
 
     # The time rules the booking itself applies (audit #46), so a greyed slot is one Book would refuse.
     try:
@@ -41920,6 +41942,8 @@ async def _build_shop_refund_plan(order: dict, requested: list[ShopRefundLineIn]
         if req.quantity > remaining_qty:
             raise HTTPException(status_code=400, detail=f"Only {remaining_qty} of {line.get('name') or 'this item'} remain refundable.")
         amount, tax = _shop_line_refund_amount(line, req.quantity)
+        if line.get("kind") == photo_fee_online.KIND:   # a session cancelled late keeps part of its fee
+            amount = await photo_fee_online.line_refund_amount(order, line, amount)
         if amount <= 0.005:
             raise HTTPException(status_code=400, detail=f"{line.get('name') or 'This line'} has no refundable value remaining.")
         planned.append({
@@ -61952,8 +61976,8 @@ globals().update(register_video_session_routes(api=api, server_globals=globals()
 # Photography Studio — what happens to a photography booking after it is made:
 # production status, customers' gallery links, Pixieset sales (domains/photography).
 from domains.photography.routes import (  # noqa: E402,F401
-    PhotoChecklistIn, PhotoDeadlineIn, PhotoExternalSaleIn, PhotoGalleryEditIn, PhotoGalleryIn, PhotoNotesIn,
-    PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
+    PhotoChecklistIn, PhotoClientCancelIn, PhotoDeadlineIn, PhotoExternalSaleIn, PhotoGalleryEditIn, PhotoGalleryIn, PhotoMoveIn,
+    PhotoNotesIn, PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
 )
 globals().update(register_photography_routes(api=api, server_globals=globals()))
 

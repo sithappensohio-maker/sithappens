@@ -191,3 +191,96 @@ test("the FAQ uses the studio's own numbers and fee wording; the fee sentence co
   expect(feeWords(fee(), "canceled")).toBe("");
   expect(feeWords(fee(), "confirmed")).toBe("Session fee $50.00: not paid yet.");
 });
+
+// ───────────────────────── cancelling and moving a booked session
+
+const change = (over = {}) => ({ can_cancel: true, cancel_blocked: "", can_move: true, move_blocked: "", moves_left: 1,
+  cancel: { late: false, words: "Your $50.00 session fee is refunded in full.", paid: 50, refund: 50, kept: 0, notice_hours: 24 }, ...over });
+const booked = (over = {}) => session({ service_id: "svc-1", fee: fee({ state: "paid", pay: null, can_pay_online: false }), change: change(), ...over });
+const setValue = async (id, value) => {
+  const el = q(id);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await flush();
+};
+
+test("cancelling shows what comes back first, and a late cancellation sends the client's agreement", async () => {
+  list.upcoming = [booked()];
+  await mount(<MyPhotoSessions onManage={jest.fn()} />);
+  expect(q("my-session-manage")).toBeNull();                                   // cancelled and moved from here now
+  await click("my-session-cancel");
+  expect(q("my-session-cancel-money").textContent).toMatch(/\$50\.00 session fee is refunded in full/);
+  expect(q("my-session-cancel-confirm").textContent).toBe("Cancel my session");
+  await click("my-session-cancel-keep");                                       // changed their mind: nothing is sent
+  expect(q("my-session-cancel-modal")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+
+  api.post.mockResolvedValueOnce({ data: { message: "Your session is cancelled. $50.00 has been refunded." } });
+  await click("my-session-cancel");
+  await click("my-session-cancel-confirm");
+  expect(api.post).toHaveBeenCalledWith("/portal/photography/sessions/b-1/cancel", { agreed: false });
+  expect(toast.success).toHaveBeenCalledWith("Your session is cancelled. $50.00 has been refunded.", expect.anything());
+  expect(calls(api.get, "/portal/photography/sessions")).toHaveLength(2);
+  act(() => root.unmount()); host.remove();
+
+  // Less notice than its terms ask: the amounts are on the button, and pressing it is the agreement.
+  const late = "$25.00 of your $50.00 session fee is refunded and $25.00 is kept, because the session is less than 24 hours away.";
+  list.upcoming = [booked({ change: change({ can_move: false, move_blocked: "A session can be moved online until 24 hours before it starts. Message us and we'll help.",
+    cancel: { late: true, words: late, paid: 50, refund: 25, kept: 25, notice_hours: 24 } }) })];
+  api.post.mockReset();
+  await mount(<MyPhotoSessions />);
+  expect(q("my-session-move")).toBeNull();
+  expect(q("my-session-change-note").textContent).toMatch(/until 24 hours before it starts/);
+  await click("my-session-cancel");
+  expect(q("my-session-cancel-money").textContent).toBe(late);
+  expect(q("my-session-cancel-confirm").textContent).toBe("Cancel and refund $25.00");
+  // The terms changed while the window was open: the server says no, and nothing is hidden.
+  api.post.mockRejectedValueOnce({ response: { data: { detail: "Your $50.00 session fee is not refunded." } } });
+  await click("my-session-cancel-confirm");
+  expect(api.post).toHaveBeenCalledWith("/portal/photography/sessions/b-1/cancel", { agreed: true });
+  expect(q("my-session-cancel-error").textContent).toBe("Your $50.00 session fee is not refunded.");
+  expect(q("my-session-cancel-modal")).not.toBeNull();
+  expect(toast.success).toHaveBeenCalledTimes(1);
+});
+
+test("moving offers only the open times, leaves its own place out of the count, and sends the new day and time", async () => {
+  list.upcoming = [booked()];
+  const before = api.get.getMockImplementation();
+  api.get.mockImplementation((url, opts) => (url === "/bookings/time-slots"
+    ? Promise.resolve({ data: { closed: false, slots: [{ time: "10:00", available: false }, { time: "11:00", available: true }] } })
+    : before(url, opts)));
+  await mount(<MyPhotoSessions />);
+  await click("my-session-move");
+  expect(q("my-session-move-left").textContent).toMatch(/includes one move, and this uses it/);
+  expect(q("my-session-move-confirm").disabled).toBe(true);
+  await setValue("my-session-move-date", "2031-05-07");
+  expect(calls(api.get, "/bookings/time-slots")[0][1]).toEqual({ params: { date_str: "2031-05-07", service_type: "photography", service_id: "svc-1", moving_booking_id: "b-1" } });
+  expect(q("my-session-move-slot-10:00")).toBeNull();                          // taken: not offered at all
+  await click("my-session-move-slot-11:00");
+  expect(q("my-session-move-confirm").textContent).toMatch(/^Move to .*11:00 AM/);
+
+  api.post.mockRejectedValueOnce({ response: { data: { detail: "That time isn't free any more. Please pick another one." } } });
+  await click("my-session-move-confirm");
+  expect(q("my-session-move-error").textContent).toMatch(/isn't free any more/);
+  api.post.mockResolvedValueOnce({ data: { ok: true } });
+  await click("my-session-move-confirm");
+  expect(api.post).toHaveBeenLastCalledWith("/portal/photography/sessions/b-1/move", { date: "2031-05-07", time: "11:00" });
+  expect(q("my-session-move-modal")).toBeNull();
+  expect(calls(api.get, "/portal/photography/sessions")).toHaveLength(2);
+});
+
+test("an older kind of session still goes to My Bookings, and the fee line says what a late cancellation kept", async () => {
+  const onManage = jest.fn();
+  list.upcoming = [session({ change: { can_cancel: false, cancel_blocked: "", can_move: false, move_blocked: "", moves_left: 0, cancel: null } })];
+  await mount(<MyPhotoSessions onManage={onManage} />);
+  expect(q("my-session-cancel")).toBeNull();
+  await click("my-session-manage");
+  expect(onManage).toHaveBeenCalledTimes(1);
+  expect(feeWords(fee({ state: "refunded", refund_state: "sent", refund_amount: 25, kept_amount: 25, kept_notice_hours: 24 }), "canceled"))
+    .toBe("Session fee: $25.00 refunded, $25.00 kept (cancelled less than 24 hours ahead).");
+  expect(feeWords(fee({ state: "paid", refund_state: "kept", refund_amount: 0, kept_amount: 50, kept_notice_hours: 48 }), "canceled"))
+    .toBe("Session fee $50.00: not refunded (cancelled less than 48 hours ahead).");
+});
