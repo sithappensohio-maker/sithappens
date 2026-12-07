@@ -203,6 +203,26 @@ test("session types list only real photography services and save in the server's
   close();
 });
 
+test("a session type's cancel and move settings are sent, with a plain summary of what they do", async () => {
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-new");
+  // Starting values are how every type always behaved.
+  expect(q("photo-type-change-words").textContent).toMatch(/always refunded in full/);
+  expect(q("photo-type-change-words").textContent).toMatch(/can't move it online/);
+  await type("photo-type-name", "The Sit Pretty Session");
+  await type("photo-type-late-refund", "50");
+  await type("photo-type-moves", "1");
+  expect(q("photo-type-change-words").textContent).toMatch(/Cancelled 24 hours or more ahead: refunded in full\. Cancelled later than that: 50% is refunded and 50% is kept\./);
+  expect(q("photo-type-change-words").textContent).toMatch(/can move it online once, up to 24 hours before it starts/);
+  await click("photo-type-save");
+  expect(calls(api.post, "/services")[0][1].photo).toMatchObject({ change_notice_hours: 24, late_cancel_refund_pct: 50, client_moves_included: 1 });
+  // A type saved before these settings existed is sent the old behaviour, never a blank.
+  expect(sessionTypeBody({ ...blankSessionType(), name: "Old", photo: { max_pets: 2 } }).photo)
+    .toMatchObject({ change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0 });
+  close();
+});
+
 test("a session type is deleted from its card, and the server's refusal is shown as it wrote it", async () => {
   const { toast } = require("sonner");
   toast.success.mockClear(); toast.error.mockClear();

@@ -21,7 +21,7 @@ export function photoFaqItems(studio, where = "portal") {
         ? "Some sessions are paid online when you book; others are paid when you arrive. Each session type above says which."
         : "Some sessions are paid online when you book; others are paid when you arrive. Each of your sessions on this page says which, and shows a Pay button when there is something to pay online." },
     { q: "Can I change or cancel a session?",
-      a: `Yes. Use your bookings ${account ? "in your account" : "on the portal home"}, or message us. If a session you've paid for is cancelled before it happens, the session fee is refunded.` },
+      a: `Yes. Open the session under My Sessions ${account ? "in your account" : "on this page"} to cancel it, or to move it where that session includes a move, or message us. How much of a paid session fee comes back depends on that session's cancellation terms: they are shown before you book, and the exact amounts are shown again before you cancel.` },
     ...(account ? [{ q: "Do I need an account to book?", a: "Yes. Creating one takes a minute, and it is where your booking, your session details and your finished gallery live." }] : []),
   ];
 }

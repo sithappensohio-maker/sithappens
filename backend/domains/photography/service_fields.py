@@ -55,6 +55,15 @@ class PhotoServiceIn(BaseModel):
     # session ON (either may be empty). Staff can still book outside them.
     available_from: Optional[str] = Field(default=None, max_length=10)
     available_until: Optional[str] = Field(default=None, max_length=10)
+    # Changing a booked session (change_rules.py). The defaults are how every
+    # session type behaved before these existed: a cancelled session's fee
+    # comes back in full, and a client asks the studio to move one.
+    #   change_notice_hours     how much notice a free change needs
+    #   late_cancel_refund_pct  the share of the fee that comes back when it is cancelled with less notice
+    #   client_moves_included   how many times a client may move the session online themselves
+    change_notice_hours: int = Field(default=24, ge=1, le=720)
+    late_cancel_refund_pct: int = Field(default=100, ge=0, le=100)
+    client_moves_included: int = Field(default=0, ge=0, le=5)
 
 
 def clean(photo: Optional[dict], service_type: Optional[str]) -> Optional[dict]:
@@ -107,6 +116,23 @@ def is_private(service: Optional[dict]) -> bool:
 
 # Mongo: services a client may be offered (everything that is not a private session type).
 NOT_PRIVATE = {"photo.visibility": {"$ne": "private"}}
+
+
+def _whole(raw, default: int, low: int, high: int) -> int:
+    try:
+        return max(low, min(high, int(raw)))
+    except (TypeError, ValueError):
+        return default
+
+
+def change_terms(service: Optional[dict]) -> dict:
+    """A session type's rules for changing a booked session. A type saved
+    before these existed (or with no photo block) reads as the old behaviour:
+    full refund whenever it is cancelled, and no online moves."""
+    photo = of(service)
+    return {"notice_hours": _whole(photo.get("change_notice_hours"), 24, 1, 720),
+            "late_refund_pct": _whole(photo.get("late_cancel_refund_pct"), 100, 0, 100),
+            "client_moves": _whole(photo.get("client_moves_included"), 0, 0, 5)}
 
 
 def max_pets(service: Optional[dict]) -> Optional[int]:

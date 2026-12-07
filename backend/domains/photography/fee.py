@@ -48,8 +48,9 @@ from pymongo.errors import DuplicateKeyError
 
 from domains.backup import deletion_log
 from domains.bookings import time_pool
-from domains.bookings.blocks import pretty_date, pretty_time
-from domains.photography import service_fields, sessions, studio_settings
+from domains.bookings.blocks import BookingBlocked, pretty_date, pretty_time
+from domains.photography import change_rules, service_fields, sessions, studio_settings
+from domains.photography.change_rules import kept_of
 from domains.video_sessions import in_person as desk   # the desk's one set of rules for taking money
 
 _log = logging.getLogger(__name__)
@@ -118,6 +119,9 @@ def describe(service: Optional[dict]) -> Optional[dict]:
         # A seasonal session type: the days a client can book it on ("" = always).
         "available_from": service_fields.window(service)[0], "available_until": service_fields.window(service)[1],
         "available_words": service_fields.window_words(service),
+        # Changing a booked session (change_rules.py): the notice a free change needs, the share
+        # of the fee that comes back when it is cancelled later, and a client's own online moves.
+        "change_terms": service_fields.change_terms(service),
         # The same shape as domains/payment_timing.describe, so a screen that reads `payment` needs no new case.
         "payment": ({"timing": "pay_online", "short": "Pay online to book",
                      "detail": "The session fee is paid online when you book. Your time is held for a few minutes while you pay.",
@@ -206,6 +210,9 @@ async def ensure(g: dict, bookings: List[dict]) -> dict:
                                "fee.pay_when": service_fields.pay_when(service), "updated_at": now}
     if price <= 0.005:
         changes.update({"fee.waived": True, "fee.waived_reason": "No charge", "fee.waived_at": now})
+    if not fee:
+        # First opened: the session keeps the change terms it was booked under (change_rules.py).
+        changes["fee.terms"] = service_fields.change_terms(service)
     cfg = await studio_settings.live_config(g)
     try:
         await db.photo_sessions.update_one(
@@ -254,6 +261,8 @@ def view(fee: dict, bookings: List[dict], *, staff: bool) -> dict:
         "hold_until": hold if not settled(fee) else None,
         "refund_state": "sent" if fee.get("refunded") else str((fee.get("refund") or {}).get("state") or ""),
         "refund_amount": round(float((fee.get("refund") or {}).get("amount") or 0), 2),
+        # Kept when the session was cancelled late (0 when nothing was), and the notice that was missed.
+        "kept_amount": kept_of(fee), "kept_notice_hours": int((fee.get("late_cancel") or {}).get("notice_hours") or 0),
         # What the Shop checkout needs to take this fee online.
         "pay": ({"kind": "photo_session", "ref_id": f"ps:{key}", "amount": round(float(fee.get("price") or 0), 2)}
                 if not settled(fee) and sessions.live_of(bookings) else None),
@@ -584,6 +593,34 @@ def _back_so_far(fee: dict) -> float:
     return round(sum(float(p.get("amount") or 0) for p in fee.get("refund_parts") or []), 2)
 
 
+def _due_back(fee: dict, paid: Any) -> float:
+    """What goes back to the client of `paid`: all of it, less what a late cancellation keeps."""
+    return round(max(0.0, float(paid or 0) - kept_of(fee)), 2)
+
+
+async def keep_late_share(g: dict, bookings: List[dict], fee: dict, found: dict, user: Optional[dict]) -> dict:
+    """The session was cancelled late and part of its paid fee is kept
+    (`found` is change_rules.cancel_terms, worked out before the cancel).
+    Written on the fee once, BEFORE any money moves, so every way the money
+    goes back reads the same amount. Returns the fee as it now stands."""
+    db, now = g["db"], g["now_iso"]()
+    key = sessions.key_of(bookings[0])
+    paid = change_rules.paid_of(fee)
+    kept = round(min(paid, float(found.get("kept") or 0)), 2)
+    if kept <= 0.005 or fee.get("late_cancel") or fee.get("refund") or fee.get("refund_parts"):
+        return fee
+    record = {"kept": kept, "refund": round(paid - kept, 2), "paid": paid, "refund_pct": found.get("refund_pct"),
+              "notice_hours": found.get("notice_hours"), "at": now, "by": (user or {}).get("id"), "by_name": _who(user),
+              "by_client": (user or {}).get("role") == "client"}
+    await db.photo_sessions.update_one(
+        {"session_key": key, "fee.paid": True, "fee.late_cancel": {"$exists": False}, "fee.refunded": {"$exists": False}},
+        {"$set": {"fee.late_cancel": record, "updated_at": now},
+         "$push": {"timeline": {"$each": [sessions._event(g, user, "fee_kept_late", {
+             "kept": kept, "refund": record["refund"], "notice_hours": record["notice_hours"]})],
+             "$slice": -sessions.TIMELINE_KEEP}}})
+    return await _fee_row(g, key)
+
+
 async def _record_part_back(g: dict, bookings: List[dict], *, key: str, part_key: str, amount: float, method: str,
                             user: Optional[dict], note: str, stripe_refund_id: Optional[str] = None) -> bool:
     """One amount has gone back to the client: note it on the fee and write
@@ -622,7 +659,8 @@ async def _settle_refund(g: dict, key: str) -> dict:
     db = g["db"]
     fee = await _fee_row(g, key)
     stamp = fee.get("paid_in_person") or {}
-    paid, back = round(float(stamp.get("amount") or 0), 2), _back_so_far(fee)
+    # What is due back: everything paid, less what a late cancellation keeps.
+    paid, back = _due_back(fee, stamp.get("amount")), _back_so_far(fee)
     facts = {"in_person": True, "method": stamp.get("method")}
     if fee.get("refunded") or back >= paid - 0.005:
         if not fee.get("refunded"):
@@ -646,15 +684,20 @@ async def _desk_money_back(g: dict, bookings: List[dict], fee: dict, user: Optio
     key = sessions.key_of(bookings[0])
     stamp = fee.get("paid_in_person") or {}
     done = {p.get("key") for p in fee.get("refund_parts") or []}
+    due, back = _due_back(fee, stamp.get("amount")), _back_so_far(fee)
     for part in desk.parts_of(stamp):
         ref = part.get("provider_ref")
         if part.get("method") != READER or not ref or f"reader:{ref}" in done or fee.get("refunded"):
             continue
         try:
-            amount = round(float(part.get("amount") or 0), 2)
+            # Never more than is still due back (a late cancellation keeps part of it).
+            amount = round(min(float(part.get("amount") or 0), due - back), 2)
+            if amount <= 0.005:
+                continue
             refund_id = await desk._send_reader_charge_back(g, ref, amount, key=f"photo-refund-{key}-{ref}")
             if not refund_id:
                 continue   # stays owed: it becomes money a person gives back
+            back = round(back + amount, 2)
             if await _record_part_back(g, bookings, key=key, part_key=f"reader:{ref}", amount=amount, method=READER, user=user,
                                        note="Refunded to the card it was paid with", stripe_refund_id=refund_id):
                 await db.payments.update_one(
@@ -666,23 +709,89 @@ async def _desk_money_back(g: dict, bookings: List[dict], fee: dict, user: Optio
         return await _settle_refund(g, key)
     except Exception as exc:
         _log.error("photography session %s: refund state not saved: %s", key, exc)
-        return {"state": "manual", "amount": round(float(stamp.get("amount") or 0), 2), "in_person": True, "method": stamp.get("method")}
+        return {"state": "manual", "amount": _due_back(fee, stamp.get("amount")), "in_person": True, "method": stamp.get("method")}
 
 
 async def money_back(g: dict, bookings: List[dict], fee: dict, user: Optional[dict], why: str = "") -> dict:
-    """A paid session was cancelled: get the money back to the client.
-    Returns {"state": sent|pending|manual|none, "amount", ...} for the screen."""
+    """A paid session was cancelled: get the money back to the client, less
+    what a late cancellation keeps (`fee.late_cancel`, keep_late_share).
+    Returns {"state": sent|pending|manual|kept|none, "amount", "kept"} for the screen."""
+    db = g["db"]
     if not fee.get("paid"):
         return {"state": "none"}
+    kept = kept_of(fee)
+    if kept > 0.005 and _due_back(fee, fee.get("paid_amount")) <= 0.005 and not fee.get("refunded"):
+        # All of it is kept: no money moves, and nothing is owed back.
+        try:
+            await db.photo_sessions.update_one(
+                {"session_key": sessions.key_of(bookings[0]), "fee.refunded": {"$exists": False}},
+                {"$set": {"fee.refund": {"state": "kept", "amount": 0.0, "at": g["now_iso"]()}}})
+        except Exception as exc:
+            _log.error("photography session %s: kept fee not noted: %s", sessions.key_of(bookings[0]), exc)
+        return {"state": "kept", "amount": 0.0, "kept": kept}
     if fee.get("paid_in_person"):
-        return await _desk_money_back(g, bookings, fee, user)
-    from domains.photography import fee_online   # late: it imports this module
-    return await fee_online.refund_cancelled(g, bookings, fee, user, why=why)
+        out = await _desk_money_back(g, bookings, fee, user)
+    else:
+        from domains.photography import fee_online   # late: it imports this module
+        out = await fee_online.refund_cancelled(g, bookings, fee, user, why=why)
+    return {**out, "kept": kept} if kept > 0.005 else out
 
 
-async def after_closed(g: dict, booking_id: str, user: Optional[dict]) -> Optional[dict]:
+async def client_cancels_by_rule(g: dict, booking: Optional[dict]) -> bool:
+    """Whether a client's cancel of this booking follows its session's own
+    late-cancellation rule instead of the app's usual online cutoff. True for
+    a session booked under such a rule: the client may then cancel it online
+    right up to its start (the rule says what comes back), and is refused
+    here once its time has come. False: the usual cutoff applies."""
+    if not is_fee_session(booking):
+        return False
+    fee = await _fee_row(g, sessions.key_of(booking))
+    if change_rules.terms(fee)["late_refund_pct"] >= 100:
+        return False
+    tz = g["BUSINESS_TZ"]
+    start = change_rules.start_of([booking], tz)
+    if start is not None and start <= datetime.now(tz):
+        raise BookingBlocked(400, "This session's time has already come, so it can't be cancelled here. "
+                                  "Please message us and we'll take care of it.",
+                             code="photo_session_started", action="contact_us")
+    return True
+
+
+async def before_cancel(g: dict, booking_id: str, user: Optional[dict], agreed: bool) -> Optional[dict]:
+    """Read just before a booking is cancelled. Returns the late-cancellation
+    terms to apply once it is (pass them to `after_closed`), or None when
+    everything paid goes back.
+
+    Only the cancel that ends the session counts: taking one dog out of a
+    two-dog session moves no money. A client's late cancel always follows the
+    terms, and is refused until they have been shown the amounts and agreed
+    (`agreed`). For staff `agreed` is their choice: keep the late share, or
+    (without it) refund in full."""
+    db = g["db"]
+    row = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
+    if not is_fee_session(row):
+        return None
+    bookings = await sessions.session_bookings(g, booking_id)
+    if [b["id"] for b in sessions.live_of(bookings)] != [booking_id]:
+        return None
+    fee = await _fee_row(g, sessions.key_of(bookings[0]))
+    found = change_rules.cancel_terms(bookings, fee, now=datetime.now(g["BUSINESS_TZ"]), tz=g["BUSINESS_TZ"])
+    if not found["late"]:
+        return None
+    if (user or {}).get("role") != "client":
+        return found if agreed else None
+    if found["kept"] > 0.005 and not agreed:
+        raise BookingBlocked(
+            409, f"{change_rules.late_words(found)} To go ahead, open Photography and cancel it from My Sessions.",
+            code="photo_late_cancel", action="open_photography", refund=found["refund"], kept=found["kept"])
+    return found
+
+
+async def after_closed(g: dict, booking_id: str, user: Optional[dict], late: Optional[dict] = None) -> Optional[dict]:
     """Called after a booking is cancelled or declined. When that was the
     session's last live booking and its fee was paid, the money goes back.
+    `late` (change_rules.cancel_terms, read before the cancel) keeps the share
+    a late cancellation keeps; without it everything goes back.
     None when there is nothing to say (no fee, or the session goes on).
     Never raises: the cancel has already happened and must stand."""
     try:
@@ -692,6 +801,8 @@ async def after_closed(g: dict, booking_id: str, user: Optional[dict]) -> Option
         fee = await _fee_row(g, sessions.key_of(bookings[0]))
         if not fee.get("paid"):
             return None
+        if late and late.get("late"):
+            fee = await keep_late_share(g, bookings, fee, late, user)
         return await money_back(g, bookings, fee, user)
     except Exception as exc:
         _log.error("photography session of booking %s: refund after cancel not completed: %s", booking_id, exc)
@@ -716,7 +827,7 @@ async def give_back(g: dict, booking_id: str, user: dict, *, method: str, workst
         raise HTTPException(status_code=409, detail="No money is owed back for this session.")
     if method not in desk.GIVE_BACK_METHODS:
         raise HTTPException(status_code=400, detail="Please choose how you gave the money back.")
-    owed = round(float(stamp.get("amount") or 0) - _back_so_far(fee), 2)
+    owed = round(_due_back(fee, stamp.get("amount")) - _back_so_far(fee), 2)
     today = g["business_today"]().isoformat()
     await g["_require_register_day_open"](today)
     if method == "cash" and not await db.cash_drawer_sessions.find_one({"date": today}, {"_id": 1}):

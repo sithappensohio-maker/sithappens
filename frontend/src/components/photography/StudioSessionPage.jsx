@@ -43,6 +43,7 @@ export function eventWords(ev) {
   if (EMAILS[ev.kind]) return [`${EMAILS[ev.kind]} ${d.waiting ? "put in the queue" : "sent"}`, d.to ? `: ${d.to}` : ""];
   if (ev.kind === "session_moved") return ["Moved", `: ${dayTime(d.from_date, d.from_time)} to ${dayTime(d.date, d.time)}`];
   if (ev.kind === "gallery_notified") return [notifiedWord(d), d.title ? `: ${d.title}` : ""];
+  if (ev.kind === "fee_kept_late") return ["Cancelled late", `: ${money(d.kept)} of the fee kept, ${money(d.refund)} due back (less than ${d.notice_hours || 24} hours' notice)`];
   const rest = ev.kind === "stage" ? `: ${stageWord(d.to)}` : d.title ? `: ${d.title}` : d.amount ? `: ${money(d.amount)}` : "";
   return [EVENT_WORDS[ev.kind] || ev.kind, rest];
 }
@@ -174,6 +175,12 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
                   : fee.state === "refunded" ? "refunded"
                   : fee.hold_until ? "the client is paying online right now" : fee.pay_when === "online" ? "not paid yet (pays online)" : "not paid yet (pays at the session)"}
               </p>
+              {fee.kept_amount > 0 && (
+                <p className="text-[14px] text-shText" data-testid="photo-session-kept">
+                  <i className="fas fa-clock text-shOrange mr-2" />Cancelled with less than {fee.kept_notice_hours || 24} hours&apos; notice: <span className="font-bold">{money(fee.kept_amount)} kept</span>
+                  {fee.refund_state === "kept" ? ", nothing refunded." : `, ${money(fee.refund_amount)} ${fee.state === "refunded" ? "refunded" : "to go back"}.`}
+                </p>
+              )}
               {fee.refund_state === "pending" && <p className="text-[14px] text-shTextMuted">The refund is on its way back to the card.</p>}
               {fee.owed_back > 0 && <p className="text-[14px] text-shOrange font-bold" data-testid="photo-session-owed-back">{money(fee.owed_back)} still has to be handed back to the customer.</p>}
               <div className="flex flex-wrap gap-2">

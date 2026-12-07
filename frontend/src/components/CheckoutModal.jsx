@@ -2617,11 +2617,24 @@ export function CancelBookingModal({ booking, onClose }) {
   const [onSite, setOnSite] = useState(!!booking.checked_in_at && !booking.checked_out_at);
   const [mistake, setMistake] = useState(false);
   const blocked = onSite && !mistake;
+  // A photography session cancelled with less notice than its session type asks keeps part of its
+  // paid fee, if staff say so (the server works the amounts out: photography/change_rules.py).
+  // Asked for only where this cancel ends the session and something was paid.
+  const [lateFee, setLateFee] = useState(null);
+  useEffect(() => {
+    if (booking.service_type !== "photography") return undefined;
+    let off = false;
+    api.get(`/admin/photography/sessions/${booking.id}/fee`)
+      .then(({ data }) => { const c = data?.cancel_now; if (!off && c?.ends_session && c.late && c.kept > 0) setLateFee(c); })
+      .catch(() => {});
+    return () => { off = true; };
+  }, [booking.id, booking.service_type]);
 
-  const submit = async (forfeit) => {
+  const submit = async (forfeit, keepLateShare = false) => {
     setBusy(true); setErr("");
     try {
       const params = { forfeit: forfeit ? "true" : "false" };
+      if (keepLateShare) params.late_cancel = "true";
       if (onSite) params.undo_check_in = "true";
       await api.delete(`/bookings/${booking.id}`, { params });
       onClose();
@@ -2678,15 +2691,30 @@ export function CancelBookingModal({ booking, onClose }) {
             <i className="fas fa-graduation-cap text-shGreen mr-1.5"/>Part of a prepaid program. Cancelling frees this session — the program credit stays with the family for a make-up lesson.
           </div>
         )}
-        {!booking.is_prepaid_program_session && credits === 0 && cashPrice === 0 && (
+        {!booking.is_prepaid_program_session && credits === 0 && cashPrice === 0 && !lateFee && (
           <div className="bg-bgBase border border-bgHover rounded p-3 mb-2 text-[14px] text-gray-400">
             <i className="fas fa-info-circle mr-1.5"/>No money or credits attached yet{canCharge ? " — a charge will pull from the service's catalog price." : "."}
+          </div>
+        )}
+
+        {lateFee && (
+          <div className="bg-shOrange/10 border border-shOrange/40 rounded p-3 mb-2 text-[14px] text-gray-200" data-testid="cancel-photo-late">
+            <i className="fas fa-clock text-shOrange mr-1.5"/>This session is less than <strong>{lateFee.notice_hours} hours</strong> away and its <strong>${Number(lateFee.paid).toFixed(2)}</strong> session fee is paid.
+            Under its terms a late cancellation {lateFee.refund > 0 ? <>refunds <strong>${Number(lateFee.refund).toFixed(2)}</strong> and keeps <strong>${Number(lateFee.kept).toFixed(2)}</strong></> : <>keeps the whole fee</>}.
+            Refund in full instead if the studio is the one cancelling.
           </div>
         )}
 
         {err && <p className="text-red-400 text-[15px] mt-2 mb-1" data-testid="cancel-error">{err}</p>}
 
         <div className="grid grid-cols-1 gap-2 mt-4">
+          {lateFee && (
+            <button onClick={()=>submit(false, true)} disabled={busy || blocked} data-testid="cancel-photo-keep-late"
+                    className="bg-shOrange text-bgHeader px-4 py-3 rounded font-black uppercase text-[14px] tracking-widest shadow hover:brightness-110 disabled:opacity-50 flex items-center justify-between">
+              <span><i className="fas fa-clock mr-2"/>{lateFee.refund > 0 ? `Cancel · refund $${Number(lateFee.refund).toFixed(2)}, keep $${Number(lateFee.kept).toFixed(2)}` : `Cancel · keep the $${Number(lateFee.kept).toFixed(2)} fee`}</span>
+              <i className="fas fa-chevron-right text-[14px] opacity-70"/>
+            </button>
+          )}
           <button onClick={()=>submit(false)} disabled={busy || blocked} data-testid="cancel-refund"
                   className="bg-shGreen text-bgHeader px-4 py-3 rounded font-black uppercase text-[14px] tracking-widest shadow hover:bg-shGreen/90 disabled:opacity-50 flex items-center justify-between">
             <span><i className="fas fa-rotate-left mr-2"/>{booking.is_prepaid_program_session && credits === 0 ? "Cancel session" : `Cancel · refund ${credits > 0 ? `${credits} credit${credits === 1 ? "" : "s"}` : "in full"}`}</span>
