@@ -47,24 +47,43 @@ export async function searchSpecialReservations(specialId, q) {
   return reservationMatches(data.reservations, q);
 }
 
-/** Where photos can be sold today: the Photo Specials running today and the
- *  events on today, as the server lists them (it decides what "today" is).
- *  A list that could not be read is left out rather than guessed. */
-export async function loadPhotoSalesToday() {
+const fmtDay = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+/** When a special or event runs, in words: one day, or first to last. */
+export function whenWords(place) {
+  if (!place?.firstDay) return "";
+  return !place.lastDay || place.lastDay === place.firstDay ? fmtDay(place.firstDay) : `${fmtDay(place.firstDay)} to ${fmtDay(place.lastDay)}`;
+}
+
+/** Everything photos can be sold for, as the server lists it: the Photo
+ *  Specials and events on TODAY first (`today: true`; the server decides what
+ *  today is), then every other one that has photo packages, the most recent
+ *  first. Photos are also bought on a later day, so the desk can always pick.
+ *  One list failing leaves the other; both failing is an error, not "nothing". */
+export async function loadPhotoSales() {
   const [specials, events] = await Promise.allSettled([api.get("/admin/photo-specials/today"), api.get("/admin/events/today")]);
-  const out = [];
+  if (specials.status !== "fulfilled" && events.status !== "fulfilled") throw new Error("Couldn't load what photos can be sold for.");
+  const days = (row) => ({ firstDay: row.first_day || null, lastDay: row.last_day || null });
+  const today = [], others = [];
   if (specials.status === "fulfilled") {
-    for (const row of specials.value?.data?.specials || []) {
+    const data = specials.value?.data || {};
+    for (const row of data.specials || []) {
       if (!row?.special?.id) continue;
-      out.push({ kind: "special", id: row.special.id, name: row.special.name || "Photo special", date: row.date,
-        packages: row.special.packages ?? null, booked: row.booked_count || 0 });
+      today.push({ kind: "special", id: row.special.id, name: row.special.name || "Photo special", date: row.date, today: true,
+        packages: row.special.packages ?? null, booked: row.booked_count || 0, ...days(row.special) });
+    }
+    for (const sp of data.others || []) {
+      if (sp?.id) others.push({ kind: "special", id: sp.id, name: sp.name || "Photo special", date: data.date, today: false, packages: sp.packages ?? null, ...days(sp) });
     }
   }
   if (events.status === "fulfilled") {
-    for (const ev of events.value?.data?.events || []) {
-      if (!ev?.id) continue;
-      out.push({ kind: "event", id: ev.id, name: ev.name || "Event", date: events.value.data.date, packages: ev.packages ?? null });
+    const data = events.value?.data || {};
+    for (const [list, into, isToday] of [[data.events, today, true], [data.others, others, false]]) {
+      for (const ev of list || []) {
+        if (ev?.id) into.push({ kind: "event", id: ev.id, name: ev.name || "Event", date: data.date, today: isToday, packages: ev.packages ?? null, ...days(ev) });
+      }
     }
   }
-  return out;
+  others.sort((a, b) => (b.lastDay || "").localeCompare(a.lastDay || ""));
+  return [...today, ...others];
 }

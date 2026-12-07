@@ -810,7 +810,18 @@ def register_photo_special_routes(
         """
         day = (date or "").strip() or _today()
         candidates = await db.photo_specials.find({}, {"_id": 0}).to_list(200)
-        specials = [sp for sp in candidates if day in _special_dates(sp)]
+        running = {sp["id"]: _special_dates(sp) for sp in candidates}
+        specials = [sp for sp in candidates if day in running[sp["id"]]]
+
+        def _sells(sp: dict) -> dict:
+            """What Front Desk's "Sell photos" needs to offer a special: its
+            name, what the receipt calls it, whether it has a price list yet,
+            and the first and last day it runs."""
+            dates = running[sp["id"]]
+            return {"id": sp["id"], "name": sp["name"], "slug": sp.get("slug"), "photos_title": sp.get("photos_title") or "",
+                    "packages": len(sp.get("photo_packages") or []),
+                    "first_day": dates[0] if dates else None, "last_day": dates[-1] if dates else None}
+
         out = []
         for sp in specials:
             rows = await db.bookings.find(
@@ -830,11 +841,13 @@ def register_photo_special_routes(
                     if booked else
                     {"time": slot["time"], "date": day, "available": bool(slot.get("available"))}
                 )
-            out.append({"special": {"id": sp["id"], "name": sp["name"], "slug": sp.get("slug"),
-                                    # For Front Desk's "Sell photos": what the receipt calls it, and whether there is a price list yet.
-                                    "photos_title": sp.get("photos_title") or "", "packages": len(sp.get("photo_packages") or [])},
-                        "date": day, "timeline": timeline, "booked_count": len(rows)})
-        return {"date": day, "specials": out}
+            out.append({"special": _sells(sp), "date": day, "timeline": timeline, "booked_count": len(rows)})
+        # Photos are also bought on a day the special is not running (someone
+        # comes back the week after), so the desk can pick any other special
+        # that has something to sell: the most recent first.
+        others = [_sells(sp) for sp in candidates if day not in running[sp["id"]] and sp.get("photo_packages")]
+        others.sort(key=lambda x: x["last_day"] or "", reverse=True)
+        return {"date": day, "specials": out, "others": others}
 
     @api.get("/admin/photo-specials/{special_id}")
     async def admin_get_photo_special(special_id: str, user: dict = Depends(manage)):

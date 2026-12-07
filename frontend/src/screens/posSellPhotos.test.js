@@ -1,9 +1,10 @@
 /**
  * Front Desk's "Sell Photos" quick action.
  *
- * It is there only on a day the server lists a Photo Special or an event,
- * only for staff who could open those screens anyway, and pressing it opens
- * the sale window for what is on. Mounted, same harness as
+ * It is always there for staff who could open the Photo Specials and Events
+ * screens anyway (owner: "selling photos should always be available"). On a
+ * day one is on it names it; pressing it opens the sale window with the
+ * server's list, read again as it opens. Mounted, same harness as
  * posDropoffPayment.test.js.
  */
 import { act } from "react";
@@ -39,7 +40,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => { window.HTMLElement.prototype.scrollIntoView = jest.fn(); });
 
 const TODAY = todayISO();
-let specialsToday, eventsToday, asked;
+let specialsToday, eventsToday, otherSpecials, asked, down;
 const GET = () => ({
   "/admin/register/status": { date: TODAY, status: "OPEN" },
   "/admin/register/day": { totals: {}, activity: [], register_closed: false, method_labels: {} },
@@ -47,14 +48,14 @@ const GET = () => ({
   "/clients": [], "/services": [], "/pos/sales": [], "/pos/catalog": { items: [] },
   "/admin/shop-orders": { orders: [] }, "/admin/shop-orders/unseen-count": { unseen: 0 },
   "/admin/stripe-online-payments": { payments: [] }, "/clients/options": [],
-  "/admin/photo-specials/today": { date: TODAY, specials: specialsToday },
+  "/admin/photo-specials/today": { date: TODAY, specials: specialsToday, others: otherSpecials },
   "/admin/events/today": { date: TODAY, events: eventsToday },
 });
 
 let container, root;
 beforeEach(() => {
   jest.useFakeTimers();
-  specialsToday = []; eventsToday = []; asked = [];
+  specialsToday = []; eventsToday = []; otherSpecials = []; asked = []; down = false;
   mockSeen.mockClear();
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -62,6 +63,7 @@ beforeEach(() => {
   api.get.mockReset();
   api.get.mockImplementation((path) => {
     asked.push(path);
+    if (down && path.endsWith("/today")) return Promise.reject(new Error("down"));
     const table = GET();
     return Promise.resolve({ data: path in table ? table[path] : {} });
   });
@@ -83,12 +85,43 @@ const mount = async () => {
   await settle();
 };
 
-test("on an ordinary day there is no Sell Photos button", async () => {
+const count = (path) => asked.filter((p) => p === path).length;
+
+test("on an ordinary day the button is still there, and opens the window with what can be picked", async () => {
+  otherSpecials = [{ id: "sp0", name: "Howl-O-Ween", packages: 2, first_day: "2031-10-20", last_day: "2031-10-31" }];
   await mount();
-  expect(asked).toContain("/admin/photo-specials/today");
-  expect(asked).toContain("/admin/events/today");
-  expect(q("pos-quick-checkin-button")).not.toBeNull();          // the screen is up
-  expect(q("pos-quick-sell-photos")).toBeNull();
+  expect(q("pos-quick-sell-photos").textContent).toMatch(/Sell Photos.*Photo Specials & events/);
+  expect(count("/admin/photo-specials/today")).toBe(1);
+  await act(async () => { q("pos-quick-sell-photos").click(); });
+  await settle();
+  expect(q("sell-photos")).not.toBeNull();
+  expect(count("/admin/photo-specials/today")).toBe(2);          // read again as it opens
+  const props = mockSeen.mock.calls.pop()[0];
+  expect(props.places).toEqual([{ kind: "special", id: "sp0", name: "Howl-O-Ween", date: TODAY, today: false, packages: 2,
+    firstDay: "2031-10-20", lastDay: "2031-10-31" }]);
+});
+
+test("with nothing set up at all the button is still there and the window is given an empty list", async () => {
+  await mount();
+  await act(async () => { q("pos-quick-sell-photos").click(); });
+  await settle();
+  expect(mockSeen.mock.calls.pop()[0].places).toEqual([]);
+});
+
+test("a list that could not be read is passed on as failed, not as nothing, and can be tried again", async () => {
+  down = true;
+  await mount();
+  expect(q("pos-quick-sell-photos")).not.toBeNull();
+  await act(async () => { q("pos-quick-sell-photos").click(); });
+  await settle();
+  let props = mockSeen.mock.calls.pop()[0];
+  expect(props.places).toBe(false);
+  down = false;
+  specialsToday = [{ special: { id: "sp1", name: "Santa Paws", packages: 3 }, date: TODAY, booked_count: 5, timeline: [] }];
+  await act(async () => { props.onRetry(); });
+  await settle();
+  props = mockSeen.mock.calls.pop()[0];
+  expect(props.places.map((p) => p.id)).toEqual(["sp1"]);
 });
 
 test("on a Photo Special's day the button names it and opens its sale window", async () => {
@@ -99,7 +132,7 @@ test("on a Photo Special's day the button names it and opens its sale window", a
   await act(async () => { q("pos-quick-sell-photos").click(); });
   expect(q("sell-photos")).not.toBeNull();
   const props = mockSeen.mock.calls.pop()[0];
-  expect(props.places).toEqual([{ kind: "special", id: "sp1", name: "Santa Paws", date: TODAY, packages: 3, booked: 5 }]);
+  expect(props.places).toEqual([{ kind: "special", id: "sp1", name: "Santa Paws", date: TODAY, today: true, packages: 3, booked: 5, firstDay: null, lastDay: null }]);
   expect(props.can("take_payments")).toBe(true);                 // the window decides who may take the payment
   await act(async () => { q("sell-photos-close").click(); });
   expect(q("sell-photos")).toBeNull();
