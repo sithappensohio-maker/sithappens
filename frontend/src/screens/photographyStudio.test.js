@@ -203,6 +203,40 @@ test("session types list only real photography services and save in the server's
   close();
 });
 
+test("a session type is deleted from its card, and the server's refusal is shown as it wrote it", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear(); toast.error.mockClear();
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  expect(q("photo-type-delete-s2")).toBeNull();   // only the listed session types get a button
+
+  // Deleted: one call, a plain confirmation, and the list is read again.
+  api.delete.mockResolvedValue({ data: { ok: true } });
+  await click("photo-type-delete-s1");
+  expect(api.delete.mock.calls).toEqual([["/services/s1"]]);
+  expect(toast.success).toHaveBeenCalledWith('"Standard Studio Portrait" deleted.');
+  expect(calls(api.get, "/services")).toHaveLength(2);
+
+  // Still booked: the server says no, in its own words. It is not asked again with "anyway".
+  api.delete.mockReset();
+  const refusal = '2 sessions of "Standard Studio Portrait" are still booked (the earliest is Mon, May 5, 2031).';
+  api.delete.mockRejectedValue({ response: { status: 409, data: { detail: refusal, detail_object: { code: "photo_type_in_use", message: refusal } } } });
+  await click("photo-type-delete-s1");
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith(refusal, expect.anything());
+  expect(q("photo-type-s1")).not.toBeNull();
+
+  // Some clients have their own price on it: asked once more, then deleted for real.
+  api.delete.mockReset();
+  api.delete.mockRejectedValueOnce({ response: { status: 409, data: { detail: '1 client have an active client-specific price on "Standard Studio Portrait". Pass force=true to proceed anyway.' } } })
+    .mockResolvedValue({ data: { ok: true } });
+  toast.success.mockClear();
+  await click("photo-type-delete-s1");
+  expect(api.delete.mock.calls).toEqual([["/services/s1"], ["/services/s1", { params: { force: true } }]]);
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  close();
+});
+
 const pickFile = async (id) => {
   const input = q(id);
   Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "cover.jpg", { type: "image/jpeg" })] });

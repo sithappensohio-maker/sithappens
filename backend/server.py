@@ -95,6 +95,7 @@ from domains import photography as photography_domain                  # the Pho
 from domains.photography import audit as photography_audit, service_fields as photo_service_fields, studio_settings as photo_studio_settings
 from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
 from domains.photography import external_sales as photo_external_sales   # Pixieset orders recorded as income
+from domains.photography import type_removal as photo_type_removal   # a session type still in use can't be deleted
 from domains.photography import galleries as photo_galleries   # the daily "gallery closing soon" reminder
 from domains.photography import session_emails as photo_session_emails   # a session is booked, coming up, moved, cancelled
 from domains.bookings import late_day as late_day_checkout
@@ -35494,6 +35495,12 @@ async def delete_service(service_id: str, force: bool = False, _: dict = Depends
     existing = await db.services.find_one({"id": service_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="Service not found")
+    if existing.get("service_type") == "photography":
+        # A session still booked, or still owing its fee, reads this row (photography/type_removal.py).
+        # `force` never skips this: it only answers the client-specific-price warning below.
+        in_use = await photo_type_removal.refusal(globals(), existing)
+        if in_use:
+            raise HTTPException(status_code=409, detail={"code": photo_type_removal.CODE, "message": in_use})
     if not force:
         affected = await _count_active_overrides_for_target("service", service_id)
         if affected > 0:
