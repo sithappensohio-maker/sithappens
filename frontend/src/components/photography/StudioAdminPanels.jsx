@@ -164,6 +164,12 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <Field label="Location"><input className={FIELD} value={form.photo.location} maxLength={160} onChange={(e) => setPhoto("location", e.target.value)} data-testid="photo-type-location" /></Field>
         <Field label="What the fee includes" hint="Leave empty for the standard notice: digital images and prints are sold separately. Fill in only if this session includes some, e.g. “3 edited digital images”.">
           <input className={FIELD} value={form.photo.fee_includes} maxLength={300} onChange={(e) => setPhoto("fee_includes", e.target.value)} data-testid="photo-type-includes" /></Field>
+        <label className="flex items-start gap-3 min-h-[44px] cursor-pointer text-[15px] text-shText" data-testid="photo-type-credit-row">
+          <input type="checkbox" className="w-5 h-5 mt-0.5 shrink-0" checked={form.photo.accepts_credit === true} onChange={(e) => setPhoto("accepts_credit", e.target.checked)} data-testid="photo-type-accepts-credit" />
+          <span>A photo session credit pays for it
+            <span className="block text-[12px] text-shTextMuted mt-0.5">For prepaid photography packs (Shop, Prepaid Visit Packs, pool "Photo sessions"). One credit pays the session for the pets the fee covers; each extra pet still pays its fee. Leave unticked for session types a pack should not buy.</span>
+          </span>
+        </label>
         <Field label="Cancellation policy" hint="Shown to clients before they pay. It is your wording: the three settings below are what the app actually does, so keep the two in step."><textarea className={FIELD} rows={2} maxLength={1500} value={form.photo.cancellation_policy} onChange={(e) => setPhoto("cancellation_policy", e.target.value)} data-testid="photo-type-policy" /></Field>
         <div className="rounded-lg border border-shBorder p-3 space-y-3" data-testid="photo-type-change-rules">
           <p className={LABEL}>Cancelling and moving a booked session</p>
@@ -292,6 +298,7 @@ export function StudioSessionTypes() {
                 ? <StatusBadge tone="error">Season over</StatusBadge>
                 : <StatusBadge tone="info">Offered {s.session_fee.available_words}</StatusBadge>)}
               {s.session_fee && <StatusBadge tone="info">Up to {s.session_fee.max_pets} pet{s.session_fee.max_pets === 1 ? "" : "s"}</StatusBadge>}
+              {s.photo?.accepts_credit && <StatusBadge tone="success">Takes session credits</StatusBadge>}
             </div>
           </div>
         ))}

@@ -284,3 +284,23 @@ test("an older kind of session still goes to My Bookings, and the fee line says 
   expect(feeWords(fee({ state: "paid", refund_state: "kept", refund_amount: 0, kept_amount: 50, kept_notice_hours: 48 }), "canceled"))
     .toBe("Session fee $50.00: not refunded (cancelled less than 48 hours ahead).");
 });
+
+test("a photo session credit can pay a session from My Sessions, and the fee line says what happened to it", async () => {
+  list.upcoming = [session({ state: "holding", state_label: "Not booked yet", fee: fee({ hold_until: "2031-05-01T19:42:00Z", can_pay_online: true,
+    use_credit: { available: 2, covers: 50, remaining: 0 } }) })];
+  api.post.mockResolvedValue({ data: { state: "paid", paid_how: "credit", price: 0 } });
+  await mount(<MyPhotoSessions />);
+  expect(q("my-session-use-credit").textContent).toMatch(/Use a session credit \(2 left\)/);
+  await click("my-session-use-credit");
+  expect(calls(api.post, "/portal/photography/sessions/b-1/fee/credit")).toHaveLength(1);
+  expect(toast.success).toHaveBeenCalledWith("Paid with a photo session credit. You're booked!");
+  expect(calls(api.get, "/portal/photography/sessions")).toHaveLength(2);   // the list is read again
+  expect(payForVideoSession).not.toHaveBeenCalled();
+
+  // No credit to offer: no button.
+  expect(feeWords(fee({ state: "paid", paid_how: "credit", price: 0, credit_value: 50, paid_amount: 0 }), "confirmed")).toBe("Paid with a photo session credit.");
+  expect(feeWords(fee({ state: "paid", price: 15, credit_value: 50, paid_amount: 15 }), "confirmed")).toBe("Paid with a photo session credit and $15.00.");
+  expect(feeWords(fee({ state: "unpaid", price: 15, credit_value: 50 }), "confirmed")).toBe("1 photo session credit used. $15.00 still to pay for the extra pets.");
+  expect(feeWords(fee({ state: "paid", price: 0, credit_value: 0, credit_returned: true, paid_amount: 0 }), "canceled")).toBe("Your photo session credit is back on your account.");
+  expect(feeWords(fee({ state: "paid" }), "confirmed")).toBe("Session fee $50.00: paid.");   // an ordinary paid fee reads as it always did
+});

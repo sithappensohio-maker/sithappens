@@ -1302,6 +1302,12 @@ export default function Portal() {
             onBookSession={goPhotographyBookSession}
             onAskAboutPhotography={sectionOn("messages") ? (() => { setPhotographyOpen(false); setMessagesOpen(true); }) : null}
             onManageBookings={() => setPhotographyOpen(false)}
+            // A prepaid photography pack is bought in the Shop, on its own item page.
+            onOpenPack={(pack) => {
+              window.history.pushState({}, "", `/shop/item/credit_pack/${encodeURIComponent(pack.id)}`);
+              setPhotographyOpen(false);
+              setShopOpen(true);
+            }}
           />
         </div>
         {photoBookingOverlay}
@@ -1883,6 +1889,7 @@ export default function Portal() {
                   sees a simple purchase action instead of an empty 0/0/0
                   metrics dashboard. */}
               {(credits || 0) === 0 && (client?.training_credits || 0) === 0 && (client?.boarding_credits || 0) === 0
+                && (client?.photography_credits || 0) === 0
                 && Object.values(visitCounts || {}).every((v) => !v) ? (
                 <div className="text-center" data-testid="portal-credits-empty-state">
                   <p className="text-[14px] text-gray-300">You haven't purchased any {CLIENT_LABELS.creditPack.toLowerCase()} yet — buy some below to get started.</p>
@@ -1909,8 +1916,14 @@ export default function Portal() {
                     color="shOrange" haloRgba="color-mix(in srgb, var(--sh-orange) 70%, transparent)" dropShadow="0 0 8px color-mix(in srgb, var(--sh-orange) 40%, transparent)"
                     testid="credit-metric-boarding"/>
                 );
+                // Photo session credits (a prepaid photography pack): only shown to a client who has some.
+                if (feat.photography && (client?.photography_credits || 0) > 0) tiles.push(
+                  <CreditMetricCard key="photography" icon="fa-camera-retro" label="Photo sessions" value={client?.photography_credits || 0} unit="sessions"
+                    color="amber-400" haloRgba="rgba(245,158,11,0.7)" dropShadow="0 0 8px rgba(245,158,11,0.4)"
+                    testid="credit-metric-photography"/>
+                );
                 if (tiles.length === 0) return null;
-                const colsClass = tiles.length === 1 ? "grid-cols-1" : tiles.length === 2 ? "grid-cols-2" : "grid-cols-3";
+                const colsClass = tiles.length === 1 ? "grid-cols-1" : tiles.length === 2 ? "grid-cols-2" : tiles.length === 3 ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-4";
                 return (
                   <div className={`grid ${colsClass} gap-2 text-center items-stretch`}>{tiles}</div>
                 );
@@ -3015,11 +3028,13 @@ function CreditMetricCard({ icon, label, value, unit, color, haloRgba, dropShado
     shGreen:      "border-shGreen/20",
     shOrange:     "border-shOrange/20",
     "purple-400": "border-purple-500/20",
+    "amber-400":  "border-amber-500/20",
   }[color] || "border-bgHover";
   const textCls = {
     shGreen:      "text-shGreen",
     shOrange:     "text-shOrange",
     "purple-400": "text-purple-400",
+    "amber-400":  "text-amber-400",
   }[color] || "text-white";
   return (
     <div

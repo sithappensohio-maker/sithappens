@@ -15,6 +15,7 @@ import path from "path";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import PhotographyStudio from "./PhotographyStudio";
+import { eventWords } from "../components/photography/StudioSessionPage";
 import { adminPathForTab, parseAdminLocation } from "../lib/adminRoutes";
 import { blankSessionType, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../lib/photoStudio";
 
@@ -448,6 +449,55 @@ test("session types are listed under their groups, and the standard ones are add
   expect(q("photo-standard-types")).toBeNull();            // nothing left to add, so the offer goes away
   expect(calls(api.get, "/services")).toHaveLength(2);      // and the list is read again
   close();
+});
+
+test("staff pay a session with the customer's photo session credit, and a session type says whether it takes one", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  session = detail({ fee: { applies: true, state: "unpaid", price: 65, full_price: 65, pets: 2, pay_when: "at_session", owed_back: 0, paid_how: "", credit_value: 0,
+    use_credit: { available: 3, covers: 50, remaining: 15 } } });
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-sessions");
+  await click("photo-session-row-b-1");
+  expect(q("photo-session-use-credit").textContent).toMatch(/Use a session credit \(3 left\)/);
+  expect(q("photo-session-credit")).toBeNull();
+
+  // After it is used the session is read again: the credit's share and what is left to pay.
+  api.post.mockImplementation((url) => {
+    if (url === "/admin/photography/sessions/b-1/fee/credit") {
+      session = detail({ fee: { applies: true, state: "unpaid", price: 15, full_price: 65, pets: 2, pay_when: "at_session", owed_back: 0, paid_how: "", credit_value: 50, use_credit: null } });
+    }
+    return Promise.resolve({ data: {} });
+  });
+  await click("photo-session-use-credit");
+  expect(calls(api.post, "/admin/photography/sessions/b-1/fee/credit")).toHaveLength(1);
+  expect(toast.success).toHaveBeenCalledWith("Credit used. $15.00 still to pay.");
+  expect(q("photo-session-credit").textContent).toMatch(/1 photo session credit used: it pays \$50\.00, and \$15\.00 is still to pay\./);
+  expect(q("photo-session-fee").textContent).toMatch(/\$65\.00 for 2 pets/);
+  expect(q("photo-session-use-credit")).toBeNull();          // one credit a session
+  expect(q("photo-session-take-payment")).not.toBeNull();     // the rest is taken the usual way
+  close();
+
+  // Someone who may not take payments is not offered it.
+  session = detail({ fee: { applies: true, state: "unpaid", price: 50, pets: 1, pay_when: "at_session", owed_back: 0, paid_how: "", use_credit: { available: 1, covers: 50, remaining: 0 } } });
+  const second = await open(["photo_sessions"]);
+  await click("photo-studio-tab-sessions");
+  await click("photo-session-row-b-1");
+  expect(q("photo-session-use-credit")).toBeNull();
+  second.close();
+
+  // The session type's setting is off until ticked, and is sent with the type.
+  const third = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-edit-s1");
+  expect(q("photo-type-accepts-credit").checked).toBe(false);
+  await click("photo-type-accepts-credit");
+  await click("photo-type-save");
+  expect(calls(api.put, "/services/s1").pop()[1].photo.accepts_credit).toBe(true);
+  third.close();
+  expect(eventWords({ kind: "fee_paid_credit", detail: { credits: 1 } })).toEqual(["Paid with a photo session credit", ""]);
+  expect(eventWords({ kind: "fee_credit_used", detail: { remaining: 15 } })).toEqual(["Photo session credit used", ": $15.00 still to pay for the extra pets"]);
+  expect(eventWords({ kind: "fee_credit_returned", detail: { why: "The session was cancelled" } })).toEqual(["Photo session credit given back", ": The session was cancelled"]);
 });
 
 test("the shapes sent for a session type and the sums shown for an order", () => {

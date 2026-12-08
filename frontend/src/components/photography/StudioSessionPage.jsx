@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { shortDate } from "../../lib/bookingBlocks";
 import { PAY_WORDS, clientNames, feeBadge, money, petNames, statusTone, whenLabel } from "../../lib/photoStudio";
-import { usePromptDialog } from "../../lib/useConfirm";
+import { useConfirm, usePromptDialog } from "../../lib/useConfirm";
 import { formatTime12 } from "../../lib/videoSessions";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
@@ -30,7 +30,8 @@ const STAGES = [["in_progress", "Photography in progress"], ["shoot_completed", 
   ["completed", "Completed"]];
 const EVENT_WORDS = { stage: "Status changed", fee_paid: "Fee paid", fee_waived: "Fee waived", notes: "Notes saved", deadline: "Gallery due date changed",
   questionnaire: "Questionnaire saved", gallery_attached: "Gallery added", gallery_published: "Gallery published",
-  gallery_unpublished: "Gallery unpublished", gallery_removed: "Gallery removed", gallery_notified: "Customer emailed" };
+  gallery_unpublished: "Gallery unpublished", gallery_removed: "Gallery removed", gallery_notified: "Customer emailed",
+  fee_paid_credit: "Paid with a photo session credit", fee_credit_used: "Photo session credit used", fee_credit_returned: "Photo session credit given back" };
 // The history never says "emailed" for an email that was only put in the queue.
 const notifiedWord = (d) => (d?.waiting ? "Email to the customer put in the queue" : d?.again ? "Customer emailed again" : "Customer emailed");
 // Emails about the session itself. Like a gallery's, one that is only waiting to go is never called "sent".
@@ -43,6 +44,8 @@ export function eventWords(ev) {
   if (EMAILS[ev.kind]) return [`${EMAILS[ev.kind]} ${d.waiting ? "put in the queue" : "sent"}`, d.to ? `: ${d.to}` : ""];
   if (ev.kind === "session_moved") return ["Moved", `: ${dayTime(d.from_date, d.from_time)} to ${dayTime(d.date, d.time)}`];
   if (ev.kind === "gallery_notified") return [notifiedWord(d), d.title ? `: ${d.title}` : ""];
+  if (ev.kind === "fee_credit_used") return [EVENT_WORDS.fee_credit_used, d.remaining > 0 ? `: ${money(d.remaining)} still to pay for the extra pets` : ""];
+  if (ev.kind === "fee_credit_returned") return [EVENT_WORDS.fee_credit_returned, d.why ? `: ${d.why}` : ""];
   if (ev.kind === "fee_kept_late") return ["Cancelled late", `: ${money(d.kept)} of the fee kept, ${money(d.refund)} due back (less than ${d.notice_hours || 24} hours' notice)`];
   const rest = ev.kind === "stage" ? `: ${stageWord(d.to)}` : d.title ? `: ${d.title}` : d.amount ? `: ${money(d.amount)}` : "";
   return [EVENT_WORDS[ev.kind] || ev.kind, rest];
@@ -67,6 +70,7 @@ function Block({ title, children, testid, action }) {
 
 export default function StudioSessionPage({ bookingId, can = () => false, onClose, onChanged = () => {} }) {
   const promptDialog = usePromptDialog();
+  const confirm = useConfirm();
   const [session, setSession] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
@@ -114,6 +118,20 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
       await api.post(`${base}/fee/waive`, { reason: String(reason).trim() });
       const { data } = await api.get(base);
       show(data); onChanged(); toast.success("Fee waived.");
+    } catch (e) { toast.error(formatErr(e.response?.data?.detail) || "That didn't save. Please try again."); }
+    setBusy("");
+  };
+  // One of the customer's prepaid photo session credits pays the session (extra pets still pay their fee).
+  const payWithCredit = async () => {
+    const offer = session.fee.use_credit;
+    const rest = offer.remaining > 0 ? ` ${money(offer.remaining)} for the extra pet will still be owed.` : " Nothing more will be owed for the session.";
+    if (!(await confirm({ title: "Use a photo session credit?", tone: "warning", confirmText: "Use 1 credit",
+      body: `This customer has ${offer.available} photo session credit${offer.available === 1 ? "" : "s"}. One pays ${money(offer.covers)} of this session's fee.${rest} If the session is cancelled, the credit goes back.` }))) return;
+    setBusy("credit");
+    try {
+      await api.post(`${base}/fee/credit`);
+      const { data } = await api.get(base);
+      show(data); onChanged(); toast.success(offer.remaining > 0 ? `Credit used. ${money(offer.remaining)} still to pay.` : "Paid with a photo session credit.");
     } catch (e) { toast.error(formatErr(e.response?.data?.detail) || "That didn't save. Please try again."); }
     setBusy("");
   };
@@ -169,12 +187,19 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
           {fee.applies && (
             <Block title="Session fee" testid="photo-session-fee">
               <p className="text-[15px] text-shText">
-                <span className="font-black">{money(fee.price)}</span> for {fee.pets} pet{fee.pets === 1 ? "" : "s"} ·{" "}
+                <span className="font-black">{money(fee.full_price ?? fee.price)}</span> for {fee.pets} pet{fee.pets === 1 ? "" : "s"} ·{" "}
                 {fee.state === "paid" ? `paid ${PAY_WORDS[fee.paid_how] ? `by ${PAY_WORDS[fee.paid_how].toLowerCase()}` : ""}${fee.paid_by_name ? `, taken by ${fee.paid_by_name}` : ""}`
                   : fee.state === "waived" ? `waived${fee.waived_reason ? `: ${fee.waived_reason}` : ""}${fee.waived_by_name ? ` (${fee.waived_by_name})` : ""}`
                   : fee.state === "refunded" ? "refunded"
                   : fee.hold_until ? "the client is paying online right now" : fee.pay_when === "online" ? "not paid yet (pays online)" : "not paid yet (pays at the session)"}
               </p>
+              {fee.credit_value > 0 && (
+                <p className="text-[14px] text-shText" data-testid="photo-session-credit">
+                  <i className="fas fa-ticket text-shAccent mr-2" />1 photo session credit used: it pays <span className="font-bold">{money(fee.credit_value)}</span>
+                  {fee.state === "unpaid" ? <>, and <span className="font-bold">{money(fee.price)}</span> is still to pay.</> : "."}
+                </p>
+              )}
+              {fee.credit_returned && <p className="text-[14px] text-shText" data-testid="photo-session-credit-returned"><i className="fas fa-ticket text-shAccent mr-2" />The photo session credit went back to the customer.</p>}
               {fee.kept_amount > 0 && (
                 <p className="text-[14px] text-shText" data-testid="photo-session-kept">
                   <i className="fas fa-clock text-shOrange mr-2" />Cancelled with less than {fee.kept_notice_hours || 24} hours&apos; notice: <span className="font-bold">{money(fee.kept_amount)} kept</span>
@@ -186,6 +211,11 @@ export default function StudioSessionPage({ bookingId, can = () => false, onClos
               <div className="flex flex-wrap gap-2">
                 {fee.state === "unpaid" && !closed && can("take_payments") && (
                   <PremiumButton variant="orange" type="button" onClick={() => setPayMode("take")} data-testid="photo-session-take-payment"><i className="fas fa-cash-register" /> Take payment</PremiumButton>
+                )}
+                {fee.state === "unpaid" && !closed && fee.use_credit && can("take_payments") && (
+                  <PremiumButton variant="secondary" type="button" disabled={busy === "credit"} onClick={payWithCredit} data-testid="photo-session-use-credit">
+                    <i className="fas fa-ticket" /> Use a session credit ({fee.use_credit.available} left)
+                  </PremiumButton>
                 )}
                 {fee.state === "unpaid" && !closed && can("pricing") && (
                   <PremiumButton variant="secondary" type="button" disabled={busy === "waive"} onClick={waive} data-testid="photo-session-waive">Waive the fee</PremiumButton>

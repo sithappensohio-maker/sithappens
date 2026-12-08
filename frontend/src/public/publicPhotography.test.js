@@ -133,6 +133,28 @@ test("a group with no session types is not drawn, and an older answer with no gr
   expect(groups[0].querySelectorAll("article")).toHaveLength(2);
 });
 
+test("Photography Collections shows the photography packs the public Shop shows, and nothing when the Shop is off", async () => {
+  await mount();
+  expect(q("site-photo-collections")).toBeNull();   // the public Shop answered with nothing
+
+  act(() => root.unmount());
+  container.remove();
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  _resetPublicSiteCacheForTests();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/public/shop/catalog"
+    ? Promise.resolve({ data: { items: [{ kind: "credit_pack", id: "pk1", service_type: "photography", name: "From Paws to Grown", qty: 3, effective_price: 125 },
+      { kind: "credit_pack", id: "pk2", service_type: "boarding", name: "5 Nights", qty: 5, effective_price: 250 }] } })
+    : base(url)));
+  page = { session_types: [{ ...TYPE, name: "The Sit Pretty Session", session_fee: { ...FEE, accepts_credit: true } }, OLDER], photos: PHOTOS, studio: STUDIO };
+  await mount();
+  expect(q("site-photo-collections").textContent).toMatch(/Photography Collections/);
+  expect(q("site-photo-pack-pk2")).toBeNull();
+  expect(q("site-photo-pack-price-pk1").textContent).toBe("$125.00 · 3 sessions");
+  expect(q("site-photo-pack-saves-pk1").textContent).toBe("Regular value $150.00 · Save $25.00");
+  expect(q("site-photo-pack-buy-pk1").getAttribute("href")).toBe("/shop/item/credit_pack/pk1");
+});
+
 test("Book sends a visitor to sign in and then into that session type; staff go to the studio", async () => {
   await mount();
   expect(q("site-photo-book").getAttribute("href")).toBe("/portal?view=photography");

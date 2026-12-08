@@ -3,7 +3,7 @@ import { api, API_BASE } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { shortDate } from "../lib/bookingBlocks";
 import CoverPicture from "../components/photography/CoverPicture";
-import { PHOTO_CATEGORIES, PHOTO_PRICE_NOTICE, PHOTO_WHO_DOES_WHAT, SESSION_CARD, groupByCategory, sessionGrid } from "../lib/photoCategories";
+import { PHOTO_CATEGORIES, PHOTO_PRICE_NOTICE, PHOTO_WHO_DOES_WHAT, SESSION_CARD, groupByCategory, packWords, photoPacks, sessionGrid } from "../lib/photoCategories";
 import { photoFaqItems } from "../lib/photoFaq";
 import { feeSummary, money } from "../lib/photoSessionFee";
 import PublicSiteShell from "./PublicSiteShell";
@@ -90,12 +90,15 @@ export default function PublicPhotography() {
   const { openInquiry, openMeetGreet, modals } = usePublicDoors();
   const [page, setPage] = useState(null);         // null = loading
   const [specials, setSpecials] = useState([]);
+  const [packs, setPacks] = useState([]);         // prepaid photography packs the public Shop shows
   const [open, setOpen] = useState(null);         // the showcase photo being looked at
 
   useEffect(() => {
     let alive = true;
     api.get("/public/photography").then((r) => { if (alive) setPage(r.data || {}); }).catch(() => { if (alive) setPage({}); });
     api.get("/public/photo-specials").then((r) => { if (alive) setSpecials(r.data?.specials || []); }).catch(() => {});
+    // Only when the public Shop is switched on and the pack is shown there; otherwise this section is simply not drawn.
+    api.get("/public/shop/catalog").then((r) => { if (alive) setPacks(photoPacks(r.data)); }).catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -186,6 +189,31 @@ export default function PublicPhotography() {
           </>
         )}
       </Section>
+
+      {packs.length > 0 && (
+        <Section testid="site-photo-collections">
+          <Eyebrow icon="fa-layer-group" color="text-shOrange">Photography Collections</Eyebrow>
+          <Title>More sessions, one price.</Title>
+          <div className={`mt-8 ${sessionGrid(packs.length)}`}>
+            {packs.map((pack) => {
+              const words = packWords(pack, types);
+              return (
+                <article key={pack.id} className={`sh-site-card flex flex-col ${SESSION_CARD}`} style={{ "--card-accent": "var(--sh-orange)" }} data-testid={`site-photo-pack-${pack.id}`}>
+                  <h3 className="text-[19px] font-black uppercase italic tracking-tight text-white leading-tight">{pack.name}</h3>
+                  {pack.description && <p className="text-[14px] text-gray-300 leading-relaxed mt-2 whitespace-pre-wrap">{pack.description.replace(/<[^>]+>/g, " ")}</p>}
+                  {(words.price || words.sessions) && <p className="mt-3 text-[20px] font-black text-white" data-testid={`site-photo-pack-price-${pack.id}`}>{[words.price, words.sessions].filter(Boolean).join(" · ")}</p>}
+                  {words.saves && <p className="text-[13px] text-gray-200 mt-1" data-testid={`site-photo-pack-saves-${pack.id}`}>{words.regular} · <span className="font-black text-shOrange">{words.saves}</span></p>}
+                  {words.usedOn.length > 0 && <p className="text-[13px] text-gray-300 mt-1">Each credit pays for: {words.usedOn.join(", ")}.</p>}
+                  <p className="text-[12px] text-gray-400 mt-2">Extra pets pay their fee. A credit comes back if you cancel a session.</p>
+                  <div className="mt-auto pt-4">
+                    <Cta color="orange" small to={`/shop/item/credit_pack/${encodeURIComponent(pack.id)}`} icon="fa-cart-plus" testid={`site-photo-pack-buy-${pack.id}`} className="w-full min-h-[44px]">View &amp; buy</Cta>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </Section>
+      )}
 
       {specials.length > 0 && (
         <Section testid="site-photo-specials">

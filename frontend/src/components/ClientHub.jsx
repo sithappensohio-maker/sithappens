@@ -218,6 +218,12 @@ export default function ClientHub({
                   <p className="text-[11px] uppercase font-black text-gray-500 tracking-widest">Boarding</p>
                   <p className="text-xl font-black text-shAccent">{fmtCredits(client.boarding_credits || 0)}</p>
                 </div>
+                {Number(client.photography_credits || 0) > 0 && (
+                  <div className="bg-bgBase/40 border border-bgHover rounded-lg p-3" data-testid="client-hub-photo-credits">
+                    <p className="text-[11px] uppercase font-black text-gray-500 tracking-widest">Photo sessions</p>
+                    <p className="text-xl font-black text-amber-400">{fmtCredits(client.photography_credits || 0)}</p>
+                  </div>
+                )}
                 <div className="bg-bgBase/40 border border-bgHover rounded-lg p-3">
                   <p className="text-[11px] uppercase font-black text-gray-500 tracking-widest">Amount Due</p>
                   <p className={`text-xl font-black ${Number(client.account_balance) > 0 ? "text-shAccent" : "text-shGreen"}`}>

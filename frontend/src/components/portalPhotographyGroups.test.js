@@ -101,3 +101,29 @@ test("Seasonal Events lists the Photo Specials still ahead", async () => {
   expect(q("photography-special-open-santa-paws").getAttribute("href")).toBe("/photo-specials/santa-paws");
   expect(q("photography-special-open-santa-paws").textContent).toMatch(/Pick your time/);
 });
+
+test("Photography Collections lists the photography packs, says what one saves, and opens it in the Shop", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/shop/catalog") return Promise.resolve({ data: { items: [
+      { kind: "credit_pack", id: "pk1", service_type: "photography", name: "From Paws to Grown", qty: 3, effective_price: 125, description: "Three sessions as they grow." },
+      { kind: "credit_pack", id: "pk2", service_type: "daycare", name: "10 Daycare Days", qty: 10, effective_price: 300 }] } });
+    return Promise.resolve({ data: [] });
+  });
+  const onOpenPack = jest.fn();
+  const sit = svc("sit", "The Sit Pretty Session", "studio", 0, 50, { session_fee: fee({ base_price: 50, accepts_credit: true, credit_covers: 50 }) });
+  await act(async () => { root.render(<PortalPhotography pubSettings={{}} client={{ photography_credits: 2 }} services={[sit, svc("top", "The Top Dog Experience", "studio", 10, 90)]} onBookSession={jest.fn()} onOpenPack={onOpenPack} />); });
+  await flush();
+  expect(q("photography-collections-section").textContent).toMatch(/Photography Collections/);
+  expect(q("photography-pack-pk2")).toBeNull();                       // a daycare pack is not a photography collection
+  expect(q("photography-pack-price-pk1").textContent).toBe("$125.00 · 3 sessions");
+  expect(q("photography-pack-saves-pk1").textContent).toBe("Regular value $150.00 · Save $25.00");
+  expect(q("photography-pack-pk1").textContent).toMatch(/Each credit pays for: The Sit Pretty Session\./);
+  expect(q("photography-credits-left").textContent).toMatch(/You have 2 photo session credits to use/);
+  await act(async () => { q("photography-pack-buy-pk1").click(); });
+  expect(onOpenPack).toHaveBeenCalledWith(expect.objectContaining({ id: "pk1" }));
+});
+
+test("with no photography pack on sale there is no Collections section", async () => {
+  await mount([svc("sit", "The Sit Pretty Session", "studio", 0, 50)]);
+  expect(q("photography-collections-section")).toBeNull();
+});

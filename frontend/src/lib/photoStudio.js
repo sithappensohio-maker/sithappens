@@ -31,7 +31,7 @@ export const clientNames = (session) => (session?.clients || []).map((c) => c.cl
 export const whenLabel = (session) => (session?.date ? `${shortDate(session.date)}${session.time ? ` at ${formatTime12(session.time)}` : ""}` : "");
 
 export const PAY_WORDS = { cash: "Cash", stripe_terminal: "Card reader", check: "Check", venmo: "Venmo", paypal: "PayPal",
-  card: "Card", other: "Other", online: "Card online", split: "More than one way" };
+  card: "Card", other: "Other", online: "Card online", split: "More than one way", credit: "A photo session credit" };
 
 // The kinds of session the owner can offer (server: service_fields.KIND_LABELS).
 export const SESSION_KINDS = [
@@ -59,7 +59,9 @@ export const blankSessionType = () => ({
     // refund whenever it is cancelled, and clients ask the studio to move it.
     change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0,
     // Where the Photography pages list it, and who may book it online.
-    category: "studio", display_order: 0, eligibility: "anyone" },
+    category: "studio", display_order: 0, eligibility: "anyone",
+    // Whether one photo session credit (from a prepaid photography pack) pays for it.
+    accepts_credit: false },
 });
 
 // What a session type's three change settings mean, in one sentence each, for the form
@@ -123,6 +125,7 @@ export function sessionTypeBody(form, existing = null) {
       category: ["studio", "outdoor_action", "special_memories"].includes(p.category) ? p.category : null,
       display_order: Math.min(999, Math.max(0, Math.round(num(p.display_order, 0)))),
       eligibility: p.eligibility === "training_graduates" ? "training_graduates" : "anyone",
+      accepts_credit: p.accepts_credit === true,
     },
   };
 }

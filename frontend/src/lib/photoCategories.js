@@ -57,3 +57,35 @@ export function groupByCategory(items, categoryOf, categories = PHOTO_CATEGORIES
     .map(([key, label]) => ({ key, label, items: (items || []).filter((it) => (known.has(categoryOf(it)) ? categoryOf(it) : first) === key) }))
     .filter((group) => group.items.length > 0);
 }
+
+// ───────────────────────────── Photography Collections (prepaid photography packs)
+
+/** The photography packs in a Shop catalogue answer ({ items } or a plain list). */
+export function photoPacks(catalog) {
+  const items = Array.isArray(catalog) ? catalog : (catalog?.items || []);
+  return items.filter((it) => it && it.kind === "credit_pack" && it.service_type === "photography");
+}
+
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
+
+/**
+ * What a pack's card says. `sessionTypes` are the session types on the page
+ * (each with base_price and session_fee.accepts_credit): when every type a
+ * credit pays for costs the same, the card can say what the sessions would
+ * cost one at a time and what the pack saves. It never guesses otherwise.
+ */
+export function packWords(pack, sessionTypes = []) {
+  const count = Number(pack.display_quantity || pack.qty || 0);
+  const price = pack.effective_price ?? pack.price;
+  const hasPrice = price !== undefined && price !== null;
+  const prices = [...new Set((sessionTypes || []).filter((t) => t?.session_fee?.accepts_credit).map((t) => Number(t.base_price || 0)))];
+  const regular = prices.length === 1 && count > 0 ? Math.round(prices[0] * count * 100) / 100 : 0;
+  const saves = hasPrice && regular > Number(price) + 0.005 ? Math.round((regular - Number(price)) * 100) / 100 : 0;
+  return {
+    sessions: count > 0 ? `${count} session${count === 1 ? "" : "s"}` : "",
+    price: hasPrice ? usd(price) : "",
+    regular: saves > 0 ? `Regular value ${usd(regular)}` : "",
+    saves: saves > 0 ? `Save ${usd(saves)}` : "",
+    usedOn: (sessionTypes || []).filter((t) => t?.session_fee?.accepts_credit).map((t) => t.name).filter(Boolean),
+  };
+}
