@@ -455,7 +455,8 @@ async def notify(g: dict, gallery_id: str, user: Optional[dict], *, resend: bool
     if not went and after["state"] != "queued":
         # Neither sent nor safely waiting: say so rather than leave staff guessing.
         why = getattr(mail, "last_send_error", None)
-        raise HTTPException(status_code=502, detail=(
+        # 424, not 502: Cloudflare replaces a 502's body with its own page, so this sentence would never be read.
+        raise HTTPException(status_code=424, detail=(
             "The email could not be sent or saved to send later" + (f" ({why})" if why else "")
             + ". The gallery is still published. Try again in a moment."))
     if bookings:

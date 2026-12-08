@@ -264,7 +264,7 @@ def test_delivering_switches_the_gallery_on_first_and_an_empty_or_unreachable_on
     # ShootProof unreachable: not delivered either, and it says why.
     sp.photos = 12
     sp.offline = True
-    assert "couldn't be switched on in ShootProof, so it was not delivered" in _refused(502, lambda: run(server.admin_photo_gallery_publish(made["id"], OWNER)))
+    assert "couldn't be switched on in ShootProof, so it was not delivered" in _refused(424, lambda: run(server.admin_photo_gallery_publish(made["id"], OWNER)))
     assert _row(made["id"])["status"] == "draft"
     sp.offline = False
 
@@ -321,7 +321,7 @@ def test_nothing_is_made_when_it_cant_be_finished(sp):
     # ShootProof makes the gallery but gives no link for customers: it is removed again, and nothing is saved here.
     sp.link_at_all = False
     booking = _session(_customer("Link Less"))
-    assert "didn't say where customers open it" in _refused(502, lambda: _make(booking))
+    assert "didn't say where customers open it" in _refused(424, lambda: _make(booking))
     assert sp.events == {} and run(server.db.photo_galleries.count_documents({"session_key": booking["id"]})) == 0
     assert [c[0] for c in sp.calls if "/event" in c[1]] == ["POST", "GET", "DELETE"]
     sp.link_at_all = True
@@ -335,7 +335,7 @@ def test_nothing_is_made_when_it_cant_be_finished(sp):
     sp.fail_api[("POST", f"/brand/{BRAND}/event")] = _Reply(400, {"status": 400, "title": "Bad Request", "detail": "There was a problem with your request.",
                                                                     "info": {"eventDate": "must be a date-time"}})
     other = _session(_customer("Refused Twice"))
-    said = _refused(502, lambda: _make(other))
+    said = _refused(424, lambda: _make(other))
     assert said.startswith("The gallery wasn't made.") and "error 400" in said and "problem with your request" in said
     assert 'Details: {"eventDate": "must be a date-time"}' in said, "which part ShootProof refused is said, not swallowed"
     assert run(server.db.photo_galleries.count_documents({"session_key": other["id"]})) == 0
@@ -464,7 +464,7 @@ def test_a_gallery_with_no_session_can_be_pasted_too_and_nothing_is_made_when_it
     assert sp.calls == [] and sp.events == {}
     # ShootProof gives no customer link: what it made is removed again and nothing is saved here.
     sp.link_at_all = False
-    assert "didn't say where customers open it" in _refused(502, lambda: _make_alone(someone, request_id="press-9"))
+    assert "didn't say where customers open it" in _refused(424, lambda: _make_alone(someone, request_id="press-9"))
     assert sp.events == {} and run(server.db.photo_galleries.count_documents({"client_id": someone["id"]})) == 0
     sp.link_at_all = True
     run(server.admin_photo_shootproof_disconnect(sp.owner))
@@ -482,3 +482,16 @@ def test_choosing_the_customer_searches_names_and_never_shows_an_email_address(s
     assert zed["email"] not in str(found) and all(set(c) == {"id", "name", "has_email", "pets"} for c in found)
     assert run(server.admin_photo_client_search(q="z", user=OWNER))["clients"] == [], "one letter is not a search"
     assert run(server.admin_photo_client_search(q=".*", user=OWNER))["clients"] == [], "typed text is text, not a pattern"
+
+
+def test_no_refusal_is_answered_with_a_status_the_live_sites_front_door_swallows():
+    """Cloudflare replaces the body of a 502 or 504 from the server with its own page, so a sentence sent
+    with either never reaches the person. Nothing in the photography code may answer with them."""
+    import pathlib
+    import re
+    assert shootproof_galleries.UPSTREAM_REFUSED not in (502, 504)
+    assert shootproof_galleries._refuse(shootproof.ShootProofError("no"), "x").status_code == 424
+    folder = pathlib.Path(shootproof_galleries.__file__).parent
+    for path in folder.glob("*.py"):
+        code = chr(10).join(line.split("#")[0] for line in path.read_text(encoding="utf-8").splitlines())
+        assert not re.search(r"status_code\s*=\s*(502|504)(?!\d)|else (502|504)(?!\d)", code), f"{path.name} answers with a status Cloudflare swallows"
