@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { todayISO } from "../../lib/date";
 import { compressImage } from "../../lib/imageCompress";
+import { CENTRE, coverFocus, isCentre, sameSpot } from "../../lib/photoCover";
 import { feeSummary } from "../../lib/photoSessionFee";
-import { SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
+import { PHOTO_CATEGORIES, groupByCategory, inListingOrder } from "../../lib/photoCategories";
+import { GALLERY_SITES, SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
 import AdminSection from "../admin/AdminSection";
 import AdminTable from "../admin/AdminTable";
 import AdminMobileCard from "../admin/AdminMobileCard";
+import CoverFocusPicker from "./CoverFocusPicker";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
@@ -18,8 +21,8 @@ import StatusBadge from "../premium/StatusBadge";
  *
  *   StudioSessionTypes  the photography services clients can book, and the
  *                       session fields each one carries
- *   StudioSales         Pixieset orders recorded as income
- *   StudioSettings      gallery sites, the Pixieset shortcut, the checklist
+ *   StudioSales         gallery orders (ShootProof; older ones Pixieset) recorded as income
+ *   StudioSettings      gallery sites, the gallery site shortcut, the checklist
  *
  * Each one saves through the server's own routes; the server checks every
  * value and its refusals are shown as it wrote them.
@@ -37,7 +40,9 @@ function Field({ label, hint, children }) {
 function SessionTypeEditor({ service, onClose, onSaved }) {
   const starting = service
     ? { name: service.name, description: service.description || "", base_price: service.base_price, duration_minutes: service.duration_minutes || 30,
-        active: service.active !== false, photo: { ...blankSessionType().photo, ...(service.photo || {}), gallery_delivery_days: service.photo?.gallery_delivery_days ?? "" } }
+        active: service.active !== false, photo: { ...blankSessionType().photo, ...(service.photo || {}), gallery_delivery_days: service.photo?.gallery_delivery_days ?? "",
+          // A type saved before groups existed opens on the group the pages already show it in.
+          category: service.photo?.category || service.photo_category || "studio", display_order: service.photo?.display_order ?? 0 } }
     : blankSessionType();
   const [form, setForm] = useState(starting);
   const [saving, setSaving] = useState(false);
@@ -49,6 +54,10 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
   const [savedCover, setSavedCover] = useState("");
   const [cover, setCover] = useState({ picked: "", removed: false });
   const [reading, setReading] = useState(false);
+  // The part of the cover the cards keep in view. It belongs to one picture,
+  // so choosing a new picture starts from the middle again.
+  const savedFocus = coverFocus(service?.photo_cover_id ? service.photo_cover_focus : null);
+  const [focus, setFocus] = useState(savedFocus);
   useEffect(() => {
     if (!service?.photo_cover_id) return undefined;
     let url = "";
@@ -64,7 +73,10 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
     if (!file) return;
     if (!file.type.startsWith("image/")) { toast.error("Choose a picture (JPEG, PNG or WEBP)."); return; }
     setReading(true);
-    try { setCover({ picked: await compressImage(file, { maxWidth: 1600, maxHeight: 1600, quality: 0.82 }), removed: false }); }
+    try {
+      setCover({ picked: await compressImage(file, { maxWidth: 1600, maxHeight: 1600, quality: 0.82 }), removed: false });
+      setFocus(CENTRE);
+    }
     catch { toast.error("We couldn't read that picture. Try another one."); }
     setReading(false);
   };
@@ -81,8 +93,9 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
     } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); setSaving(false); return; }
     // The session type is saved; its picture is a second step with its own answer.
     try {
-      if (cover.picked && id) await api.post(`/admin/photography/services/${id}/cover`, { data: cover.picked });
+      if (cover.picked && id) await api.post(`/admin/photography/services/${id}/cover`, isCentre(focus) ? { data: cover.picked } : { data: cover.picked, focus_x: focus.x, focus_y: focus.y });
       else if (cover.removed && service?.photo_cover_id) await api.delete(`/admin/photography/services/${id}/cover`);
+      else if (service?.photo_cover_id && !sameSpot(focus, savedFocus)) await api.put(`/admin/photography/services/${id}/cover/focus`, { x: focus.x, y: focus.y });
       toast.success(service ? "Session type saved." : "Session type added.");
     } catch (e) { toast.error(`The session type was saved, but its cover picture was not: ${said(e, "please try the picture again.")}`); }
     setSaving(false);
@@ -105,15 +118,15 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <Field label="Description" hint="Shown to clients when they choose a session."><textarea className={FIELD} rows={2} maxLength={500} value={form.description} onChange={(e) => set("description", e.target.value)} data-testid="photo-type-description" /></Field>
         <div data-testid="photo-type-cover-block">
           <p className={LABEL}>Cover picture</p>
+          {showing && <CoverFocusPicker src={showing} focus={focus} onChange={setFocus} />}
           <div className="flex flex-wrap items-center gap-3 mt-1">
-            {showing && <img src={showing} alt="Cover" className="w-28 h-20 rounded-md object-cover border border-shBorder" data-testid="photo-type-cover-preview" />}
             <label className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-md border border-shBorder text-[14px] font-bold text-shText cursor-pointer">
               <i className={`fas ${reading ? "fa-spinner fa-spin" : "fa-image"}`} /> {showing ? "Change picture" : "Add a cover picture"}
               <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={pickCover} data-testid="photo-type-cover" />
             </label>
             {showing && <button type="button" className="text-[13px] underline text-shTextMuted min-h-[44px]" onClick={() => setCover({ picked: "", removed: true })} data-testid="photo-type-cover-remove">Remove picture</button>}
           </div>
-          <span className="block text-[12px] text-shTextMuted mt-1">Shown on this session type&apos;s card on your public Photography page and in the client portal. A wide picture works best.</span>
+          <span className="block text-[12px] text-shTextMuted mt-1">Shown on this session type&apos;s card on your public Photography page and in the client portal. The card is a wide shape, so part of a taller picture is cut off: press the part that matters (the dog&apos;s face) and the card keeps it in view.</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Kind"><select className={FIELD} value={form.photo.session_kind} onChange={(e) => setPhoto("session_kind", e.target.value)} data-testid="photo-type-kind">
@@ -134,8 +147,15 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="When the fee is paid"><select className={FIELD} value={form.photo.pay_when} onChange={(e) => setPhoto("pay_when", e.target.value)} data-testid="photo-type-pay-when">
             <option value="online">Online, to book (confirms straight away)</option><option value="at_session">At the session</option></select></Field>
-          <Field label="Who can book it"><select className={FIELD} value={form.photo.visibility} onChange={(e) => setPhoto("visibility", e.target.value)} data-testid="photo-type-visibility">
-            <option value="public">Clients and staff</option><option value="private">Staff only (private)</option></select></Field>
+          <Field label="Who can book it" hint={whoCanBook(form.photo) === "graduates" ? "A client can book it only for a dog that has completed a training program. Staff can book it for any dog." : ""}>
+            <select className={FIELD} value={whoCanBook(form.photo)} onChange={(e) => setForm((f) => ({ ...f, photo: { ...f.photo, ...whoCanBookFields(e.target.value) } }))} data-testid="photo-type-visibility">
+              <option value="public">Clients and staff</option><option value="graduates">Training graduates only</option><option value="private">Staff only (private)</option></select></Field>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="photo-type-listing">
+          <Field label="Group on the Photography page"><select className={FIELD} value={form.photo.category} onChange={(e) => setPhoto("category", e.target.value)} data-testid="photo-type-category">
+            {PHOTO_CATEGORIES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
+          <Field label="Place in the group" hint="Lower numbers come first. Session types with the same number are listed cheapest first.">
+            <input className={FIELD} type="number" inputMode="numeric" min={0} max={999} value={form.photo.display_order} onChange={(e) => setPhoto("display_order", e.target.value)} data-testid="photo-type-order" /></Field>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="photo-type-season">
           <Field label="Offered from" hint="For a seasonal session: the first day a client can book it on. Empty = no start."><input className={FIELD} type="date" value={form.photo.available_from || ""} max={form.photo.available_until || undefined} onChange={(e) => setPhoto("available_from", e.target.value)} data-testid="photo-type-from" /></Field>
@@ -144,6 +164,12 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <Field label="Location"><input className={FIELD} value={form.photo.location} maxLength={160} onChange={(e) => setPhoto("location", e.target.value)} data-testid="photo-type-location" /></Field>
         <Field label="What the fee includes" hint="Leave empty for the standard notice: digital images and prints are sold separately. Fill in only if this session includes some, e.g. “3 edited digital images”.">
           <input className={FIELD} value={form.photo.fee_includes} maxLength={300} onChange={(e) => setPhoto("fee_includes", e.target.value)} data-testid="photo-type-includes" /></Field>
+        <label className="flex items-start gap-3 min-h-[44px] cursor-pointer text-[15px] text-shText" data-testid="photo-type-credit-row">
+          <input type="checkbox" className="w-5 h-5 mt-0.5 shrink-0" checked={form.photo.accepts_credit === true} onChange={(e) => setPhoto("accepts_credit", e.target.checked)} data-testid="photo-type-accepts-credit" />
+          <span>A photo session credit pays for it
+            <span className="block text-[12px] text-shTextMuted mt-0.5">For prepaid photography packs (Shop, Prepaid Visit Packs, pool "Photo sessions"). One credit pays the session for the pets the fee covers; each extra pet still pays its fee. Leave unticked for session types a pack should not buy.</span>
+          </span>
+        </label>
         <Field label="Cancellation policy" hint="Shown to clients before they pay. It is your wording: the three settings below are what the app actually does, so keep the two in step."><textarea className={FIELD} rows={2} maxLength={1500} value={form.photo.cancellation_policy} onChange={(e) => setPhoto("cancellation_policy", e.target.value)} data-testid="photo-type-policy" /></Field>
         <div className="rounded-lg border border-shBorder p-3 space-y-3" data-testid="photo-type-change-rules">
           <p className={LABEL}>Cancelling and moving a booked session</p>
@@ -174,9 +200,34 @@ export function StudioSessionTypes() {
   const load = useCallback(() => api.get("/services", { params: { include_inactive: true } })
     .then(({ data }) => { setRows((data || []).filter((s) => s.service_type === "photography" && !s.photo_special_only && !s.is_addon)); setError(""); })
     .catch((e) => setError(said(e, "We couldn't load the session types."))), []);
-  useEffect(() => { load(); }, [load]);
+  // The studio's standard session types, and which of them it does not have yet (server: photography/catalog.py).
+  const [standard, setStandard] = useState(null);
+  const loadStandard = useCallback(() => api.get("/admin/photography/catalog").then(({ data }) => setStandard(data || null)).catch(() => setStandard(null)), []);
+  useEffect(() => { load(); loadStandard(); }, [load, loadStandard]);
   const confirm = useConfirm();
   const [deleting, setDeleting] = useState("");   // the id being deleted
+  const [adding, setAdding] = useState(false);
+  const addingNow = useRef(false);                 // a second press while the first is still going does nothing
+
+  const missing = (standard?.types || []).filter((t) => !t.have);
+  const addStandard = async () => {
+    if (addingNow.current || missing.length === 0) return;
+    const list = missing.map((t) => `${t.name} (${money(t.base_price)}, ${t.duration_minutes} min)`).join("; ");
+    if (!(await confirm({ title: `Add ${missing.length} session type${missing.length === 1 ? "" : "s"}?`,
+      body: `Clients will be able to book these straight away: ${list}. Session types you already have are not changed. You can edit, switch off or delete any of them afterwards.`,
+      confirmText: "Add them" }))) return;
+    addingNow.current = true;
+    setAdding(true);
+    try {
+      const { data } = await api.post("/admin/photography/catalog");
+      const made = data?.added || [];
+      toast.success(made.length ? `Added: ${made.join(", ")}.` : "Nothing to add: you already have them all.");
+      setStandard(data || null);
+      load();
+    } catch (e) { toast.error(said(e, "Those didn't add. Please try again.")); }
+    addingNow.current = false;
+    setAdding(false);
+  };
 
   // The server decides whether a type can go: it refuses while a session of it
   // is still booked or still owes its fee, and says so in its own words.
@@ -208,8 +259,23 @@ export function StudioSessionTypes() {
       <p className="text-[14px] text-shTextMuted">What clients can book. The standard studio session&apos;s price is set here: change it whenever you like.</p>
       {error && <p className="text-[14px] text-red-300" role="alert">{error}</p>}
       {rows && rows.length === 0 && <p className="text-[14px] text-shTextMuted">No photography session types yet. Add your standard studio session to start.</p>}
+      {missing.length > 0 && (
+        <div className="rounded-xl border border-shAccent/40 bg-shAccent/5 p-4 space-y-2" data-testid="photo-standard-types">
+          <p className="text-[15px] font-black text-shText"><i className="fas fa-wand-magic-sparkles text-shAccent mr-2" />{missing.length} standard session type{missing.length === 1 ? "" : "s"} you don&apos;t have yet</p>
+          <ul className="text-[14px] text-shText space-y-0.5">
+            {missing.map((t) => <li key={t.name} data-testid="photo-standard-missing">{t.name} <span className="text-shTextMuted">· {money(t.base_price)} · {t.duration_minutes} min{t.extra_pet_fee > 0 ? ` · +${money(t.extra_pet_fee)} each extra pet` : ""} · {t.category_label}</span></li>)}
+          </ul>
+          <p className="text-[13px] text-shTextMuted">Adding them makes each one bookable straight away. Nothing you already have is changed, and each one can be edited, given a cover picture, switched off or deleted here afterwards.</p>
+          <PremiumButton variant="orange" type="button" onClick={addStandard} disabled={adding} data-testid="photo-standard-add">
+            <i className={`fas ${adding ? "fa-spinner fa-spin" : "fa-plus"}`} /> {adding ? "Adding…" : `Add ${missing.length === 1 ? "it" : `all ${missing.length}`}`}
+          </PremiumButton>
+        </div>
+      )}
+      {groupByCategory(inListingOrder(rows), (s) => s.photo_category).map((group) => (
+      <div key={group.key} className="space-y-2" data-testid={`photo-type-group-${group.key}`}>
+      <p className={LABEL}>{group.label}</p>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        {(rows || []).map((s) => (
+        {group.items.map((s) => (
           <div key={s.id} className="rounded-xl border border-shBorder p-4 space-y-2" data-testid={`photo-type-${s.id}`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <p className="text-[16px] font-black text-shText break-words min-w-[9rem] flex-1">{s.name}</p>
@@ -227,28 +293,34 @@ export function StudioSessionTypes() {
                 ? <StatusBadge tone="success">{s.session_fee.pay_when === "online" ? "Pays online to book" : "Pays at the session"}</StatusBadge>
                 : <StatusBadge tone="warning">Paid at check-out (no session fee yet)</StatusBadge>}
               {s.photo?.visibility === "private" && <StatusBadge tone="special">Staff only</StatusBadge>}
+              {s.photo?.visibility !== "private" && s.photo?.eligibility === "training_graduates" && <StatusBadge tone="special">Training graduates only</StatusBadge>}
               {s.session_fee?.available_words && (s.photo?.available_until && s.photo.available_until < todayISO()
                 ? <StatusBadge tone="error">Season over</StatusBadge>
                 : <StatusBadge tone="info">Offered {s.session_fee.available_words}</StatusBadge>)}
               {s.session_fee && <StatusBadge tone="info">Up to {s.session_fee.max_pets} pet{s.session_fee.max_pets === 1 ? "" : "s"}</StatusBadge>}
+              {s.photo?.accepts_credit && <StatusBadge tone="success">Takes session credits</StatusBadge>}
             </div>
           </div>
         ))}
       </div>
+      </div>
+      ))}
       {editing !== undefined && <SessionTypeEditor service={editing} onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); load(); }} />}
     </AdminSection>
   );
 }
 
-// ───────────────────────────────────────────────── Pixieset sales
+// ───────────────────────────────────────────────── gallery sales
 
 const BLANK_ORDER = { order_ref: "", order_date: "", gross: "", discounts: "", sales_tax: "", costs: "", fees: "", refunds: "", paid_out_on: "", customer_name: "", notes: "" };
-const AMOUNT_FIELDS = [["gross", "Gross sale", "The products' price, before anything comes off."], ["discounts", "Discounts", ""], ["sales_tax", "Sales tax", "Pixieset handles this. Recorded for your records only."],
-  ["costs", "Lab and shipping costs", ""], ["fees", "Processing and Pixieset fees", ""], ["refunds", "Refunded", "Product money given back, before tax."]];
+const AMOUNT_FIELDS = [["gross", "Gross sale", "The products' price, before anything comes off."], ["discounts", "Discounts", ""], ["sales_tax", "Sales tax", "Recorded for your records only. It is never added to your income or your Ohio sales tax tracker."],
+  ["costs", "Lab and shipping costs", ""], ["fees", "Processing and gallery site fees", ""], ["refunds", "Refunded", "Product money given back, before tax."]];
 
 function OrderEditor({ order, onClose, onSaved }) {
   const [form, setForm] = useState(order ? { ...BLANK_ORDER, ...Object.fromEntries(Object.keys(BLANK_ORDER).map((k) => [k, order[k] ?? ""])) } : { ...BLANK_ORDER, order_date: todayISO() });
   const [saving, setSaving] = useState(false);
+  // The gallery site the order was placed on. A new one is on ShootProof; one recorded earlier keeps its own.
+  const [site, setSite] = useState(order?.provider || GALLERY_SITES[0][0]);
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const totals = orderTotals(form);
   const ready = String(form.order_ref).trim() && form.order_date && Number(form.gross) > 0 && !saving;
@@ -258,7 +330,7 @@ function OrderEditor({ order, onClose, onSaved }) {
     const num = (k) => Number(form[k] || 0);
     const body = { order_ref: String(form.order_ref).trim(), order_date: form.order_date, gross: num("gross"), discounts: num("discounts"), sales_tax: num("sales_tax"),
       costs: num("costs"), fees: num("fees"), refunds: num("refunds"), paid_out_on: form.paid_out_on || null,
-      customer_name: String(form.customer_name || "").trim(), notes: String(form.notes || "").trim(),
+      customer_name: String(form.customer_name || "").trim(), notes: String(form.notes || "").trim(), provider: site,
       ...(order ? { booking_id: order.booking_id || null, client_id: order.client_id || null } : {}) };
     try {
       if (order) await api.put(`/admin/photography/sales/${order.id}`, body);
@@ -270,15 +342,17 @@ function OrderEditor({ order, onClose, onSaved }) {
   };
 
   return (
-    <ModalSurface title={order ? `Order ${order.order_ref}` : "Record a Pixieset order"} onClose={saving ? undefined : onClose} maxWidth="max-w-2xl" testId="photo-order-editor"
+    <ModalSurface title={order ? `Order ${order.order_ref}` : "Record a gallery order"} onClose={saving ? undefined : onClose} maxWidth="max-w-2xl" testId="photo-order-editor"
                   footer={<div className="flex justify-end gap-2">
                     <PremiumButton variant="ghost" type="button" onClick={onClose} disabled={saving}>Cancel</PremiumButton>
                     <PremiumButton variant="orange" type="button" disabled={!ready} onClick={save} data-testid="photo-order-save">{saving ? "Saving…" : "Save"}</PremiumButton>
                   </div>}>
       <div className="space-y-4">
-        <p className="text-[14px] text-shTextMuted">Copy the numbers from the order in Pixieset. Each order number can be recorded once.</p>
+        <p className="text-[14px] text-shTextMuted">Copy the numbers from the order on your gallery site. Each order number can be recorded once.</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Order number"><input className={FIELD} value={form.order_ref} maxLength={80} onChange={(e) => set("order_ref", e.target.value)} data-testid="photo-order-ref" /></Field>
+          <Field label="Ordered on"><select className={FIELD} value={site} onChange={(e) => setSite(e.target.value)} data-testid="photo-order-site">
+            {GALLERY_SITES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
           <Field label="Order date"><input className={FIELD} type="date" max={todayISO()} value={form.order_date} onChange={(e) => set("order_date", e.target.value)} data-testid="photo-order-date" /></Field>
           <Field label="Customer"><input className={FIELD} value={form.customer_name} maxLength={160} onChange={(e) => set("customer_name", e.target.value)} data-testid="photo-order-customer" /></Field>
         </div>
@@ -294,7 +368,7 @@ function OrderEditor({ order, onClose, onSaved }) {
           <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">Net proceeds to you</dt><dd className="text-shText">{money(totals.net_proceeds)}</dd></div>
         </dl>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Paid out on" hint="The day Pixieset paid this order out, when you know it."><input className={FIELD} type="date" max={todayISO()} value={form.paid_out_on || ""} onChange={(e) => set("paid_out_on", e.target.value)} data-testid="photo-order-paid-out" /></Field>
+          <Field label="Paid out on" hint="The day the gallery site paid this order out, when you know it."><input className={FIELD} type="date" max={todayISO()} value={form.paid_out_on || ""} onChange={(e) => set("paid_out_on", e.target.value)} data-testid="photo-order-paid-out" /></Field>
           <Field label="Notes"><input className={FIELD} value={form.notes} maxLength={1000} onChange={(e) => set("notes", e.target.value)} data-testid="photo-order-notes" /></Field>
         </div>
       </div>
@@ -321,9 +395,9 @@ export function StudioSales() {
   const t = data?.totals;
 
   return (
-    <AdminSection title="Pixieset sales" icon="fa-dollar-sign" accent="lime" testid="photo-studio-sales"
+    <AdminSection title="Gallery sales" icon="fa-dollar-sign" accent="lime" testid="photo-studio-sales"
                   action={<PremiumButton variant="orange" type="button" onClick={() => setEditing(null)} data-testid="photo-order-new"><i className="fas fa-plus" /> Record</PremiumButton>}>
-      <p className="text-[14px] text-shTextMuted">Downloads, prints and products customers bought on Pixieset. Recorded here so they count as income; Pixieset takes the payment and handles the sales tax.</p>
+      <p className="text-[14px] text-shTextMuted">Downloads, prints and products customers bought from their gallery (ShootProof; older orders on Pixieset). Recorded here so they count as income. The gallery site takes the payment.</p>
       <div className="flex flex-wrap items-end gap-3">
         <label className={LABEL}>From<input type="date" className={FIELD} value={range.start} max={range.end} onChange={(e) => e.target.value && setRange((r) => ({ ...r, start: e.target.value }))} data-testid="photo-sales-start" /></label>
         <label className={LABEL}>To<input type="date" className={FIELD} value={range.end} min={range.start} onChange={(e) => e.target.value && setRange((r) => ({ ...r, end: e.target.value }))} data-testid="photo-sales-end" /></label>
@@ -339,12 +413,12 @@ export function StudioSales() {
       )}
       {t && t.not_counted_count > 0 && (
         <p className="text-[14px] text-shTextMuted" data-testid="photo-sales-not-counted">
-          {t.not_counted_count} order{t.not_counted_count === 1 ? "" : "s"} ({money(t.income_not_counted)}) dated before {data.counted_from} {t.not_counted_count === 1 ? "is" : "are"} kept but not counted: income before that day came from your bank statements, which already include Pixieset&apos;s payouts.
+          {t.not_counted_count} order{t.not_counted_count === 1 ? "" : "s"} ({money(t.income_not_counted)}) dated before {data.counted_from} {t.not_counted_count === 1 ? "is" : "are"} kept but not counted: income before that day came from your bank statements, which already include your gallery site&apos;s payouts.
         </p>
       )}
       <AdminTable
         testid="photo-sales-list"
-        emptyLabel="No Pixieset orders recorded between those dates."
+        emptyLabel="No gallery orders recorded between those dates."
         rows={data?.sales || []}
         columns={[{ label: "Date" }, { label: "Order" }, { label: "Customer" }, { label: "Gross" }, { label: "Income" }, { label: "Net" }, { label: "" }]}
         renderRow={(o) => (
@@ -404,9 +478,9 @@ export function StudioSettings() {
   return (
     <AdminSection title="Studio settings" icon="fa-sliders" accent="cyan" testid="photo-studio-settings">
       <div className="space-y-4 max-w-2xl">
-        <Field label="Pixieset shortcut" hint="Where the “Open Pixieset” button goes. Your Pixieset sign-in is never stored here.">
-          <input className={FIELD} value={form.dashboard_url} maxLength={500} placeholder="https://galleries.pixieset.com/" onChange={(e) => setForm((f) => ({ ...f, dashboard_url: e.target.value }))} data-testid="photo-settings-dashboard" /></Field>
-        <Field label="Your gallery sites" hint="One per line. A gallery link is only accepted when it is on one of these, e.g. pixieset.com or gallery.yourstudio.com.">
+        <Field label="Gallery site shortcut" hint="Where the “Open ShootProof” button on the Overview goes. Your sign-in for it is never stored here.">
+          <input className={FIELD} value={form.dashboard_url} maxLength={500} placeholder="https://studio.shootproof.com/" onChange={(e) => setForm((f) => ({ ...f, dashboard_url: e.target.value }))} data-testid="photo-settings-dashboard" /></Field>
+        <Field label="Your gallery sites" hint="One per line. A gallery link is only accepted when it is on one of these, e.g. gallery.yourstudio.com. ShootProof links are always accepted; keep pixieset.com while older galleries are still there.">
           <textarea className={FIELD} rows={3} value={form.gallery_domains} onChange={(e) => setForm((f) => ({ ...f, gallery_domains: e.target.value }))} data-testid="photo-settings-domains" /></Field>
         <Field label="Gallery ready in (days)" hint="How long after a session its gallery is due, unless the session type says otherwise.">
           <input className={FIELD} type="number" inputMode="numeric" min={1} max={120} value={form.default_delivery_days} onChange={(e) => setForm((f) => ({ ...f, default_delivery_days: e.target.value }))} data-testid="photo-settings-days" /></Field>

@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api, API_BASE } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { shortDate } from "../lib/bookingBlocks";
+import CoverPicture from "../components/photography/CoverPicture";
+import { PHOTO_CATEGORIES, PHOTO_PRICE_NOTICE, PHOTO_WHO_DOES_WHAT, SESSION_CARD, groupByCategory, packWords, photoPacks, sessionGrid } from "../lib/photoCategories";
 import { photoFaqItems } from "../lib/photoFaq";
 import { feeSummary, money } from "../lib/photoSessionFee";
 import PublicSiteShell from "./PublicSiteShell";
@@ -88,17 +90,22 @@ export default function PublicPhotography() {
   const { openInquiry, openMeetGreet, modals } = usePublicDoors();
   const [page, setPage] = useState(null);         // null = loading
   const [specials, setSpecials] = useState([]);
+  const [packs, setPacks] = useState([]);         // prepaid photography packs the public Shop shows
   const [open, setOpen] = useState(null);         // the showcase photo being looked at
 
   useEffect(() => {
     let alive = true;
     api.get("/public/photography").then((r) => { if (alive) setPage(r.data || {}); }).catch(() => { if (alive) setPage({}); });
     api.get("/public/photo-specials").then((r) => { if (alive) setSpecials(r.data?.specials || []); }).catch(() => {});
+    // Only when the public Shop is switched on and the pack is shown there; otherwise this section is simply not drawn.
+    api.get("/public/shop/catalog").then((r) => { if (alive) setPacks(photoPacks(r.data)); }).catch(() => {});
     return () => { alive = false; };
   }, []);
 
   const words = data?.photography_page || {};
   const types = page?.session_types || [];
+  // The groups come from the server in page order; an older answer without them falls back to the same list.
+  const categories = page?.categories?.length ? page.categories.map((c) => [c.key, c.label]) : PHOTO_CATEGORIES;
   const photos = page?.photos || [];
   const studio = page?.studio || null;
   const move = (step) => setOpen((i) => (i === null ? i : (i + step + photos.length) % photos.length));
@@ -146,15 +153,25 @@ export default function PublicPhotography() {
         {page && types.length === 0 ? (
           <p className="text-[15px] text-gray-300 mt-4 max-w-2xl">Session options and pricing are shared when you book. Tell us about your dog and what you&apos;re hoping for, and we&apos;ll recommend a session.</p>
         ) : (
-          <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {types.map((s) => {
+          <>
+          {types.length > 0 && (
+            <p className="text-[14px] text-gray-300 leading-relaxed mt-4 max-w-3xl" data-testid="site-photo-price-notice">
+              <i className="fas fa-circle-info text-shOrange mr-2" />{PHOTO_PRICE_NOTICE} <span className="text-gray-400">{PHOTO_WHO_DOES_WHAT}</span>
+            </p>
+          )}
+          {groupByCategory(types, (s) => s.category, categories).map((group) => (
+          <div key={group.key} className="mt-9" data-testid={`site-photo-group-${group.key}`}>
+          <h3 className="text-[13px] font-black uppercase tracking-[0.3em] text-shOrange mb-4"><i className="fas fa-camera-retro mr-2" />{group.label}</h3>
+          <div className={sessionGrid(group.items.length)}>
+            {group.items.map((s) => {
               const cover = coverUrl(s);
               return (
-                <article key={s.id} className="sh-site-card flex flex-col" style={{ "--card-accent": "var(--sh-orange)" }} data-testid={`site-photo-service-${s.id}`}>
-                  {cover && <img src={cover} alt="" loading="lazy" className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`site-photo-service-cover-${s.id}`} />}
+                <article key={s.id} className={`sh-site-card flex flex-col ${SESSION_CARD}`} style={{ "--card-accent": "var(--sh-orange)" }} data-testid={`site-photo-service-${s.id}`}>
+                  {cover && <CoverPicture src={cover} focus={s.cover_focus} loading="lazy" className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`site-photo-service-cover-${s.id}`} />}
                   {s.kind_label && <p className="text-[10px] font-black uppercase tracking-[0.25em] text-shOrange mb-1"><i className="fas fa-camera mr-1.5" />{s.kind_label}</p>}
-                  <h3 className="text-[19px] font-black uppercase italic tracking-tight text-white leading-tight">{s.name}</h3>
+                  <h4 className="text-[19px] font-black uppercase italic tracking-tight text-white leading-tight">{s.name}</h4>
                   {s.description && <p className="text-[14px] text-gray-300 leading-relaxed mt-2">{s.description}</p>}
+                  {s.eligibility_note && <p className="text-[13px] font-bold text-shOrange mt-2" data-testid={`site-photo-service-eligibility-${s.id}`}><i className="fas fa-graduation-cap mr-1.5" />{s.eligibility_note}</p>}
                   <p className="mt-3 text-[20px] font-black text-white" data-testid={`site-photo-service-price-${s.id}`}>{s.session_fee ? feeSummary(s) : money(s.base_price)}</p>
                   <ul className="mt-2 space-y-1">
                     {sessionFacts(s, studio).map((f) => <li key={f.text} className="text-[13px] text-gray-200"><i className={`fas ${f.icon} text-shOrange w-5 mr-1`} />{f.text}</li>)}
@@ -167,12 +184,40 @@ export default function PublicPhotography() {
               );
             })}
           </div>
+          </div>
+          ))}
+          </>
         )}
       </Section>
 
+      {packs.length > 0 && (
+        <Section testid="site-photo-collections">
+          <Eyebrow icon="fa-layer-group" color="text-shOrange">Photography Collections</Eyebrow>
+          <Title>More sessions, one price.</Title>
+          <div className={`mt-8 ${sessionGrid(packs.length)}`}>
+            {packs.map((pack) => {
+              const words = packWords(pack, types);
+              return (
+                <article key={pack.id} className={`sh-site-card flex flex-col ${SESSION_CARD}`} style={{ "--card-accent": "var(--sh-orange)" }} data-testid={`site-photo-pack-${pack.id}`}>
+                  <h3 className="text-[19px] font-black uppercase italic tracking-tight text-white leading-tight">{pack.name}</h3>
+                  {pack.description && <p className="text-[14px] text-gray-300 leading-relaxed mt-2 whitespace-pre-wrap">{pack.description.replace(/<[^>]+>/g, " ")}</p>}
+                  {(words.price || words.sessions) && <p className="mt-3 text-[20px] font-black text-white" data-testid={`site-photo-pack-price-${pack.id}`}>{[words.price, words.sessions].filter(Boolean).join(" · ")}</p>}
+                  {words.saves && <p className="text-[13px] text-gray-200 mt-1" data-testid={`site-photo-pack-saves-${pack.id}`}>{words.regular} · <span className="font-black text-shOrange">{words.saves}</span></p>}
+                  {words.usedOn.length > 0 && <p className="text-[13px] text-gray-300 mt-1">Each credit pays for: {words.usedOn.join(", ")}.</p>}
+                  <p className="text-[12px] text-gray-400 mt-2">Extra pets pay their fee. A credit comes back if you cancel a session.</p>
+                  <div className="mt-auto pt-4">
+                    <Cta color="orange" small to={`/shop/item/credit_pack/${encodeURIComponent(pack.id)}`} icon="fa-cart-plus" testid={`site-photo-pack-buy-${pack.id}`} className="w-full min-h-[44px]">View &amp; buy</Cta>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </Section>
+      )}
+
       {specials.length > 0 && (
         <Section testid="site-photo-specials">
-          <Eyebrow icon="fa-gift" color="text-shGreen">Seasonal &amp; special sessions</Eyebrow>
+          <Eyebrow icon="fa-gift" color="text-shGreen">Seasonal Events</Eyebrow>
           <Title>Limited dates. Book your spot.</Title>
           <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {specials.map((sp) => {

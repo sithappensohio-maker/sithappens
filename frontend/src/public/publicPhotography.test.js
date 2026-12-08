@@ -94,6 +94,67 @@ test("a visitor sees each session type with its price, how it is paid and what t
   expect(q("site-photo-service-notice-s9")).toBeNull();
 });
 
+test("a cover is cut around the part the owner chose, and around the middle when none was chosen", async () => {
+  await mount();
+  expect(q("site-photo-service-cover-s1").style.objectPosition).toBe("");
+  act(() => root.unmount());
+  container.remove();
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  _resetPublicSiteCacheForTests();
+  page = { session_types: [{ ...TYPE, cover_focus: { x: 20, y: 80 } }, OLDER], photos: PHOTOS, studio: STUDIO };
+  await mount();
+  expect(q("site-photo-service-cover-s1").style.objectPosition).toBe("20% 80%");
+});
+
+test("session types are listed under their groups, in the server's order, with the pricing note", async () => {
+  const type = (id, name, category, more = {}) => ({ ...TYPE, id, name, category, cover_version: null, eligibility_note: "", ...more });
+  page = { photos: [], studio: STUDIO,
+    categories: [{ key: "studio", label: "Studio Portraits" }, { key: "outdoor_action", label: "Outdoor & Action" }, { key: "special_memories", label: "Special Memories" }],
+    session_types: [type("a", "The Sit Pretty Session", "studio"), type("b", "The Top Dog Experience", "studio"), type("c", "Paws in the Wild", "outdoor_action"),
+      type("d", "The Graduate", "special_memories", { eligibility_note: "For dogs who have completed a Sit Happens training program." })] };
+  await mount();
+  const groups = [...container.querySelectorAll('[data-testid^="site-photo-group-"]')];
+  expect(groups.map((g) => g.dataset.testid)).toEqual(["site-photo-group-studio", "site-photo-group-outdoor_action", "site-photo-group-special_memories"]);
+  expect(groups.map((g) => g.querySelector("h3").textContent)).toEqual(["Studio Portraits", "Outdoor & Action", "Special Memories"]);
+  expect([...groups[0].querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["The Sit Pretty Session", "The Top Dog Experience"]);
+  expect(groups[1].querySelectorAll("article")).toHaveLength(1);
+  // Who a graduates-only session is for is said on its card, and only there.
+  expect(q("site-photo-service-eligibility-d").textContent).toMatch(/completed a Sit Happens training program/);
+  expect(q("site-photo-service-eligibility-a")).toBeNull();
+  expect(q("site-photo-price-notice").textContent).toMatch(/All listed prices are photography session fees\..*purchased separately through ShootProof\./);
+  expect(q("site-photo-specials").textContent).toMatch(/Seasonal Events/);
+});
+
+test("a group with no session types is not drawn, and an older answer with no groups still lists everything", async () => {
+  page = { session_types: [TYPE, OLDER], photos: PHOTOS, studio: STUDIO };   // no `categories`, no `category` on the types
+  await mount();
+  const groups = [...container.querySelectorAll('[data-testid^="site-photo-group-"]')];
+  expect(groups.map((g) => g.dataset.testid)).toEqual(["site-photo-group-studio"]);
+  expect(groups[0].querySelectorAll("article")).toHaveLength(2);
+});
+
+test("Photography Collections shows the photography packs the public Shop shows, and nothing when the Shop is off", async () => {
+  await mount();
+  expect(q("site-photo-collections")).toBeNull();   // the public Shop answered with nothing
+
+  act(() => root.unmount());
+  container.remove();
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  _resetPublicSiteCacheForTests();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/public/shop/catalog"
+    ? Promise.resolve({ data: { items: [{ kind: "credit_pack", id: "pk1", service_type: "photography", name: "From Paws to Grown", qty: 3, effective_price: 125 },
+      { kind: "credit_pack", id: "pk2", service_type: "boarding", name: "5 Nights", qty: 5, effective_price: 250 }] } })
+    : base(url)));
+  page = { session_types: [{ ...TYPE, name: "The Sit Pretty Session", session_fee: { ...FEE, accepts_credit: true } }, OLDER], photos: PHOTOS, studio: STUDIO };
+  await mount();
+  expect(q("site-photo-collections").textContent).toMatch(/Photography Collections/);
+  expect(q("site-photo-pack-pk2")).toBeNull();
+  expect(q("site-photo-pack-price-pk1").textContent).toBe("$125.00 · 3 sessions");
+  expect(q("site-photo-pack-saves-pk1").textContent).toBe("Regular value $150.00 · Save $25.00");
+  expect(q("site-photo-pack-buy-pk1").getAttribute("href")).toBe("/shop/item/credit_pack/pk1");
+});
+
 test("Book sends a visitor to sign in and then into that session type; staff go to the studio", async () => {
   await mount();
   expect(q("site-photo-book").getAttribute("href")).toBe("/portal?view=photography");
@@ -133,7 +194,7 @@ test("the FAQ uses the studio's own numbers and tells a visitor they need an acc
   const faq = q("site-photo-faq").textContent;
   expect(faq).toMatch(/Prints are not included/);
   expect(faq).toMatch(/within 10 days/);
-  expect(faq).toMatch(/paid for on Pixieset, not in this app/);
+  expect(faq).toMatch(/paid for on ShootProof, not in this app/);
   expect(faq).toMatch(/Do I need an account to book\?/);
   expect(q("site-photo-how").querySelectorAll("li")).toHaveLength(4);
 });

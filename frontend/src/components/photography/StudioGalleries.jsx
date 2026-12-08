@@ -8,10 +8,10 @@ import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
 
 /**
- * A session's galleries: links to the customer's private Pixieset collection.
+ * A session's galleries: links to the customer's private gallery on ShootProof.
  *
- * The photos, favourites, downloads and sales all happen on Pixieset. Here
- * staff paste the link, check it (Preview opens Pixieset in a new tab), and
+ * The photos, favourites, downloads and sales all happen on ShootProof. Here
+ * staff paste the link, check it (Preview opens the gallery in a new tab), and
  * hand it to the customer: "Publish and notify" puts it in their portal and
  * emails them once. Whether that email went is what the server says it is
  * (sent / waiting / not sent / no email address), never assumed.
@@ -65,15 +65,15 @@ function GalleryForm({ start, clients, isNew, busy, onSave, onCancel }) {
   };
   const submit = (e) => {
     e.preventDefault();
-    if (!String(form.gallery_link || "").trim()) { toast.error("Paste the gallery's link from Pixieset."); return; }
+    if (!String(form.gallery_link || "").trim()) { toast.error("Paste the gallery's link from ShootProof."); return; }
     onSave(form);
   };
   return (
     <form onSubmit={submit} className="rounded-lg border border-shBorder p-3 space-y-3" data-testid="photo-gallery-form">
-      <label className={LABEL}>Gallery link from Pixieset
-        <input type="url" inputMode="url" autoComplete="off" value={form.gallery_link} onChange={set("gallery_link")} placeholder="https://yourstudio.pixieset.com/bella/"
+      <label className={LABEL}>Gallery link from ShootProof
+        <input type="url" inputMode="url" autoComplete="off" value={form.gallery_link} onChange={set("gallery_link")} placeholder="https://yourstudio.shootproof.com/gallery/bella/"
                className={`${FIELD} mt-1 font-normal`} data-testid="photo-gallery-link" />
-        <span className="block mt-1 text-[12px] font-normal text-shTextMuted">Copy the collection's share link in Pixieset and paste it here. Only your own gallery sites are accepted (Settings).</span>
+        <span className="block mt-1 text-[12px] font-normal text-shTextMuted">Copy the gallery's share link in ShootProof and paste it here. Only your own gallery sites are accepted (Settings).</span>
       </label>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className={LABEL}>Title the customer sees
@@ -165,12 +165,12 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
   };
   const unpublish = async (g) => {
     if (!(await confirm({ title: "Take this gallery back?", tone: "warning", confirmText: "Unpublish",
-      body: "It leaves the customer's portal until you publish it again. The gallery on Pixieset is not touched." }))) return;
+      body: "It leaves the customer's portal until you publish it again. The gallery itself, on your gallery site, is not touched." }))) return;
     act(`unpublish-${g.id}`, () => api.post(`${at(g)}/unpublish`), "Unpublished. The customer no longer sees it.");
   };
   const remove = async (g) => {
     if (!(await confirm({ title: `Remove "${g.title}"?`, tone: "danger", confirmText: "Remove the link",
-      body: "The link is removed from this app and from the customer's portal. The gallery itself stays on Pixieset." }))) return;
+      body: "The link is removed from this app and from the customer's portal. The gallery itself stays where it is, on your gallery site." }))) return;
     act(`remove-${g.id}`, () => api.delete(at(g)), "Gallery link removed.");
   };
 
@@ -186,7 +186,7 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
       </div>
       {galleries.length === 0 && editing !== "new" && (
         <p className="text-[14px] text-shTextMuted">
-          {canEdit ? "No gallery yet. When the photos are in Pixieset, add the gallery's link here." : "No gallery yet."}
+          {canEdit ? "No gallery yet. When the photos are in ShootProof, add the gallery's link here." : "No gallery yet."}
         </p>
       )}
 

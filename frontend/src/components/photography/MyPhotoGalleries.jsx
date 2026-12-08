@@ -10,7 +10,7 @@ import StatusBadge from "../premium/StatusBadge";
  *
  * The list comes from one place (GET /portal/photography/galleries), which
  * only ever answers with this client's galleries. Each card opens the
- * gallery on Pixieset in a new tab: viewing, favourites, downloads and
+ * gallery on its gallery site (ShootProof; an older one on Pixieset) in a new tab: viewing, favourites, downloads and
  * buying all happen there, not in this app. A gallery past its closing date
  * keeps its card but the server no longer sends its link.
  *
@@ -61,7 +61,7 @@ function GalleryCard({ gallery }) {
              className="mt-3 inline-flex items-center justify-center gap-2 w-full min-h-[48px] px-4 rounded-md bg-shOrange text-black text-[15px] font-black hover:brightness-110">
             <i className="fas fa-arrow-up-right-from-square" /> View Gallery &amp; Shop
           </a>
-          <p className="text-[12px] text-shTextMuted mt-2">Opens Pixieset in a new tab. Pick favourites and order digital images and prints there.</p>
+          <p className="text-[12px] text-shTextMuted mt-2">Opens {gallery.provider_label || "your gallery"} in a new tab. Pick favourites and order digital images and prints there.</p>
         </>
       )}
     </SectionCard>

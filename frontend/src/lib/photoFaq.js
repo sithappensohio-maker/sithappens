@@ -15,7 +15,7 @@ export function photoFaqItems(studio, where = "portal") {
     { q: "When will my photos be ready?",
       a: `${days ? `Usually within ${days} days of your session` : "A little while after your session"}. We'll email you when your gallery is ready, and it will appear ${account ? "in your account" : "at the top of this page"}.` },
     { q: "How do I see and order my photos?",
-      a: "Your gallery opens on Pixieset, our gallery partner, in a new tab. There you can pick favourites and order digital images, prints and other products. Photo orders are placed and paid for on Pixieset, not in this app." },
+      a: "Your gallery opens on ShootProof, our gallery partner, in a new tab. There you can pick favourites and order digital images, prints and other products. Photo orders are placed and paid for on ShootProof, not in this app. A gallery we delivered before moving to ShootProof still opens where it always did: its button takes you to the right place." },
     { q: "How do I pay the session fee?",
       a: account
         ? "Some sessions are paid online when you book; others are paid when you arrive. Each session type above says which."

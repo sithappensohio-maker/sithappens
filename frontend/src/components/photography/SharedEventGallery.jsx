@@ -76,7 +76,7 @@ export default function SharedEventGallery({ base, comeWord = "came", comeHint =
   };
   const remove = async () => {
     if (!(await confirm({ title: "Remove the shared gallery?", tone: "danger", confirmText: "Remove",
-      body: "The link is taken out of this app. The gallery on Pixieset is untouched, and emails already sent stay sent." }))) return;
+      body: "The link is taken out of this app. The gallery itself, on your gallery site, is untouched, and emails already sent stay sent." }))) return;
     await run("remove", () => api.delete(`${base}/gallery`), "Shared gallery removed.");
   };
 
@@ -84,7 +84,7 @@ export default function SharedEventGallery({ base, comeWord = "came", comeHint =
     <section className="rounded-xl border border-shBorder p-4 space-y-3" data-testid="shared-gallery">
       <div>
         <h4 className="text-[12px] font-black uppercase tracking-widest text-shTextMuted">Shared gallery for everyone who {comeWord}</h4>
-        <p className="text-[13px] text-shTextMuted mt-1">One Pixieset gallery for the whole day. You email it to the people who {comeWord}; it is never shown on a public page.</p>
+        <p className="text-[13px] text-shTextMuted mt-1">One ShootProof gallery for the whole day. You email it to the people who {comeWord}; it is never shown on a public page.</p>
       </div>
       {error && <p className="text-[14px] text-red-300" role="alert" data-testid="shared-gallery-error">{error} <button type="button" className="underline font-bold min-h-[44px]" onClick={load}>Try again</button></p>}
       {!data && !error && <p className="text-[14px] text-shTextMuted"><i className="fas fa-spinner fa-spin mr-2" />Loading…</p>}
@@ -137,8 +137,8 @@ export default function SharedEventGallery({ base, comeWord = "came", comeHint =
       {form && (
         <div className="space-y-3" data-testid="shared-gallery-form">
           <div>
-            <label className={LABEL} htmlFor="shared-gallery-link">Gallery link (from Pixieset)</label>
-            <input id="shared-gallery-link" className={FIELD} value={form.gallery_link} maxLength={600} placeholder="https://yourstudio.pixieset.com/…"
+            <label className={LABEL} htmlFor="shared-gallery-link">Gallery link (from ShootProof)</label>
+            <input id="shared-gallery-link" className={FIELD} value={form.gallery_link} maxLength={600} placeholder="https://yourstudio.shootproof.com/…"
                    onChange={(e) => setForm({ ...form, gallery_link: e.target.value })} data-testid="shared-gallery-link" />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

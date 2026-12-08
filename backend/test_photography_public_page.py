@@ -120,7 +120,9 @@ def test_only_session_types_a_client_could_book_are_on_the_public_page():
     assert "not included" in fee["notice"] and fee["payment"]["short"] == "Pay online to book"
     # An older session type has no fee of its own: priced and paid at check-out, as before.
     assert _types()[f"{TAG} Older"]["session_fee"] is None
-    assert set(card) == {"id", "name", "description", "base_price", "duration_minutes", "kind_label", "session_fee", "cover_version"}
+    assert set(card) == {"id", "name", "description", "base_price", "duration_minutes", "kind_label", "session_fee", "cover_version", "cover_focus",
+                         "category", "eligibility_note"}
+    assert (card["category"], card["eligibility_note"]) == ("studio", "")
     studio = res.json()["studio"]
     assert studio["gallery_days"] >= 1 and "not included" in studio["fee_notice"]
 
@@ -217,6 +219,59 @@ def test_a_session_types_cover_picture():
     run(server.delete_service(svc["id"], force=True, _=OWNER))
     assert run(server.db.photo_service_covers.count_documents({"service_id": svc["id"]})) == 0
     assert "photo_service_covers" in server.BACKUP_COLLECTIONS
+
+
+def test_the_part_of_a_cover_the_cards_keep_in_view():
+    svc = _service("Focused")
+    owner, desk = _login("admin"), _login("employee", "front_desk")
+    cover = f"/admin/photography/services/{svc['id']}/cover"
+    focus = f"{cover}/focus"
+
+    def stored():
+        return run(server.db.services.find_one({"id": svc["id"]}, {"_id": 0})).get("photo_cover_focus")
+
+    # The same people who may change the picture, and nobody else.
+    for token, code in ((desk, 403), (_login("client", client_id="nobody"), 403), (None, 401)):
+        assert _call("PUT", focus, token, {"x": 20, "y": 30}).status_code == code
+    # No picture yet: there is nothing to choose a spot on.
+    assert _call("PUT", focus, owner, {"x": 20, "y": 30}).status_code == 409 and stored() is None
+    assert _call("PUT", f"/admin/photography/services/{uuid.uuid4()}/cover/focus", owner, {"x": 20, "y": 30}).status_code == 404
+
+    _call("POST", cover, owner, {"data": _picture()})
+    assert _types()[svc["name"]]["cover_focus"] is None, "the middle until a spot is chosen"
+    for bad in ({"x": 101, "y": 10}, {"x": -1, "y": 10}, {"x": 10}, {"x": "left", "y": 10}):
+        assert _call("PUT", focus, owner, bad).status_code == 422
+    assert stored() is None
+
+    done = _call("PUT", focus, owner, {"x": 20.4, "y": 80})
+    assert done.status_code == 200 and done.json()["cover_focus"] == {"x": 20, "y": 80}
+    assert stored() == {"x": 20, "y": 80}
+    # Both card views are told: the public page, and the services list the client portal reads.
+    assert _types()[svc["name"]]["cover_focus"] == {"x": 20, "y": 80}
+    listed = {s["id"]: s for s in _call("GET", "/services", owner).json()}
+    assert listed[svc["id"]]["photo_cover_focus"] == {"x": 20, "y": 80}
+
+    # Saving the session type from any screen keeps the spot, like the picture itself.
+    body = server.ServiceIn(name=svc["name"], service_type="photography", base_price=55.0, duration_minutes=30)
+    run(server.update_service(svc["id"], body, OWNER))
+    assert stored() == {"x": 20, "y": 80}
+
+    # The middle is "no spot": nothing is kept for it.
+    assert _call("PUT", focus, owner, {"x": 50, "y": 50}).json()["cover_focus"] is None and stored() is None
+
+    # A spot belongs to its picture: a new picture starts from the middle again...
+    _call("PUT", focus, owner, {"x": 10, "y": 10})
+    assert _call("POST", cover, owner, {"data": _picture((1, 2, 3))}).json()["cover_focus"] is None and stored() is None
+    # ...unless one is sent with it.
+    sent = _call("POST", cover, owner, {"data": _picture((4, 5, 6)), "focus_x": 70, "focus_y": 25})
+    assert sent.json()["cover_focus"] == {"x": 70, "y": 25} and stored() == {"x": 70, "y": 25}
+    assert _call("POST", cover, owner, {"data": _picture(), "focus_x": 170, "focus_y": 25}).status_code == 422
+
+    # Removing the picture removes its spot, and a stray spot with no picture is never reported.
+    _call("DELETE", cover, owner)
+    assert stored() is None
+    run(server.db.services.update_one({"id": svc["id"]}, {"$set": {"photo_cover_focus": {"x": 5, "y": 5}}}))
+    assert _types()[svc["name"]]["cover_focus"] is None
 
 
 # ------------------------------------------------------------ Photo Specials

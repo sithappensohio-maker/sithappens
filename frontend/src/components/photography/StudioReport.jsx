@@ -139,7 +139,7 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                 <AdminStatCard icon="fa-sack-dollar" value={money(m.income)} label="Photography income" accent="lime" testid="photo-report-income" />
                 <AdminStatCard icon="fa-camera-retro" value={money(m.fees.net)} label="Session fees" accent="orange" testid="photo-report-fee-income"
                                detail={`${m.fees.sessions_paid} session${m.fees.sessions_paid === 1 ? "" : "s"} paid`} />
-                <AdminStatCard icon="fa-images" value={money(m.pixieset.income)} label="Pixieset sales" accent="cyan" testid="photo-report-pixieset-income"
+                <AdminStatCard icon="fa-images" value={money(m.pixieset.income)} label="Gallery sales" accent="cyan" testid="photo-report-pixieset-income"
                                detail={`${m.pixieset.count} order${m.pixieset.count === 1 ? "" : "s"}`} onClick={() => onGo("sales")} />
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -155,7 +155,7 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                   ]} />
                 </div>
                 <div className="space-y-2">
-                  <h4 className={LABEL}>Pixieset orders you recorded</h4>
+                  <h4 className={LABEL}>Gallery orders you recorded</h4>
                   <Rows testid="photo-report-pixieset-rows" rows={[
                     ["Gross sales", money(m.pixieset.gross)],
                     ["Discounts", money(m.pixieset.discounts)],
@@ -163,9 +163,9 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                     ["Counted as income", money(m.pixieset.income), m.pixieset.not_counted_count ? `${m.pixieset.not_counted_count} order${m.pixieset.not_counted_count === 1 ? "" : "s"} (${money(m.pixieset.income_not_counted)}) dated before ${m.pixieset_counted_from} not counted.` : ""],
                     ["Lab, shipping and fees", money(m.pixieset.costs + m.pixieset.fees)],
                     ["Net proceeds to you", money(m.pixieset.net_proceeds)],
-                    ["Paid out by Pixieset", money(m.pixieset.paid_out)],
+                    ["Paid out by the gallery site", money(m.pixieset.paid_out)],
                     ["Awaiting payout", money(m.pixieset.awaiting_payout)],
-                    ["Sales tax", money(m.pixieset.sales_tax), "Handled by Pixieset. Never added to your income or your tax tracker."],
+                    ["Sales tax", money(m.pixieset.sales_tax), "Recorded for your records. Never added to your income or your tax tracker."],
                   ]} />
                 </div>
               </div>
@@ -182,14 +182,14 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
 
           <AdminSection title="By month" icon="fa-calendar" accent="cyan" testid="photo-report-months">
             <Table testid="photo-report-month-table"
-                   head={["Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Pixieset", "Total"] : [])]}
+                   head={["Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Gallery sales", "Total"] : [])]}
                    rows={r.by_month.map((x) => [monthLabel(x.month), x.sessions, x.photographed, x.canceled, x.no_show,
                      ...(m ? [money(x.fee_income), money(x.pixieset_income), money(x.income)] : [])])} />
           </AdminSection>
 
           {check && (
-            <AdminSection title="To check against Pixieset" icon="fa-magnifying-glass-dollar" accent="amber" testid="photo-report-check"
-                          description="Pixieset is not connected to this app, so orders only appear here once you record them. These are the places a sale may be missing.">
+            <AdminSection title="To check against your gallery site" icon="fa-magnifying-glass-dollar" accent="amber" testid="photo-report-check"
+                          description="Your gallery site is not connected to this app yet, so orders only appear here once you record them. These are the places a sale may be missing.">
               <div className="space-y-2">
                 <h4 className={LABEL}>Galleries delivered with no order recorded ({check.galleries_without_order_count} of {check.galleries_delivered})</h4>
                 {check.galleries_without_order.length === 0
@@ -210,7 +210,7 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                 {check.galleries_without_order_count > check.galleries_without_order.length && (
                   <p className="text-[13px] text-shTextMuted">Showing the first {check.galleries_without_order.length}. Pick a shorter period to see the rest.</p>
                 )}
-                <p className="text-[13px] text-shTextMuted">A customer may simply not have bought anything. If Pixieset shows an order, record it under Pixieset Sales.</p>
+                <p className="text-[13px] text-shTextMuted">A customer may simply not have bought anything. If your gallery site shows an order, record it under Gallery Sales.</p>
               </div>
               {check.unlinked_orders_count > 0 && (
                 <div className="space-y-2">
@@ -223,7 +223,7 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                       </li>
                     ))}
                   </ul>
-                  <p className="text-[13px] text-shTextMuted">They still count as income. <button type="button" className="underline font-bold text-shText min-h-[44px]" onClick={() => onGo("sales")} data-testid="photo-report-open-sales">Open Pixieset Sales</button></p>
+                  <p className="text-[13px] text-shTextMuted">They still count as income. <button type="button" className="underline font-bold text-shText min-h-[44px]" onClick={() => onGo("sales")} data-testid="photo-report-open-sales">Open Gallery Sales</button></p>
                 </div>
               )}
             </AdminSection>

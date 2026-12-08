@@ -32,6 +32,10 @@ def _usd(amount: Any) -> str:
     return f"${float(amount or 0):.2f}"
 
 
+CREDIT_BACK_WILL = "Your photo session credit goes back on your account."
+CREDIT_BACK_DONE = "Your photo session credit is back on your account."
+
+
 def options(bookings: List[dict], row: Optional[dict], *, client_id: str, open_to_change: bool, now: datetime, tz,
             cutoff_hours: int) -> dict:
     """What "My Sessions" offers for one session. `open_to_change`: it is
@@ -56,6 +60,8 @@ def options(bookings: List[dict], row: Optional[dict], *, client_id: str, open_t
     words = ""
     if closes and found["paid"] > 0.005:
         words = change_rules.late_words(found) or f"Your {_usd(found['paid'])} session fee is refunded in full."
+    if closes and fees.credit_of(fee):   # a credit always comes back whole, however late
+        words = " ".join(x for x in (words, CREDIT_BACK_WILL) if x)
     theirs = lambda b: client_id in (b.get("client_id"), b.get("bill_to_client_id"))   # noqa: E731
     move = change_rules.move_terms(bookings, row, now=now, tz=tz, own_all=all(theirs(b) for b in live))
     return {
@@ -72,14 +78,15 @@ def _done_words(refund: Optional[dict], found: dict) -> str:
     """What happened to the money, for the client who just cancelled."""
     refund = refund or {}
     state, amount, kept = refund.get("state") or "none", _usd(refund.get("amount")), float(refund.get("kept") or 0)
-    if state == "kept":   # none of it comes back
-        return change_rules.late_words(found, done=True)
+    credit = CREDIT_BACK_DONE if refund.get("credits_returned") else ""
+    if state == "kept":   # none of the money comes back
+        return " ".join(x for x in (change_rules.late_words(found, done=True), credit) if x)
     kept_words = (f"{_usd(kept)} of your {_usd(found['paid'])} session fee was kept, because the session was less than "
                   f"{found['notice_hours']} hours away." if kept > 0.005 else "")
     back = {"sent": f"{amount} has been refunded.",
             "pending": f"Your {amount} refund is on its way back to the card you paid with. It can take a few business days to show.",
-            "manual": f"We owe you {amount} back and will be in touch to return it."}.get(state, "")   # "none": nothing was paid
-    return " ".join(x for x in (back, kept_words) if x)
+            "manual": f"We owe you {amount} back and will be in touch to return it."}.get(state, "")   # "none"/"credit": no money was paid
+    return " ".join(x for x in (back, kept_words, credit) if x)
 
 
 async def cancel(g: dict, booking_id: str, user: dict, agreed: bool) -> dict:

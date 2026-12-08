@@ -27,8 +27,8 @@ const empty = {
   display_quantity: null, display_unit: null, display_dog_count: null,
 };
 
-const DEFAULT_ICON_BY_POOL = { daycare: "fa-sun", training: "fa-graduation-cap", boarding: "fa-moon" };
-const DEFAULT_COLOR_BY_POOL = { daycare: "#8cc63f", training: "#a855f7", boarding: "#f26522" };
+const DEFAULT_ICON_BY_POOL = { daycare: "fa-sun", training: "fa-graduation-cap", boarding: "fa-moon", photography: "fa-camera-retro" };
+const DEFAULT_COLOR_BY_POOL = { daycare: "#8cc63f", training: "#a855f7", boarding: "#f26522", photography: "#f59e0b" };
 
 // Shared pack add/edit form — used by this panel AND the unified Shop
 // Manager Items tab. Parent owns `form`/`setForm`/`originalImageId`/`err`
@@ -61,7 +61,14 @@ export function PackEditor({ form, setForm, editing, originalImageId, emailTempl
             <option value="daycare">Daycare credits</option>
             <option value="training">Training credits</option>
             <option value="boarding">Boarding nights</option>
+            <option value="photography">Photo sessions</option>
           </select>
+          {form.service_type === "photography" && (
+            <p className="text-[13px] text-shTextMuted mt-1.5" data-testid="pack-photo-note">
+              One credit pays for one photography session of a type you have marked as paid by a session credit
+              (Photography Studio, Session Types). It can never be used for daycare, boarding or training.
+            </p>
+          )}
         </div>
         <div>
           <label className="text-[14px] font-black text-shTextMuted uppercase tracking-widest">Credits per pack</label>
@@ -84,7 +91,7 @@ export function PackEditor({ form, setForm, editing, originalImageId, emailTempl
           <label className="text-[14px] font-black text-shTextMuted uppercase tracking-widest">Color</label>
           <div className="mt-2">
             <ColorSwatchRow value={form.color} onChange={(hex)=>setForm({...form, color: hex})} testid="pack-color-row" />
-            <p className="text-[13px] text-shTextMuted mt-1.5">Leave blank to use the pool default ({form.service_type === "training" ? "purple" : form.service_type === "boarding" ? "orange" : "green"}).</p>
+            <p className="text-[13px] text-shTextMuted mt-1.5">Leave blank to use the pool default ({form.service_type === "training" ? "purple" : form.service_type === "boarding" ? "orange" : form.service_type === "photography" ? "amber" : "green"}).</p>
           </div>
         </div>
       </div>
@@ -253,7 +260,7 @@ export function PackEditor({ form, setForm, editing, originalImageId, emailTempl
         <p className="text-[13px] font-black text-shTextMuted uppercase tracking-widest mb-1.5">Preview</p>
         {(() => {
           const accent = form.color || DEFAULT_COLOR_BY_POOL[form.service_type] || "#94a3b8";
-          const unit = form.service_type === "training" ? "sessions" : form.service_type === "boarding" ? "nights" : "credits";
+          const unit = form.service_type === "training" || form.service_type === "photography" ? "sessions" : form.service_type === "boarding" ? "nights" : "credits";
           return (
             <div className="bg-[var(--sh-card-base)] border border-shBorder rounded-lg p-3 flex items-center gap-3" data-testid="pack-preview">
               <div className="w-10 h-10 rounded grid place-items-center shrink-0"

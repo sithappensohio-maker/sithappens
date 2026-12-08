@@ -1,13 +1,17 @@
 """Where a customer's gallery lives.
 
-Pixieset publishes no API, no sign-in for other apps and no notifications
-(checked 2026-12-06), so the only thing this app holds is the gallery's web
-address, pasted in by staff. Nothing here signs in to Pixieset, reads its
-pages or stores its password.
+The studio's galleries are on ShootProof. Galleries delivered before the
+move are on Pixieset, and stay there: each gallery and each recorded order
+remembers which site it belongs to, so an old one is never relabelled.
 
-A provider is the seam for that to change: if Pixieset releases an API, a
-second provider can list collections or read orders, and nothing that calls
-`get()` has to change.
+Today the only thing this app holds is the gallery's web address, pasted in
+by staff. Nothing here signs in to a gallery site, reads its pages or stores
+its password. (Pixieset publishes no API. ShootProof has one; connecting it
+is separate work, and this is the seam for it: a provider that can list
+galleries or read orders, with nothing that calls `get()` having to change.)
+
+Which site a link belongs to is read from the link itself (`for_link`), so
+staff never have to say.
 """
 from __future__ import annotations
 
@@ -32,8 +36,13 @@ class LinkProvider:
     can_list_galleries = False
     can_read_orders = False
 
-    def __init__(self, key: str, label: str):
-        self.key, self.label = key, label
+    def __init__(self, key: str, label: str, domains: Iterable[str] = ()):
+        self.key, self.label, self.domains = key, label, tuple(domains)
+
+    def owns(self, host: str) -> bool:
+        """Whether a web address on `host` is one of this site's."""
+        host = str(host or "").lower().rstrip(".")
+        return any(host == d or host.endswith("." + d) for d in self.domains)
 
     def clean_link(self, raw, allowed_domains: Iterable[str]) -> str:
         """The gallery's address, checked: https, no sign-in details, and on
@@ -63,9 +72,13 @@ class LinkProvider:
         return urlunsplit(("https", host, parts.path or "/", parts.query, ""))
 
 
-PIXIESET = LinkProvider("pixieset", "Pixieset")
-_PROVIDERS = {PIXIESET.key: PIXIESET}
-DEFAULT = PIXIESET.key
+SHOOTPROOF = LinkProvider("shootproof", "ShootProof", ("shootproof.com",))
+PIXIESET = LinkProvider("pixieset", "Pixieset", ("pixieset.com",))
+_PROVIDERS = {SHOOTPROOF.key: SHOOTPROOF, PIXIESET.key: PIXIESET}
+DEFAULT = SHOOTPROOF.key          # what a new gallery or a newly recorded order is, unless it says otherwise
+LEGACY = PIXIESET.key             # what a row saved before providers were recorded is
+# Gallery links on these sites are always accepted, whatever the owner's own list says.
+BUILT_IN_DOMAINS = SHOOTPROOF.domains
 
 
 def get(key: str = DEFAULT) -> LinkProvider:
@@ -73,3 +86,23 @@ def get(key: str = DEFAULT) -> LinkProvider:
     if provider is None:
         raise _refuse("Unknown gallery provider.")
     return provider
+
+
+def for_link(url: str) -> LinkProvider:
+    """The site a gallery link is on. A link on the owner's own address
+    (gallery.yourstudio.com) is the studio's current site."""
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        host = ""
+    return next((p for p in _PROVIDERS.values() if p.owns(host)), _PROVIDERS[DEFAULT])
+
+
+def label(key: str) -> str:
+    """The site's name for a screen. A row saved before providers were recorded is a Pixieset one."""
+    return _PROVIDERS.get(key or LEGACY, _PROVIDERS[LEGACY]).label
+
+
+def options() -> list:
+    """The sites an order can be recorded against, the current one first."""
+    return [{"key": p.key, "label": p.label} for p in _PROVIDERS.values()]

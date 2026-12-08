@@ -1,4 +1,4 @@
-"""A customer's private gallery: a link to a Pixieset collection.
+"""A customer's private gallery: a link to a gallery on the studio's gallery site (ShootProof; older ones on Pixieset).
 
 The photos, proofing, favourites, downloads and product sales all happen on
 Pixieset. This app holds the link, says which customer may open it, and shows
@@ -81,6 +81,7 @@ def staff_view(gallery: dict, *, today: str, with_link: bool) -> dict:
         "published_at", "published_by", "delivered_at", "unpublished_at", "created_at", "created_by", "updated_at")}
     out["expired"] = expired(gallery, today)
     out["cover_image"] = gallery.get("cover_image")
+    out["provider_label"] = providers.label(gallery.get("provider"))   # the gallery site's name: "ShootProof", "Pixieset"
     if with_link:
         out["url"] = gallery.get("url")
         out["gallery_pin"] = gallery.get("gallery_pin") or ""
@@ -184,14 +185,16 @@ async def attach(g: dict, booking_id: str, body: dict, user: dict) -> dict:
     client_id = str(body.get("client_id") or "").strip() or lead.get("client_id")
     if not client_id or client_id not in session_clients:
         raise HTTPException(status_code=400, detail="Choose a customer who is part of this session.")
-    provider = providers.get(body.get("provider") or providers.DEFAULT)
+    # Which site the gallery is on is read from its link (providers.for_link).
+    url = providers.get().clean_link(body.get("gallery_link"), cfg["gallery_domains"])
+    provider = providers.for_link(url)
     now = g["now_iso"]()
     dogs = ", ".join(b.get("dog_name") or "" for b in bookings if b.get("client_id") == client_id and b.get("dog_name"))
     gallery = {
         "id": str(uuid.uuid4()), "session_key": key, "booking_id": lead["id"], "client_id": client_id,
         "title": str(body.get("title") or "").strip()[:160] or (f"{dogs}'s photos" if dogs else "Your photos"),
         "provider": provider.key,
-        "url": provider.clean_link(body.get("gallery_link"), cfg["gallery_domains"]),
+        "url": url,
         "gallery_pin": str(body.get("gallery_pin") or "").strip()[:60],
         "cover_image": _clean_cover(body.get("cover_image")),
         "expires_on": _clean_expiry(body.get("expires_on")),
@@ -216,7 +219,8 @@ async def update(g: dict, gallery_id: str, body: dict, user: dict) -> dict:
         changes["title"] = title
     if "gallery_link" in body:
         cfg = await studio_settings.live_config(g)
-        changes["url"] = providers.get(gallery.get("provider")).clean_link(body.get("gallery_link"), cfg["gallery_domains"])
+        changes["url"] = providers.get().clean_link(body.get("gallery_link"), cfg["gallery_domains"])
+        changes["provider"] = providers.for_link(changes["url"]).key   # a gallery moved to the other site says so
     if "gallery_pin" in body:
         changes["gallery_pin"] = str(body.get("gallery_pin") or "").strip()[:60]
     if "cover_image" in body:
@@ -384,7 +388,7 @@ async def run_expiry_reminders(g: dict) -> dict:
 
 
 async def remove(g: dict, gallery_id: str, user: dict) -> dict:
-    """Remove the link from this app. The gallery itself on Pixieset is untouched."""
+    """Remove the link from this app. The gallery itself, on its gallery site, is untouched."""
     db = g["db"]
     gallery = await _get(g, gallery_id)
     bookings = await _session_of(g, gallery)
@@ -425,5 +429,7 @@ async def client_list(g: dict, client_id: str) -> List[dict]:
             "cover_image": r.get("cover_image"),
             "url": None if gone else r.get("url"),
             "gallery_pin": "" if gone else (r.get("gallery_pin") or ""),
+            # The gallery site's name, so the button can say where it opens.
+            "provider_label": providers.label(r.get("provider")),
         })
     return out

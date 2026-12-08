@@ -40,6 +40,14 @@ export function feeWords(fee, state) {
     if (fee.refund_state === "kept") return `Session fee ${money(fee.kept_amount)}: not refunded (${why}).`;
     return `Session fee: ${money(fee.refund_amount)} ${fee.state === "refunded" ? "refunded" : "coming back"}, ${money(fee.kept_amount)} kept (${why}).`;
   }
+  // A prepaid photo session credit on it. `price` is then only what is left to pay in money.
+  if (fee.credit_returned && Number(fee.paid_amount || 0) <= 0) return "Your photo session credit is back on your account.";
+  if (Number(fee.credit_value) > 0) {
+    if (fee.state === "paid") return Number(fee.paid_amount) > 0 ? `Paid with a photo session credit and ${money(fee.paid_amount)}.` : "Paid with a photo session credit.";
+    if (fee.state === "unpaid" && state !== "canceled" && state !== "no_show") {
+      return `1 photo session credit used. ${price} still to pay for the extra pets.${state === "holding" && fee.hold_until ? ` We're holding your time until ${clock(fee.hold_until)}.` : ""}`;
+    }
+  }
   if (fee.state === "paid") return `Session fee ${price}: paid.`;
   if (fee.state === "waived") return "No session fee to pay.";
   if (fee.state === "refunded") return `Session fee ${money(fee.refund_amount || fee.paid_amount || fee.price)}: refunded.`;
@@ -302,6 +310,19 @@ function SessionCard({ session, onReload, onManage }) {
     }
   };
 
+  // One of my prepaid photo session credits pays it (extra pets still pay their fee).
+  const spendCredit = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/portal/photography/sessions/${session.booking_id}/fee/credit`);
+      toast.success(data?.state === "paid" ? "Paid with a photo session credit. You're booked!" : `Credit used. ${money(data?.price)} is still to pay for the extra pets.`);
+    } catch (e) {
+      toast.error(formatErr(e.response?.data?.detail) || "We couldn't use your credit. Please try again.");
+    }
+    setBusy(false);
+    onReload();
+  };
+
   return (
     <SectionCard accent={session.state === "gallery_ready" ? "lime" : "orange"} intensity={ahead ? "standard" : "subtle"} className="flex flex-col" data-testid={`my-session-${session.booking_id}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -337,6 +358,11 @@ function SessionCard({ session, onReload, onManage }) {
       )}
 
       <div className="flex flex-wrap gap-2 mt-3">
+        {fee.use_credit && (
+          <PremiumButton variant="orange" type="button" disabled={busy} onClick={spendCredit} data-testid="my-session-use-credit">
+            <i className="fas fa-ticket" /> Use a session credit ({fee.use_credit.available} left)
+          </PremiumButton>
+        )}
         {fee.can_pay_online && (
           <PremiumButton variant={session.state === "holding" || fee.pay_when !== "at_session" ? "orange" : "secondary"} type="button" disabled={busy} onClick={pay} data-testid="my-session-pay">
             <i className={`fas ${busy ? "fa-spinner fa-spin" : "fa-credit-card"}`} />

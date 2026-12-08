@@ -179,7 +179,7 @@ BOOKING_MONEY: Tuple[str, ...] = (
 )
 
 MERGE_KEEP_LIVE: Dict[str, Tuple[str, ...]] = {
-    "clients": ("credits", "training_credits", "boarding_credits", "account_balance", "low_credit_emailed_at"),
+    "clients": ("credits", "training_credits", "boarding_credits", "photography_credits", "account_balance", "low_credit_emailed_at"),
     "credit_lots": ("qty_remaining", "refund_status", "voided_at", "void_reason", "voided_by", "last_redeemed_at"),
     "gift_cards": ("balance", "status", "money_keys", "last_used_at", "voided_at", "voided_by",
                    "topup_attempts_applied", "recipient_email", "email_delivered_to", "email_delivered_at",

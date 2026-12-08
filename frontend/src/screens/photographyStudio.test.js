@@ -15,8 +15,9 @@ import path from "path";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import PhotographyStudio from "./PhotographyStudio";
+import { eventWords } from "../components/photography/StudioSessionPage";
 import { adminPathForTab, parseAdminLocation } from "../lib/adminRoutes";
-import { blankSessionType, orderTotals, sessionTypeBody } from "../lib/photoStudio";
+import { blankSessionType, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../lib/photoStudio";
 
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
@@ -293,6 +294,212 @@ test("a session type's cover picture is sent after the type itself, and a failed
   close();
 });
 
+// A press on the whole-picture picker, as if the picture were 200 x 100 on screen.
+const pressCover = async (clientX, clientY) => {
+  const el = q("photo-type-cover-focus");
+  el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 });
+  await act(async () => { el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX, clientY })); });
+  await flush();
+};
+const dotAt = () => [q("photo-type-cover-focus-dot").style.left, q("photo-type-cover-focus-dot").style.top];
+
+test("the part of a new cover to keep in view is chosen on the picture and sent with it", async () => {
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-edit-s1");
+  expect(q("photo-type-cover-focus")).toBeNull();   // no picture, nothing to choose on
+  await pickFile("photo-type-cover");
+
+  // A new picture starts from the middle, and the card preview shows that.
+  expect(dotAt()).toEqual(["50%", "50%"]);
+  expect(q("photo-type-cover-preview").style.objectPosition).toBe("");
+  expect(q("photo-type-cover-focus-reset")).toBeNull();
+
+  await pressCover(40, 80);
+  expect(dotAt()).toEqual(["20%", "80%"]);
+  expect(q("photo-type-cover-preview").style.objectPosition).toBe("20% 80%");
+
+  // Back to the middle, then a spot again: what is sent is what is showing at Save.
+  await click("photo-type-cover-focus-reset");
+  expect(dotAt()).toEqual(["50%", "50%"]);
+  await pressCover(150, 10);
+  await click("photo-type-save");
+  expect(calls(api.post, "/admin/photography/services/s1/cover")).toEqual([
+    ["/admin/photography/services/s1/cover", { data: "data:image/jpeg;base64,COVER", focus_x: 75, focus_y: 10 }]]);
+  expect(calls(api.put, "/admin/photography/services/s1/cover/focus")).toHaveLength(0);   // one call, not two
+  close();
+});
+
+test("the spot on a cover already saved is changed on its own, and only when it really changed", async () => {
+  const made = URL.createObjectURL, freed = URL.revokeObjectURL;
+  URL.createObjectURL = jest.fn(() => "blob:saved-cover");
+  URL.revokeObjectURL = jest.fn();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...rest) => {
+    if (url === "/services") return Promise.resolve({ data: [{ id: "s1", name: "Standard Studio Portrait", service_type: "photography", base_price: 50,
+      duration_minutes: 30, active: true, photo: { max_pets: 2 }, photo_cover_id: "c0ffee00-1", photo_cover_focus: { x: 30, y: 60 } }] });
+    if (url === "/admin/photography/services/s1/cover") return Promise.resolve({ data: new Blob(["x"]) });
+    return base(url, ...rest);
+  });
+  try {
+    const { close } = await open(ALL);
+    await click("photo-studio-tab-types");
+
+    // Opens on the saved spot. Saving without touching it sends nothing about the picture.
+    await click("photo-type-edit-s1");
+    expect(q("photo-type-cover-preview").getAttribute("src")).toBe("blob:saved-cover");
+    expect(dotAt()).toEqual(["30%", "60%"]);
+    await click("photo-type-save");
+    expect(calls(api.put, "/services/s1")).toHaveLength(1);
+    expect(calls(api.put, "/admin/photography/services/s1/cover/focus")).toHaveLength(0);
+    expect(calls(api.post, "/admin/photography/services/s1/cover")).toHaveLength(0);
+
+    // A new spot on the same picture: the spot alone is sent, the picture is not uploaded again.
+    await click("photo-type-edit-s1");
+    await pressCover(100, 25);
+    await click("photo-type-save");
+    expect(calls(api.put, "/admin/photography/services/s1/cover/focus")).toEqual([["/admin/photography/services/s1/cover/focus", { x: 50, y: 25 }]]);
+    expect(calls(api.post, "/admin/photography/services/s1/cover")).toHaveLength(0);
+
+    // A new picture forgets the old picture's spot.
+    await click("photo-type-edit-s1");
+    expect(dotAt()).toEqual(["30%", "60%"]);
+    await pickFile("photo-type-cover");
+    expect(dotAt()).toEqual(["50%", "50%"]);
+    await click("photo-type-save");
+    expect(calls(api.post, "/admin/photography/services/s1/cover")).toEqual([["/admin/photography/services/s1/cover", { data: "data:image/jpeg;base64,COVER" }]]);
+    close();
+  } finally {
+    URL.createObjectURL = made;
+    URL.revokeObjectURL = freed;
+  }
+});
+
+test("a session type's group, place and who may book it are set on the form and sent with it", async () => {
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-edit-s1");
+  // A type saved before groups existed opens on Studio Portraits, first place, open to everyone.
+  expect([q("photo-type-category").value, q("photo-type-order").value, q("photo-type-visibility").value]).toEqual(["studio", "0", "public"]);
+  expect([...q("photo-type-category").options].map((o) => o.textContent)).toEqual(["Studio Portraits", "Outdoor & Action", "Special Memories"]);
+  await type("photo-type-category", "special_memories");
+  await type("photo-type-order", "30");
+  await type("photo-type-visibility", "graduates");
+  expect(q("photo-type-listing").parentElement.textContent).toMatch(/only for a dog that has completed a training program/);
+  await click("photo-type-save");
+  const sent = calls(api.put, "/services/s1")[0][1].photo;
+  expect([sent.category, sent.display_order, sent.visibility, sent.eligibility]).toEqual(["special_memories", 30, "public", "training_graduates"]);
+
+  // "Staff only" and "graduates only" are one question on the form: choosing one un-chooses the other.
+  await click("photo-type-edit-s1");
+  await type("photo-type-visibility", "graduates");
+  await type("photo-type-visibility", "private");
+  await click("photo-type-save");
+  const again = calls(api.put, "/services/s1")[1][1].photo;
+  expect([again.visibility, again.eligibility]).toEqual(["private", "anyone"]);
+  close();
+
+  expect(whoCanBook({ visibility: "private", eligibility: "training_graduates" })).toBe("private");
+  expect(whoCanBook({ eligibility: "training_graduates" })).toBe("graduates");
+  expect(whoCanBook({})).toBe("public");
+  expect(whoCanBookFields("graduates")).toEqual({ visibility: "public", eligibility: "training_graduates" });
+  // A group the server does not have is never sent: it places the type by its kind instead.
+  const odd = blankSessionType(); odd.name = "X"; odd.photo.category = "made_up"; odd.photo.display_order = "5000";
+  expect([sessionTypeBody(odd).photo.category, sessionTypeBody(odd).photo.display_order]).toEqual([null, 999]);
+});
+
+test("session types are listed under their groups, and the standard ones are added only when asked", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  const base = api.get.getMockImplementation();
+  const svc = (id, name, photo_category, photo_display_order, base_price, photo = {}) => ({ id, name, service_type: "photography", base_price, duration_minutes: 30,
+    active: true, photo_category, photo_display_order, photo, session_fee: { base_price, included_pets: 1, max_pets: 1, extra_pet_fee: 0, pay_when: "online" } });
+  let catalog = { missing: 2, types: [
+    { name: "The Top Dog Experience", base_price: 90, duration_minutes: 60, extra_pet_fee: 20, category: "studio", category_label: "Studio Portraits", have: false },
+    { name: "The Graduate", base_price: 25, duration_minutes: 15, extra_pet_fee: 0, category: "special_memories", category_label: "Special Memories", have: false },
+    { name: "Paws in the Wild", base_price: 100, duration_minutes: 60, extra_pet_fee: 20, category: "outdoor_action", category_label: "Outdoor & Action", have: true }] };
+  api.get.mockImplementation((url, ...rest) => {
+    if (url === "/admin/photography/catalog") return Promise.resolve({ data: catalog });
+    if (url === "/services") return Promise.resolve({ data: [
+      svc("g1", "The Graduate", "special_memories", 30, 25, { eligibility: "training_graduates" }), svc("w1", "Paws in the Wild", "outdoor_action", 10, 100),
+      svc("s2", "Second in studio", "studio", 20, 40), svc("s1", "Standard Studio Portrait", "studio", 0, 50)] });
+    return base(url, ...rest);
+  });
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+
+  const groups = [...document.querySelectorAll('[data-testid^="photo-type-group-"]')];
+  expect(groups.map((g) => g.dataset.testid)).toEqual(["photo-type-group-studio", "photo-type-group-outdoor_action", "photo-type-group-special_memories"]);
+  expect([...groups[0].querySelectorAll('[data-testid^="photo-type-edit-"]')].map((b) => b.dataset.testid)).toEqual(["photo-type-edit-s1", "photo-type-edit-s2"]);
+  expect(q("photo-type-g1").textContent).toMatch(/Training graduates only/);
+  expect(q("photo-type-w1").textContent).not.toMatch(/Training graduates only/);
+
+  // Only the ones the studio does not have are offered, with what each one is.
+  const offered = [...document.querySelectorAll('[data-testid="photo-standard-missing"]')].map((li) => li.textContent);
+  expect(offered).toEqual(["The Top Dog Experience · $90.00 · 60 min · +$20.00 each extra pet · Studio Portraits", "The Graduate · $25.00 · 15 min · Special Memories"]);
+  expect(calls(api.post, "/admin/photography/catalog")).toHaveLength(0);   // nothing is added until asked
+
+  api.post.mockImplementation((url) => {
+    if (url === "/admin/photography/catalog") { catalog = { missing: 0, added: ["The Top Dog Experience", "The Graduate"], types: catalog.types.map((t) => ({ ...t, have: true })) }; return Promise.resolve({ data: catalog }); }
+    return Promise.resolve({ data: {} });
+  });
+  await click("photo-standard-add");
+  expect(calls(api.post, "/admin/photography/catalog")).toHaveLength(1);
+  expect(toast.success).toHaveBeenCalledWith("Added: The Top Dog Experience, The Graduate.");
+  expect(q("photo-standard-types")).toBeNull();            // nothing left to add, so the offer goes away
+  expect(calls(api.get, "/services")).toHaveLength(2);      // and the list is read again
+  close();
+});
+
+test("staff pay a session with the customer's photo session credit, and a session type says whether it takes one", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  session = detail({ fee: { applies: true, state: "unpaid", price: 65, full_price: 65, pets: 2, pay_when: "at_session", owed_back: 0, paid_how: "", credit_value: 0,
+    use_credit: { available: 3, covers: 50, remaining: 15 } } });
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-sessions");
+  await click("photo-session-row-b-1");
+  expect(q("photo-session-use-credit").textContent).toMatch(/Use a session credit \(3 left\)/);
+  expect(q("photo-session-credit")).toBeNull();
+
+  // After it is used the session is read again: the credit's share and what is left to pay.
+  api.post.mockImplementation((url) => {
+    if (url === "/admin/photography/sessions/b-1/fee/credit") {
+      session = detail({ fee: { applies: true, state: "unpaid", price: 15, full_price: 65, pets: 2, pay_when: "at_session", owed_back: 0, paid_how: "", credit_value: 50, use_credit: null } });
+    }
+    return Promise.resolve({ data: {} });
+  });
+  await click("photo-session-use-credit");
+  expect(calls(api.post, "/admin/photography/sessions/b-1/fee/credit")).toHaveLength(1);
+  expect(toast.success).toHaveBeenCalledWith("Credit used. $15.00 still to pay.");
+  expect(q("photo-session-credit").textContent).toMatch(/1 photo session credit used: it pays \$50\.00, and \$15\.00 is still to pay\./);
+  expect(q("photo-session-fee").textContent).toMatch(/\$65\.00 for 2 pets/);
+  expect(q("photo-session-use-credit")).toBeNull();          // one credit a session
+  expect(q("photo-session-take-payment")).not.toBeNull();     // the rest is taken the usual way
+  close();
+
+  // Someone who may not take payments is not offered it.
+  session = detail({ fee: { applies: true, state: "unpaid", price: 50, pets: 1, pay_when: "at_session", owed_back: 0, paid_how: "", use_credit: { available: 1, covers: 50, remaining: 0 } } });
+  const second = await open(["photo_sessions"]);
+  await click("photo-studio-tab-sessions");
+  await click("photo-session-row-b-1");
+  expect(q("photo-session-use-credit")).toBeNull();
+  second.close();
+
+  // The session type's setting is off until ticked, and is sent with the type.
+  const third = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-edit-s1");
+  expect(q("photo-type-accepts-credit").checked).toBe(false);
+  await click("photo-type-accepts-credit");
+  await click("photo-type-save");
+  expect(calls(api.put, "/services/s1").pop()[1].photo.accepts_credit).toBe(true);
+  third.close();
+  expect(eventWords({ kind: "fee_paid_credit", detail: { credits: 1 } })).toEqual(["Paid with a photo session credit", ""]);
+  expect(eventWords({ kind: "fee_credit_used", detail: { remaining: 15 } })).toEqual(["Photo session credit used", ": $15.00 still to pay for the extra pets"]);
+  expect(eventWords({ kind: "fee_credit_returned", detail: { why: "The session was cancelled" } })).toEqual(["Photo session credit given back", ": The session was cancelled"]);
+});
+
 test("the shapes sent for a session type and the sums shown for an order", () => {
   const form = blankSessionType();
   form.name = "  Studio  "; form.photo.included_pets = 5; form.photo.max_pets = 2; form.photo.gallery_delivery_days = "10";
@@ -304,6 +511,32 @@ test("the shapes sent for a session type and the sums shown for an order", () =>
   expect(body.color).toBe("#123456");
   expect(orderTotals({ gross: 120, discounts: 20, sales_tax: 7.25, costs: 30, fees: 4.5, refunds: 10 }))
     .toEqual({ income: 90, customer_paid: 107.25, net_proceeds: 62.75 });   // the same sums as the server
+});
+
+test("a gallery order says which site it was placed on: ShootProof for a new one, its own for one already recorded", async () => {
+  const { gallerySiteName, GALLERY_SITES } = require("../lib/photoStudio");
+  expect(GALLERY_SITES.map(([key]) => key)).toEqual(["shootproof", "pixieset"]);
+  expect(gallerySiteName("https://studio.shootproof.com/")).toBe("ShootProof");
+  expect(gallerySiteName("https://sithappens.shootproof.com/gallery/1")).toBe("ShootProof");
+  expect(gallerySiteName("https://galleries.pixieset.com/")).toBe("Pixieset");
+  expect(gallerySiteName("https://gallery.yourstudio.com/")).toBe("your gallery site");
+  expect(gallerySiteName("https://notshootproof.com/")).toBe("your gallery site");   // a look-alike address is not ShootProof
+  expect(gallerySiteName("")).toBe("your gallery site");
+
+  const { close } = await open(ALL);
+  // The Overview's shortcut is named after where it really goes (this studio's is still its Pixieset one).
+  expect(q("photo-studio-pixieset").textContent).toMatch(/Open Pixieset/);
+  expect(q("photo-studio-tab-sales").textContent).toMatch(/Gallery Sales/);
+  await click("photo-studio-tab-sales");
+  expect(q("photo-studio-sales").textContent).toMatch(/Gallery sales/);
+  await click("photo-order-new");
+  expect(q("photo-order-editor").textContent).toMatch(/Record a gallery order/);
+  expect(q("photo-order-site").value).toBe("shootproof");
+  await type("photo-order-ref", "SP-2001");
+  await type("photo-order-gross", "80");
+  await click("photo-order-save");
+  expect(calls(api.post, "/admin/photography/sales")[0][1]).toMatchObject({ order_ref: "SP-2001", gross: 80, provider: "shootproof" });
+  close();
 });
 
 test("a Pixieset order is recorded with its parts as numbers", async () => {

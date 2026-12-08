@@ -220,6 +220,14 @@ test("a client sees their galleries and opens one on Pixieset in a new tab", asy
   expect(document.querySelector("iframe")).toBeNull();
 });
 
+test("a gallery's button says which gallery site it opens: ShootProof, or Pixieset for one delivered before the move", async () => {
+  api.get.mockResolvedValue({ data: { galleries: [mine({ id: "new", provider_label: "ShootProof" }), mine({ id: "old", provider_label: "Pixieset" }), mine({ id: "bare" })] } });
+  await mount(<MyPhotoGalleries />);
+  expect(q("my-gallery-new").textContent).toMatch(/Opens ShootProof in a new tab/);
+  expect(q("my-gallery-old").textContent).toMatch(/Opens Pixieset in a new tab/);
+  expect(q("my-gallery-bare").textContent).toMatch(/Opens your gallery in a new tab/);   // an older answer that names no site
+});
+
 test("no galleries shows nothing; a failed load says so instead of looking empty", async () => {
   api.get.mockResolvedValue({ data: { galleries: [] } });
   await mount(<MyPhotoGalleries />);

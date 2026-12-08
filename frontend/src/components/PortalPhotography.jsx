@@ -6,6 +6,9 @@ import SectionCard from "./premium/SectionCard";
 import PremiumButton from "./premium/PremiumButton";
 import EmptyState from "./premium/EmptyState";
 import { accentRgb } from "./premium/tokens";
+import CoverPicture from "./photography/CoverPicture";
+import { shortDate } from "../lib/bookingBlocks";
+import { PHOTO_PRICE_NOTICE, PHOTO_WHO_DOES_WHAT, SESSION_CARD, groupByCategory, inListingOrder, packWords, photoPacks, sessionGrid } from "../lib/photoCategories";
 import { feeSummary, forgetSessionBeingPaid, money, rememberSessionBeingPaid, sessionBeingPaid } from "../lib/photoSessionFee";
 import { payForVideoSession as payAtShopCheckout } from "./video/VideoBookModal";
 import MyPhotoGalleries from "./photography/MyPhotoGalleries";
@@ -228,14 +231,22 @@ function PhotoSessionReturn({ onSettled = () => {} }) {
   );
 }
 
-export default function PortalPhotography({ pubSettings, client, services = [], onBookSession, onAskAboutPhotography, onManageBookings = null }) {
+/** "Sat, Dec 12" or "Sat, Dec 12 to Sun, Dec 20". */
+const specialDays = (sp) => (sp.last_date && sp.last_date !== sp.first_date ? `${shortDate(sp.first_date)} to ${shortDate(sp.last_date)}` : shortDate(sp.first_date));
+
+export default function PortalPhotography({ pubSettings, client, services = [], onBookSession, onAskAboutPhotography, onManageBookings = null, onOpenPack = null }) {
   const [photos, setPhotos] = useState([]);
   const [studio, setStudio] = useState(null);          // the studio's own numbers and wording, for the FAQ
   const [sessionsVersion, setSessionsVersion] = useState(0);
   const [lightboxIndex, setLightboxIndex] = useState(null);
 
+  const [specials, setSpecials] = useState([]);        // Photo Specials with a day still ahead
+  const [packs, setPacks] = useState([]);              // prepaid photography packs on sale in the Shop
+
   useEffect(() => {
     api.get("/photography/gallery").then(({ data }) => setPhotos(data || [])).catch(() => setPhotos([]));
+    api.get("/public/photo-specials").then(({ data }) => setSpecials(data?.specials || [])).catch(() => setSpecials([]));
+    api.get("/shop/catalog").then(({ data }) => setPacks(photoPacks(data))).catch(() => setPacks([]));
   }, []);
 
   const headline = pubSettings?.photography_page?.headline || "Capture the moments worth keeping.";
@@ -249,6 +260,10 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
   // booking_flow_controls the server enforces with.
   const bookable = (services || []).some(
     (svc) => svc && svc.active !== false && svc.booking_flow?.client_booking_enabled !== false);
+
+  // Photo session credits left. My Sessions reads the current number with the sessions (so it is right
+  // straight after one is used or comes back); the account's own figure is the starting point.
+  const creditsLeft = Math.floor(Number(studio?.session_credits ?? client?.photography_credits ?? 0));
 
   const closeLightbox = () => setLightboxIndex(null);
   const prevPhoto = () => setLightboxIndex((i) => (i - 1 + photos.length) % photos.length);
@@ -321,12 +336,22 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
             </p>
           </SectionCard>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {services.map((svc) => (
-              <SectionCard key={svc.id} accent="orange" intensity="standard" className="flex flex-col" data-testid={`photography-package-${svc.id}`}>
+          <>
+          <p className="text-[13px] text-shTextMuted leading-relaxed mb-4 max-w-3xl" data-testid="photography-price-notice">
+            <i className="fas fa-circle-info text-shAccent mr-1.5" />{PHOTO_PRICE_NOTICE} {PHOTO_WHO_DOES_WHAT}
+          </p>
+          {groupByCategory(inListingOrder(services), (svc) => svc.photo_category).map((group) => (
+          <div key={group.key} className="mb-6 last:mb-0" data-testid={`photography-group-${group.key}`}>
+          <p className="text-[13px] font-black uppercase tracking-[0.2em] text-shText mb-3">{group.label}</p>
+          <div className={sessionGrid(group.items.length)}>
+            {group.items.map((svc) => {
+              // A training-graduates session type: the server says which of this client's dogs qualify.
+              const noGraduate = svc.session_fee?.eligibility === "training_graduates" && (svc.photo_eligible_dog_ids || []).length === 0;
+              return (
+              <SectionCard key={svc.id} accent="orange" intensity="standard" className={`flex flex-col ${SESSION_CARD}`} data-testid={`photography-package-${svc.id}`}>
                 {svc.photo_cover_id && (
-                  <img src={`${API_BASE}/public/photography/covers/${svc.id}?v=${String(svc.photo_cover_id).slice(0, 8)}`} alt="" loading="lazy"
-                       className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`photography-package-cover-${svc.id}`} />
+                  <CoverPicture src={`${API_BASE}/public/photography/covers/${svc.id}?v=${String(svc.photo_cover_id).slice(0, 8)}`} focus={svc.photo_cover_focus} loading="lazy"
+                                className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`photography-package-cover-${svc.id}`} />
                 )}
                 <p className="text-shText font-bold text-[15px] tracking-tight">{svc.name}</p>
                 {svc.description && <p className="text-shTextMuted text-[13px] mt-1.5 leading-relaxed flex-1">{svc.description}</p>}
@@ -340,14 +365,86 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
                     {svc.session_fee?.available_words ? <p className="text-[12px] text-shTextMuted mt-1" data-testid={`photo-service-season-${svc.id}`}>Offered {svc.session_fee.available_words}</p> : null}
                   </div>
                 </div>
-                <PremiumButton variant="orange" onClick={() => onBookSession(svc.id)} className="mt-3 w-full justify-center" data-testid={`photography-book-package-${svc.id}`}>
-                  Book This Session
+                {svc.session_fee?.eligibility_note && (
+                  <p className="text-[13px] font-bold text-shAccent mt-2" data-testid={`photography-package-eligibility-${svc.id}`}>
+                    <i className="fas fa-graduation-cap mr-1.5" />{svc.session_fee.eligibility_note}
+                  </p>
+                )}
+                {noGraduate ? (
+                  <p className="mt-3 text-[13px] text-shTextMuted rounded-lg border border-shBorder p-3" data-testid={`photography-package-not-yet-${svc.id}`}>
+                    You&apos;ll be able to book this once your dog has graduated from a training program.
+                  </p>
+                ) : (
+                  <PremiumButton variant="orange" onClick={() => onBookSession(svc.id)} className="mt-3 w-full justify-center" data-testid={`photography-book-package-${svc.id}`}>
+                    Book This Session
+                  </PremiumButton>
+                )}
+              </SectionCard>
+              );
+            })}
+          </div>
+          </div>
+          ))}
+          </>
+        )}
+      </div>
+
+      {/* Photography Collections: prepaid photography packs. Bought in the Shop; each credit then pays a session here. */}
+      {packs.length > 0 && (
+        <div data-testid="photography-collections-section">
+          <p className="text-[12px] font-bold uppercase tracking-[0.3em] text-shAccent mb-3">
+            <i className="fas fa-layer-group mr-1.5" />Photography Collections
+          </p>
+          {creditsLeft > 0 && (
+            <p className="text-[14px] text-shText mb-3" data-testid="photography-credits-left">
+              <i className="fas fa-ticket text-shAccent mr-2" />You have <span className="font-black">{creditsLeft} photo session credit{creditsLeft === 1 ? "" : "s"}</span> to use. Pick a session above and choose your credit when you book.
+            </p>
+          )}
+          <div className={sessionGrid(packs.length)}>
+            {packs.map((pack) => {
+              const words = packWords(pack, services);
+              return (
+                <SectionCard key={pack.id} accent="amber" intensity="standard" className={`flex flex-col ${SESSION_CARD}`} data-testid={`photography-pack-${pack.id}`}>
+                  <p className="text-shText font-bold text-[15px] tracking-tight">{pack.name}</p>
+                  {pack.description && <p className="text-shTextMuted text-[13px] mt-1.5 leading-relaxed flex-1 whitespace-pre-wrap">{pack.description.replace(/<[^>]+>/g, " ")}</p>}
+                  <p className="text-shAccent font-bold text-xl mt-3" data-testid={`photography-pack-price-${pack.id}`}>{words.price}{words.sessions ? <span className="text-shTextMuted text-[13px] font-normal"> · {words.sessions}</span> : null}</p>
+                  {words.saves && <p className="text-[12px] text-shTextMuted mt-1" data-testid={`photography-pack-saves-${pack.id}`}>{words.regular} · <span className="text-shText font-bold">{words.saves}</span></p>}
+                  {words.usedOn.length > 0 && <p className="text-[12px] text-shTextMuted mt-1">Each credit pays for: {words.usedOn.join(", ")}.</p>}
+                  <p className="text-[12px] text-shTextMuted mt-1">Extra pets pay their fee. A credit comes back if you cancel.</p>
+                  <PremiumButton variant="orange" onClick={() => onOpenPack?.(pack)} className="mt-3 w-full justify-center" data-testid={`photography-pack-buy-${pack.id}`}>
+                    <i className="fas fa-cart-plus" /> View &amp; Buy
+                  </PremiumButton>
+                </SectionCard>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Seasonal Events: the studio's Photo Specials with a day still ahead (the same list the public page shows). */}
+      {specials.length > 0 && (
+        <div data-testid="photography-seasonal-section">
+          <p className="text-[12px] font-bold uppercase tracking-[0.3em] text-shAccent mb-3">
+            <i className="fas fa-gift mr-1.5" />Seasonal Events
+          </p>
+          <div className={sessionGrid(specials.length)}>
+            {specials.map((sp) => (
+              <SectionCard key={sp.slug} accent="lime" intensity="standard" className={`flex flex-col ${SESSION_CARD}`} data-testid={`photography-special-${sp.slug}`}>
+                {sp.has_hero_image && (
+                  <img src={`${API_BASE}/public/photo-specials/${sp.slug}/hero${sp.hero_version ? `?v=${sp.hero_version}` : ""}`} alt="" loading="lazy" className="w-full aspect-[3/2] object-cover rounded-lg mb-3" />
+                )}
+                <p className="text-shText font-bold text-[15px] tracking-tight">{sp.name}</p>
+                {sp.headline && <p className="text-shTextMuted text-[13px] mt-1.5 leading-relaxed flex-1">{sp.headline}</p>}
+                {sp.first_date && <p className="text-[12px] text-shTextMuted mt-2"><i className="fas fa-calendar-day mr-1.5" />{specialDays(sp)}</p>}
+                {sp.location_name && <p className="text-[12px] text-shTextMuted mt-1"><i className="fas fa-location-dot mr-1.5" />{sp.location_name}</p>}
+                <PremiumButton variant="secondary" as="a" href={`/photo-specials/${sp.slug}`} className="mt-3 w-full justify-center" data-testid={`photography-special-open-${sp.slug}`}>
+                  {sp.booking_open ? "Pick your time" : "See the details"}
                 </PremiumButton>
               </SectionCard>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <PhotoFaq studio={studio} />
 
@@ -355,7 +452,7 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
       <SectionCard accent="orange" intensity="subtle" data-testid="photography-client-gallery-section">
         <p className="text-[12px] font-bold uppercase tracking-[0.3em] text-shAccent mb-2">Already Had a Session?</p>
         <p className="text-shTextMuted text-[13px] leading-relaxed mb-3">
-          Your finished, edited gallery is delivered securely through Pixieset — Sit Happens doesn&apos;t host your finished photos directly.
+          Your finished, edited gallery is delivered securely through ShootProof, our gallery partner. Sit Happens doesn&apos;t host your finished photos directly.
         </p>
         {clientGalleryUrl ? (
           <PremiumButton variant="secondary" as="a" href={clientGalleryUrl} target="_blank" rel="noreferrer" data-testid="photography-client-gallery-btn">

@@ -151,9 +151,20 @@ export default function ProductFacts({ item, mode }) {
   if (item.kind === "credit_pack") {
     const info = creditPackDisplayInfo(item);
     const v = packValue(item);
-    if (v) included.push(`${v.quantity} ${v.unit}, used whenever you like`);
-    included.push("They do not expire");
-    included.push("Taken off your balance automatically after each visit");
+    if (info.serviceType === "photography") {
+      // A photo session credit is used when a session is BOOKED (it pays the session fee), not after a visit.
+      const n = Number(item.qty || 0);
+      if (n > 0) included.push(`${n} photo session${n === 1 ? "" : "s"}, booked whenever you like`);
+      included.push("They do not expire");
+      included.push("Choose your credit when you book a session: it pays the session fee");
+      included.push("Extra pets still pay their extra-pet fee");
+      included.push("A credit comes back if you cancel the session");
+      included.push("Digital images and prints are bought separately from your gallery");
+    } else {
+      if (v) included.push(`${v.quantity} ${v.unit}, used whenever you like`);
+      included.push("They do not expire");
+      included.push("Taken off your balance automatically after each visit");
+    }
     if (info.serviceType === "training") included.push("Redeemable against training sessions");
   }
   if (item.kind === "gift_card") {

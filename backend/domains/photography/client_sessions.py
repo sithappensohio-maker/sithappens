@@ -21,7 +21,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
-from domains.photography import client_changes, fee as session_fee, questionnaire, service_fields, sessions, studio_settings
+from domains.photography import (
+    client_changes, fee as session_fee, questionnaire, service_fields, session_credit, sessions, studio_settings,
+)
 
 PAST_DAYS = 400          # how far back a client's finished sessions are listed
 MAX_PAST = 24
@@ -77,7 +79,7 @@ def _state(status: str, holding: bool, gallery_ready: bool, upcoming: bool) -> t
 
 
 def _view(bookings: List[dict], row: Optional[dict], service: Optional[dict], cfg: dict, *,
-          client_id: str, today: str, gallery_ready: bool, clock: Optional[dict] = None) -> dict:
+          client_id: str, today: str, gallery_ready: bool, clock: Optional[dict] = None, credits: int = 0) -> dict:
     row = row or {}
     mine = [b for b in bookings if client_id in (b.get("client_id"), b.get("bill_to_client_id"))]
     own_live = sessions.live_of([b for b in mine if b.get("client_id") == client_id]) or sessions.live_of(mine) or mine
@@ -114,7 +116,10 @@ def _view(bookings: List[dict], row: Optional[dict], service: Optional[dict], cf
         "gallery_expected_by": due if waiting and due and due >= today else None,
         "gallery_running_late": bool(waiting and due and due < today),
         "gallery_ready": gallery_ready,
-        "fee": {**fee_view, "can_pay_online": can_pay},
+        "fee": {**fee_view, "can_pay_online": can_pay,
+                # One of this client's own photo session credits could go on it now (session_credit.py).
+                "use_credit": (session_credit.offer_for(service, fee_row, bookings, credits)
+                               if key in ("holding", "confirmed") and session_fee.payer_of(bookings)["client_id"] == client_id else None)},
         "location": str(photo.get("location") or "").strip(),
         "prep_instructions": str(photo.get("prep_instructions") or "").strip() if upcoming or key == "holding" else "",
         "cancellation_policy": str(photo.get("cancellation_policy") or "").strip() if upcoming or key == "holding" else "",
@@ -133,9 +138,11 @@ async def mine(g: dict, client_id: str) -> dict:
     """{"upcoming": [...soonest first], "past": [...newest first], "studio": {...}}"""
     db = g["db"]
     cfg = await studio_settings.live_config(g)
-    studio = {"gallery_days": cfg["default_delivery_days"], "fee_notice": session_fee.STANDARD_NOTICE}
+    studio = {"gallery_days": cfg["default_delivery_days"], "fee_notice": session_fee.STANDARD_NOTICE, "session_credits": 0}
     if not client_id:
         return {"upcoming": [], "past": [], "studio": studio}
+    credits = await session_credit.balance(g, client_id)
+    studio["session_credits"] = credits   # photo session credits left on the account
     today = g["business_today"]()
     own = await sessions._bookings(g, {
         "service_type": sessions.PHOTO, "photo_special_id": {"$in": [None, ""]},
@@ -170,7 +177,8 @@ async def mine(g: dict, client_id: str) -> dict:
         if not any(client_id in (b.get("client_id"), b.get("bill_to_client_id")) for b in group):
             continue
         views.append(_view(group, rows.get(key), services.get(sessions.lead_of(group).get("service_id")), cfg,
-                           client_id=client_id, today=today.isoformat(), gallery_ready=ready.get(key, False), clock=clock))
+                           client_id=client_id, today=today.isoformat(), gallery_ready=ready.get(key, False), clock=clock,
+                           credits=credits))
     order = lambda v: (v["date"] or "", v["time"] or "", v["session_key"])   # noqa: E731
     upcoming = sorted([v for v in views if v["when"] == "upcoming"], key=order)
     past = sorted([v for v in views if v["when"] == "past"], key=order, reverse=True)[:MAX_PAST]

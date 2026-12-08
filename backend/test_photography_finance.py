@@ -49,9 +49,9 @@ def _rows(sale):
 
 
 def _lines(day):
-    """(Pixieset Sales tile total, its count, the week's whole income, the range's Pixieset total)."""
+    """(Gallery Sales tile total, its count, the week's whole income, the range's gallery sales total)."""
     week = run(server.weekly_summary(OWNER, ref_date=day))
-    tile = next((b for b in week["by_service"] if b["name"] == "Pixieset Sales"), {"total": 0.0, "count": 0})
+    tile = next((b for b in week["by_service"] if b["name"] == "Gallery Sales"), {"total": 0.0, "count": 0})
     assert week["photography_products_total"] == tile["total"] and week["photography_products_count"] == tile["count"]
     return tile["total"], tile["count"], week["completed_total"], run(server.summary_range(OWNER, start_date=day, end_date=day))["photography_products_total"]
 
@@ -72,9 +72,11 @@ def test_a_recorded_pixieset_order_is_income_once_on_its_own_line():
     row = rows[0]
     assert (row["source_kind"], row["amount"], row["date"], row["tax_amount"], row["payment_method"]) == \
         ("photo_external_sale", 100.0, day, 0.0, "other")
-    assert row["description"].startswith(f"Pixieset order {sale['order_ref']}") and "Sarah Jones" in row["description"]
+    # A newly recorded order is on the studio's gallery site, ShootProof, and says so.
+    assert row["description"].startswith(f"ShootProof order {sale['order_ref']}") and "Sarah Jones" in row["description"]
+    assert (row["category"], sale["provider"], sale["provider_label"]) == ("ShootProof", "shootproof", "ShootProof")
     assert server._finance_income_category(row) == "photography_products"
-    assert server.FINANCE_INCOME_CATEGORY_LABELS["photography_products"] == "Pixieset Sales"
+    assert server.FINANCE_INCOME_CATEGORY_LABELS["photography_products"] == "Gallery Sales"
 
     after = _lines(day)
     assert (round(after[0] - before[0], 2), after[1] - before[1], round(after[2] - before[2], 2), round(after[3] - before[3], 2)) == \

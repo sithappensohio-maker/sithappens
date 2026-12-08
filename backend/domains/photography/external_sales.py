@@ -107,10 +107,12 @@ def counts_as_income(sale: dict, cutoff_day: str) -> bool:
 def view(sale: dict, cutoff_day: str, client_names: Optional[Dict[str, str]] = None) -> dict:
     out = {k: v for k, v in sale.items() if k not in ("_id", "order_ref_key")}
     out.update(totals(sale))
+    out["provider"] = sale.get("provider") or providers.LEGACY
+    out["provider_label"] = providers.label(sale.get("provider"))
     out["counts_as_income"] = counts_as_income(sale, cutoff_day)
     out["not_counted_reason"] = "" if out["counts_as_income"] else (
         f"Dated before {cutoff_day}, the day you started using the app. Income before then was entered "
-        "from your bank statements, which already include Pixieset's payouts.")
+        "from your bank statements, which already include your gallery site's payouts.")
     if client_names is not None:
         out["client_name"] = client_names.get(sale.get("client_id") or "", "")
     return out
@@ -130,15 +132,16 @@ def _day(raw: Any, what: str, today: str, *, required: bool) -> Optional[str]:
     return day
 
 
-async def _clean(g: dict, body: dict) -> dict:
+async def _clean(g: dict, body: dict, existing: Optional[dict] = None) -> dict:
     """The fields of a sale, checked. Raises a sentence the owner can act on."""
     db = g["db"]
     today = g["business_today"]().isoformat()
     order_ref = re.sub(r"\s+", " ", str(body.get("order_ref") or "")).strip()[:80]
     if not order_ref:
-        raise HTTPException(status_code=400, detail="Enter the order number from Pixieset.")
+        raise HTTPException(status_code=400, detail="Enter the order number from your gallery site.")
     doc: Dict[str, Any] = {
-        "provider": providers.get(body.get("provider") or providers.DEFAULT).key,
+        # The gallery site the order was placed on. Not said = the one it already had (an edit), else the current site.
+        "provider": providers.get(body.get("provider") or (existing or {}).get("provider") or providers.DEFAULT).key,
         "order_ref": order_ref, "order_ref_key": ref_key(order_ref),
         "order_date": _day(body.get("order_date"), "The order date", today, required=True),
         "paid_out_on": _day(body.get("paid_out_on"), "The payout date", today, required=False),
@@ -210,11 +213,12 @@ async def _one(g: dict, sale: dict) -> dict:
 def _income_fields(sale: dict, client_name: str) -> dict:
     """What an order's income row says (everything but its id and created stamps)."""
     who = client_name or sale.get("customer_name") or ""
+    site = providers.label(sale.get("provider"))   # "ShootProof"; an order recorded before the move stays "Pixieset"
     return {
         "date": sale["order_date"], "amount": totals(sale)["income"], "pre_tax_amount": totals(sale)["income"],
         "tax_amount": 0.0, "tax_rate_pct": 0.0, "quantity": 1, "unit_price": None,
-        "description": f"Pixieset order {sale.get('order_ref')}" + (f" · {who}" if who else ""),
-        "category": "Pixieset", "notes": "Recorded from Pixieset. Paid out by Pixieset, never through this register.",
+        "description": f"{site} order {sale.get('order_ref')}" + (f" · {who}" if who else ""),
+        "category": site, "notes": f"Recorded from {site}. Paid out by {site}, never through this register.",
         "payment_method": "other",   # never cash: it must not reach a drawer's expected cash
         "client_id": sale.get("client_id"), "client_name": who,
         "source_kind": INCOME_KIND, INCOME_LINK: sale["id"],
@@ -280,7 +284,7 @@ async def update(g: dict, sale_id: str, body: dict, user: dict) -> dict:
     existing = await db.photo_external_sales.find_one({"id": sale_id}, {"_id": 0})
     if not existing:
         raise HTTPException(status_code=404, detail="That order is not recorded.")
-    doc = await _clean(g, body)
+    doc = await _clean(g, body, existing)
     await _refuse_duplicate(g, doc, except_id=sale_id)
     doc.update({"updated_at": g["now_iso"](), "updated_by": _who(user)})
     try:

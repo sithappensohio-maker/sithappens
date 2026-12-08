@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { addDaysISO, todayISO } from "../lib/date";
-import { clientNames, feeBadge, money, petNames, statusTone, whenLabel } from "../lib/photoStudio";
+import { clientNames, feeBadge, gallerySiteName, money, petNames, statusTone, whenLabel } from "../lib/photoStudio";
 import AdminPageHeader from "../components/admin/AdminPageHeader";
 import AdminTabs from "../components/admin/AdminTabs";
 import AdminStatCard from "../components/admin/AdminStatCard";
@@ -24,7 +24,7 @@ import { StudioSales, StudioSessionTypes, StudioSettings } from "../components/p
  *   Sessions     every session between two dates
  *   Production   photographed, gallery not delivered yet
  *   Reports      sessions, galleries and (for those allowed) money for a period
- *   Session Types / Pixieset Sales / Settings   for those allowed
+ *   Session Types / Gallery Sales / Settings   for those allowed
  *
  * Opening a session shows its own page (StudioSessionPage) over the list.
  */
@@ -110,7 +110,7 @@ function Overview({ can, refresh, onOpen, onGo, onNewSession, onOpenCalendar }) 
         <PremiumButton variant="secondary" type="button" onClick={onOpenCalendar} data-testid="photo-studio-calendar"><i className="fas fa-calendar-days" /> Calendar</PremiumButton>
         {d.dashboard_url && (
           <PremiumButton variant="secondary" as="a" href={d.dashboard_url} target="_blank" rel="noreferrer" data-testid="photo-studio-pixieset">
-            <i className="fas fa-arrow-up-right-from-square" /> Open Pixieset
+            <i className="fas fa-arrow-up-right-from-square" /> Open {gallerySiteName(d.dashboard_url)}
           </PremiumButton>
         )}
         {can("photo_settings") && <PremiumButton variant="secondary" type="button" onClick={() => onGo("types")} data-testid="photo-studio-manage-types"><i className="fas fa-tags" /> Session types</PremiumButton>}
@@ -127,7 +127,7 @@ function Overview({ can, refresh, onOpen, onGo, onNewSession, onOpenCalendar }) 
         <AdminStatCard icon="fa-circle-check" value={c.completed_this_month} label="Delivered this month" accent="lime" testid="photo-tile-completed" />
         {d.money && (
           <AdminStatCard icon="fa-dollar-sign" value={money(d.money.session_income + d.money.pixieset_income)} label="This month" accent="lime" testid="photo-tile-money"
-                         detail={`Sessions ${money(d.money.session_income)} · Pixieset ${money(d.money.pixieset_income)}`}
+                         detail={`Sessions ${money(d.money.session_income)} · Gallery sales ${money(d.money.pixieset_income)}`}
                          onClick={can("photo_finance") ? () => onGo("sales") : undefined} />
         )}
       </div>
@@ -189,7 +189,7 @@ function Production({ refresh, onOpen }) {
         <SessionList sessions={d.awaiting_editing} onOpen={onOpen} emptyLabel="Nothing is waiting to be edited." testid="photo-production-editing-list" />
       </AdminSection>
       <AdminSection title={`Awaiting gallery (${d.awaiting_gallery.length})`} icon="fa-cloud-arrow-up" accent="purple" testid="photo-production-gallery"
-                    description="Edited. Make the gallery in Pixieset and deliver it to the customer.">
+                    description="Edited. Make the gallery in ShootProof and deliver it to the customer.">
         <SessionList sessions={d.awaiting_gallery} onOpen={onOpen} emptyLabel="No galleries are waiting to be delivered." testid="photo-production-gallery-list" />
       </AdminSection>
     </div>
@@ -203,7 +203,7 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
     { key: "production", label: "Production", icon: "fa-wand-magic-sparkles", accent: "purple", testid: "photo-studio-tab-production" },
     { key: "reports", label: "Reports", icon: "fa-chart-column", accent: "lime", testid: "photo-studio-tab-reports" },
     ...(can("photo_settings") ? [{ key: "types", label: "Session Types", icon: "fa-tags", accent: "orange", testid: "photo-studio-tab-types" }] : []),
-    ...(can("photo_finance") ? [{ key: "sales", label: "Pixieset Sales", icon: "fa-dollar-sign", accent: "lime", testid: "photo-studio-tab-sales" }] : []),
+    ...(can("photo_finance") ? [{ key: "sales", label: "Gallery Sales", icon: "fa-dollar-sign", accent: "lime", testid: "photo-studio-tab-sales" }] : []),
     ...(can("photo_settings") ? [{ key: "settings", label: "Settings", icon: "fa-sliders", accent: "cyan", testid: "photo-studio-tab-settings" }] : []),
   ];
   const [section, setSection] = useState("overview");
@@ -214,7 +214,7 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
   return (
     <div className="space-y-4" data-testid="photography-studio">
       <AdminPageHeader icon="fa-camera-retro" title="Photography Studio" testid="photography-studio-header"
-                       description="Sessions, fees, editing and galleries in one place. Photos, proofing and product sales stay on Pixieset." />
+                       description="Sessions, fees, editing and galleries in one place. Photos, proofing and product sales stay on ShootProof." />
       <AdminTabs items={tabs} value={current} onChange={setSection} testid="photo-studio-tabs" accent="orange" />
       <div data-testid={`photo-studio-section-${current}`}>
         {current === "overview" && <Overview can={can} refresh={refresh} onOpen={setOpenId} onGo={setSection} onNewSession={onNewSession} onOpenCalendar={onOpenCalendar} />}

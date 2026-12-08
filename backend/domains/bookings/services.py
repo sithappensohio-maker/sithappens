@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from domains.bookings.blocks import BookingBlocked
 from domains.bookings import guards as booking_guards
-from domains.photography import service_fields as photo_service_fields
+from domains.photography import eligibility as photo_eligibility, service_fields as photo_service_fields
 
 _db = None
 _apply_booking_service_rules_fn = None
@@ -67,6 +67,10 @@ async def resolve_base_service_for_booking(body: BookingIn, user: dict) -> Optio
                 400, f"{selected.get('name') or 'That session'} isn't booked online. Please contact Sit Happens and we'll set it up for you.",
                 code="service_not_online", action="contact_us",
             )
+        if not is_staff and not await photo_eligibility.dog_may_book(_db, selected, getattr(body, "dog_id", None)):
+            # A session type for training graduates only (photography/eligibility.py).
+            # Checked here, for every way a client can make a booking, not only on the screen.
+            raise BookingBlocked(400, photo_eligibility.refusal_words(selected), code="graduates_only", action="contact_us")
         if selected.get("service_type") != body.service_type:
             raise BookingBlocked(
                 400, "That service doesn't match the type of booking you picked. Please go back and choose the service again.",

@@ -6,7 +6,7 @@ import { useConfirm } from "../lib/useConfirm";
 
 /* Photography Phase 1 — admin management for the client Photography page:
  * featured photo gallery (upload/reorder/feature/hide/delete) + page
- * headline. Pixieset links live in the existing Portal Links panel (reused,
+ * headline. Gallery links live in the existing Portal Links panel (reused,
  * not duplicated). Packages/pricing reuse the existing Services & Programs
  * catalog (Photography category) — not duplicated here either. */
 
@@ -77,7 +77,7 @@ export default function AdminPhotographyPanel({ s, save, saving }) {
       <div>
         <h4 className="text-lg font-black text-shText uppercase italic tracking-tight">Photography Page</h4>
         <p className="text-[14px] text-shTextMuted mt-1">
-          Featured photos and headline shown on the client Photography page. Pixieset links live in Marketing &amp; Branding → Portal Links.
+          Featured photos and headline shown on the client Photography page. Gallery links live in Marketing &amp; Branding → Portal Links.
           Session packages/pricing are managed in Services &amp; Programs → Photography category (not duplicated here).
         </p>
       </div>

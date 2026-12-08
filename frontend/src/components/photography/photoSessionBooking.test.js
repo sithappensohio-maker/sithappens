@@ -236,3 +236,80 @@ test("a seasonal session type only lets a client pick a day inside its dates, an
   expect(q("photo-book-date").getAttribute("max")).toBeNull();
   again();
 });
+
+// ───────────────────────────── a prepaid photo session credit
+
+test("a client with a photo session credit books with it: no card page, and the credit is used once", async () => {
+  // The server offers the credit on the held session, and using it settles the fee.
+  owed = { ...owed, use_credit: { available: 3, covers: 50, remaining: 0 } };
+  api.post.mockImplementation((url) => {
+    if (url === "/bookings") return bookingReply();
+    if (url === "/portal/photography/sessions/b-1/fee/credit") return Promise.resolve({ data: { state: "paid", paid_how: "credit", price: 0, pay: null, use_credit: null } });
+    return Promise.resolve({ data: {} });
+  });
+  const close = await open({ ...service({ accepts_credit: true, credit_covers: 50 }), photo_session_credits: 3 }, [DOGS[0]]);
+  await toReview([]);
+  await click("photo-book-next");   // the questions step
+  expect(q("photo-book-use-credit").checked).toBe(true);
+  expect(q("photo-book-credit").textContent).toMatch(/Use 1 of my 3 photo session credits/);
+  expect(q("photo-book-credit").textContent).toMatch(/If you cancel, the credit goes back/);
+  expect(q("photo-book-due").textContent).toBe("$0.00");
+  expect(q("photo-book-confirm").textContent).toBe("Book with my credit");
+  expect(q("photo-book-payment-line").textContent).toMatch(/Nothing to pay by card/);
+
+  await click("photo-book-confirm");
+  expect(calls(api.post, "/portal/photography/sessions/b-1/fee/credit")).toHaveLength(1);
+  expect(calls(api.post, "/shop/checkout")).toHaveLength(0);
+  expect(leaveTo).not.toHaveBeenCalled();
+  expect(q("photo-book-done").textContent).toMatch(/You're booked!.*Paid with a photo session credit\./);
+  close();
+});
+
+test("with an extra pet the credit pays the session and the card page is opened for the rest only", async () => {
+  owed = { state: "unpaid", price: 65, pay_when: "online", pay: { kind: "photo_session", ref_id: "ps:g-1", amount: 65 }, use_credit: { available: 1, covers: 50, remaining: 15 } };
+  const rest = { state: "unpaid", price: 15, pay_when: "online", pay: { kind: "photo_session", ref_id: "ps:g-1", amount: 15 }, use_credit: null };
+  api.post.mockImplementation((url) => {
+    if (url === "/bookings/group") return Promise.resolve({ data: { group_id: "g-1", bookings: [{ id: "b-1", status: "approved" }, { id: "b-2", status: "approved" }] } });
+    if (url === "/portal/photography/sessions/b-1/fee/credit") return Promise.resolve({ data: rest });
+    if (url === "/shop/checkout") return Promise.resolve({ data: { url: "https://checkout.stripe.com/pay/abc" } });
+    return Promise.resolve({ data: {} });
+  });
+  const close = await open({ ...service({ accepts_credit: true, credit_covers: 50 }), photo_session_credits: 1 });
+  await toReview(["d1", "d2"]);
+  await click("photo-book-next");
+  expect(q("photo-book-total").textContent).toBe("$65.00");
+  expect(q("photo-book-due").textContent).toBe("$15.00");
+  expect(q("photo-book-credit").textContent).toMatch(/\$15\.00 for the extra pets is paid by card/);
+  expect(q("photo-book-confirm").textContent).toBe("Book & pay $15.00");
+  await click("photo-book-confirm");
+  expect(calls(api.post, "/portal/photography/sessions/b-1/fee/credit")).toHaveLength(1);
+  const sentToShop = calls(api.post, "/shop/checkout")[0][1];
+  expect(sentToShop.items).toEqual([{ kind: "photo_session", ref_id: "ps:g-1", quantity: 1 }]);   // the server prices the line: $15
+  close();
+});
+
+test("unticking the credit pays by card as before, and no credit is offered to someone with none", async () => {
+  owed = { ...owed, use_credit: { available: 2, covers: 50, remaining: 0 } };
+  let close = await open({ ...service({ accepts_credit: true, credit_covers: 50 }), photo_session_credits: 2 }, [DOGS[0]]);
+  await toReview([]);
+  await click("photo-book-next");
+  await click("photo-book-use-credit");
+  expect(q("photo-book-due")).toBeNull();
+  expect(q("photo-book-confirm").textContent).toBe("Book & pay $50.00");
+  await click("photo-book-confirm");
+  expect(calls(api.post, "/portal/photography/sessions/b-1/fee/credit")).toHaveLength(0);
+  expect(calls(api.post, "/shop/checkout")).toHaveLength(1);
+  close();
+
+  // No credits, or a session type that takes none: the box is not there at all.
+  close = await open({ ...service({ accepts_credit: true, credit_covers: 50 }), photo_session_credits: 0 }, [DOGS[0]]);
+  await toReview([]);
+  await click("photo-book-next");
+  expect(q("photo-book-credit")).toBeNull();
+  close();
+  close = await open({ ...service(), photo_session_credits: 5 }, [DOGS[0]]);
+  await toReview([]);
+  await click("photo-book-next");
+  expect(q("photo-book-credit")).toBeNull();
+  close();
+});

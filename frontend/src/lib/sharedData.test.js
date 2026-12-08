@@ -48,3 +48,9 @@ test("Services and Programs establish the hook migration pattern", () => {
   expect(programsSrc).toContain("useProgramsData");
   expect(programsSrc).toContain('useSharedData("programs", { url: "/programs/meta"');
 });
+
+test("photography writes that change the services list drop the cached list", () => {
+  // Found on screen: the standard session types were added, and the Session Types list
+  // went on showing the minute-old cached copy without them.
+  expect(apiSrc).toContain('path === "/admin/photography/catalog" || path.startsWith("/admin/photography/services/")) resources.add("services")');
+});

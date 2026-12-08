@@ -96,6 +96,8 @@ from domains.photography import audit as photography_audit, service_fields as ph
 from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
 from domains.photography import external_sales as photo_external_sales   # Pixieset orders recorded as income
 from domains.photography import type_removal as photo_type_removal   # a session type still in use can't be deleted
+from domains.photography import eligibility as photo_eligibility   # a session type only training graduates can book
+from domains.photography import session_credit as photo_session_credit   # a prepaid photo session credit pays a session's fee
 from domains.photography import galleries as photo_galleries   # the daily "gallery closing soon" reminder
 from domains.photography import session_emails as photo_session_emails   # a session is booked, coming up, moved, cancelled
 from domains.bookings import late_day as late_day_checkout
@@ -910,6 +912,7 @@ class ClientIn(BaseModel):
     credits: float = 0  # daycare credits; supports .5 balances for additional dogs
     training_credits: float = 0  # 1-on-1 / lesson credits
     boarding_credits: float = 0  # overnight stay credits — 1 credit = 1 dog/night; extra dogs can use .5
+    photography_credits: float = 0  # photo session credits — 1 credit = 1 session fee (photography/session_credit.py)
     referred_by_code: Optional[str] = None  # set on creation if referred by another client
     photo: Optional[str] = ""  # base64 data URL of the client's profile photo (small avatar). Optional.
     photo_gallery_url: Optional[str] = ""  # per-client link to their photo gallery (e.g. PicTime, Pixieset)
@@ -5389,10 +5392,15 @@ def _credit_balance_field(service_type: str) -> Optional[str]:
         "daycare": "credits",
         "training": "training_credits",
         "boarding": "boarding_credits",
+        # A photo session credit. It is bought, adjusted and audited like the others, but it is
+        # only ever SPENT on a photography session's fee (photography/session_credit.py): a
+        # photography booking needs 0 credits at check-out, and Log Service refuses it.
+        "photography": "photography_credits",
     }.get(service_type)
 
 
-CREDIT_POOL_FIELD_TO_SERVICE_TYPE = {"credits": "daycare", "training_credits": "training", "boarding_credits": "boarding"}
+CREDIT_POOL_FIELD_TO_SERVICE_TYPE = {"credits": "daycare", "training_credits": "training", "boarding_credits": "boarding",
+                                     "photography_credits": "photography"}
 
 
 async def _consume_credit_lots(
@@ -35440,6 +35448,23 @@ async def list_services(
             it["session_fee"], it["payment"] = session_fee, session_fee["payment"]
             if session_fee["payment"]["enforced"]:
                 it["books_as"] = booking_rules.CONFIRMED
+        if it.get("service_type") == "photography":
+            # Where the Photography pages list it (photography/service_fields.py).
+            it["photo_category"] = photo_service_fields.category_of(it)
+            it["photo_display_order"] = photo_service_fields.display_order(it)
+    # A training-graduates session type tells a client which of THEIR dogs can book it,
+    # so the screen can say so before a time is picked. The booking itself is what enforces it.
+    if user.get("role") == "client" and any(photo_service_fields.graduates_only(it) for it in items):
+        graduates = await photo_eligibility.client_graduate_dog_ids(db, user.get("client_id"))
+        for it in items:
+            if photo_service_fields.graduates_only(it):
+                it["photo_eligible_dog_ids"] = graduates
+    # A session type a photo session credit pays for tells a client how many they have left.
+    if user.get("role") == "client" and any(photo_service_fields.accepts_credit(it) for it in items):
+        left = await photo_session_credit.balance(globals(), user.get("client_id"))
+        for it in items:
+            if photo_service_fields.accepts_credit(it):
+                it["photo_session_credits"] = left
     return items
 
 
@@ -35570,7 +35595,7 @@ async def _spend_credit_on_logged_service(dog: dict, svc: dict) -> Dict[str, Any
     client_id = dog["owner_id"]
     svc_type = svc.get("service_type") or "other"
     field = _credit_balance_field(svc_type)
-    if not field:
+    if not field or svc_type == "photography":   # a photo session credit pays a session's fee, never a logged visit
         raise HTTPException(status_code=400, detail=f"\"{svc.get('name')}\" doesn't use credits. Choose another payment method.")
     client_doc = await db.clients.find_one({"id": client_id}, {"_id": 0, field: 1}) or {}
     available = round(float(client_doc.get(field) or 0), 2)
@@ -35862,7 +35887,7 @@ _SERVICE_MIX_OTHER_RETAIL_LABELS = {
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
     "photography_sessions": "Photography Sessions",
-    "photography_products": "Pixieset Sales",
+    "photography_products": "Gallery Sales",   # photo orders on the gallery site (ShootProof; older ones on Pixieset)
     "before_app": "Income before the app",
 }
 _SERVICE_MIX_OTHER_BOOKING_LABELS = {"photography": "Photography", "other": "Other Services"}
@@ -36101,7 +36126,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "account_payments": "Invoice / Account Payments",
     "video_sessions": "Video Sessions",
     "photography_sessions": "Photography Sessions",
-    "photography_products": "Pixieset Sales",
+    "photography_products": "Gallery Sales",   # photo orders on the gallery site (ShootProof; older ones on Pixieset)
     "before_app": "Income before the app",
     "refunds_reversals": "Refunds & reversals",
 }
@@ -46083,7 +46108,7 @@ async def _fulfill_shop_credit_pack_line(order: dict, line: dict) -> None:
     unit_price = round(float(line["unit_price"]), 2)
     value_each = round(unit_price / max(qty_per_unit, 1), 2)
     svc_type = pack.get("service_type") or "daycare"
-    pool_field = {"daycare": "credits", "training": "training_credits", "boarding": "boarding_credits"}.get(svc_type, "credits")
+    pool_field = _credit_balance_field(svc_type) or "credits"   # the one map of pools, so a photography pack is never filed as daycare
     # Read the FROZEN snapshot the order line already carries — never the
     # pack's current live price, which may have changed (or the client's
     # override may have since been edited/revoked) since this order was
@@ -54110,6 +54135,7 @@ class CreditAdjustIn(BaseModel):
     daycare: float = 0       # positive = add, negative = subtract; supports .5 balances
     training: float = 0
     boarding: float = 0
+    photography: float = 0   # photo session credits
     note: Optional[str] = ""
 
 
@@ -54131,6 +54157,7 @@ async def adjust_client_credits(client_id: str, body: CreditAdjustIn, user: dict
         "daycare": round(float(body.daycare or 0), 2),
         "training": round(float(body.training or 0), 2),
         "boarding": round(float(body.boarding or 0), 2),
+        "photography": round(float(body.photography or 0), 2),
     }
     if not any(pool_map.values()):
         raise HTTPException(status_code=400, detail="No adjustment specified.")
@@ -54188,6 +54215,7 @@ _CREDIT_RECON_POOLS = {
     "daycare": "credits",
     "training": "training_credits",
     "boarding": "boarding_credits",
+    "photography": "photography_credits",
 }
 
 
@@ -54298,7 +54326,7 @@ async def _credit_reconciliation_report(include_archived: bool = False) -> Dict[
         {
             "_id": 0, "id": 1, "name": 1, "email": 1, "phone": 1,
             "deleted": 1, "archived": 1, "client_status": 1,
-            "credits": 1, "training_credits": 1, "boarding_credits": 1,
+            "credits": 1, "training_credits": 1, "boarding_credits": 1, "photography_credits": 1,
         },
     ).sort("name", 1).to_list(50000)
     selected_client_ids = {c.get("id") for c in clients if c.get("id")}
@@ -54341,6 +54369,7 @@ async def _credit_reconciliation_report(include_archived: bool = False) -> Dict[
             "daycare": {"$sum": {"$ifNull": ["$changes.daycare.delta", 0]}},
             "training": {"$sum": {"$ifNull": ["$changes.training.delta", 0]}},
             "boarding": {"$sum": {"$ifNull": ["$changes.boarding.delta", 0]}},
+            "photography": {"$sum": {"$ifNull": ["$changes.photography.delta", 0]}},
             "count": {"$sum": 1},
             "last_adjusted_at": {"$max": "$adjusted_at"},
         }},
@@ -54431,6 +54460,7 @@ async def credit_reconciliation_detail(client_id: str, _: dict = Depends(require
             "credits": _credit_recon_num(client.get("credits")),
             "training_credits": _credit_recon_num(client.get("training_credits")),
             "boarding_credits": _credit_recon_num(client.get("boarding_credits")),
+            "photography_credits": _credit_recon_num(client.get("photography_credits")),
         },
         "lots": lots,
         "adjustments": adjustments,
@@ -54453,7 +54483,7 @@ async def repair_client_credit_ledger_route(
     see _repair_credit_ledger. Scoped to a single pool flagged by the report;
     always logged as a normal credit_adjustments row, never a silent patch."""
     service_type = (body.service_type or "").strip().lower()
-    if service_type not in ("daycare", "training", "boarding"):
+    if service_type not in _CREDIT_RECON_POOLS:
         raise HTTPException(status_code=400, detail=f"Unknown credit pool for service_type={service_type!r}")
     return await _repair_credit_ledger(
         client_id, service_type, body.target_balance,
@@ -55394,11 +55424,12 @@ async def _sell_credit_packs_bulk_steps(client_id: str, body: SellCreditPacksBul
         raise HTTPException(status_code=404, detail=f"Pack(s) not found: {', '.join(missing)}")
 
     new_lots: List[Dict] = []
-    pool_increments: Dict[str, int] = {"daycare": 0, "training": 0, "boarding": 0}
+    pool_increments: Dict[str, int] = {"daycare": 0, "training": 0, "boarding": 0, "photography": 0}
     totals_by_pool = {
         "daycare": {"qty": 0, "price": 0.0},
         "training": {"qty": 0, "price": 0.0},
         "boarding": {"qty": 0, "price": 0.0},
+        "photography": {"qty": 0, "price": 0.0},
     }
 
     now = now_iso()
@@ -55507,6 +55538,8 @@ async def _sell_credit_packs_bulk_steps(client_id: str, body: SellCreditPacksBul
         inc_doc["training_credits"] = pool_increments["training"]
     if pool_increments["boarding"]:
         inc_doc["boarding_credits"] = pool_increments["boarding"]
+    if pool_increments["photography"]:
+        inc_doc["photography_credits"] = pool_increments["photography"]
     if inc_doc:
         await db.clients.update_one({"id": client_id}, {"$inc": inc_doc})
         undo["credits"] = dict(inc_doc)

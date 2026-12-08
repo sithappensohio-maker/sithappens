@@ -114,14 +114,15 @@ def test_a_gallery_link_must_be_https_and_on_one_of_the_owners_gallery_sites():
 
 def test_studio_settings_have_defaults_and_keep_the_day_tracking_started():
     first = run(studio_settings.live_config(G))
-    assert first["gallery_domains"] == ["pixieset.com"] and first["default_delivery_days"] == 14
+    assert first["gallery_domains"] == ["shootproof.com", "pixieset.com"] and first["default_delivery_days"] == 14
+    assert first["dashboard_url"] == "https://studio.shootproof.com/" and "Gallery made and checked in ShootProof" in first["checklist"]
     assert first["tracking_since"] and first["checklist"]
     saved = run(server.admin_photo_settings_save(server.PhotoStudioSettingsIn(
         dashboard_url="https://galleries.pixieset.com/collections",
         gallery_domains=["https://Gallery.SitHappens.example/abc", "pixieset.com", "pixieset.com"],
         default_delivery_days=10, checklist=["Lights on", "  Lights  on ", "Back up the card"]), OWNER))
     try:
-        assert saved["gallery_domains"] == ["gallery.sithappens.example", "pixieset.com"]
+        assert saved["gallery_domains"] == ["gallery.sithappens.example", "pixieset.com", "shootproof.com"], "ShootProof is always accepted"
         assert saved["checklist"] == ["Lights on", "Back up the card"] and saved["default_delivery_days"] == 10
         assert saved["tracking_since"] == first["tracking_since"], "not something a save can move"
         assert run(studio_settings.live_config(G)) == saved
@@ -353,8 +354,52 @@ def test_the_same_order_number_is_recorded_once():
     assert run(server.db.photo_external_sales.count_documents({"order_ref_key": "PX10045A"})) == 1
     # Behind the check: the database itself refuses a second row.
     with pytest.raises(Exception):
-        run(server.db.photo_external_sales.insert_one({"id": str(uuid.uuid4()), "provider": "pixieset", "order_ref_key": "PX10045A"}))
-    assert sale["order_ref"] == "px 10045 a"
+        run(server.db.photo_external_sales.insert_one({"id": str(uuid.uuid4()), "provider": "shootproof", "order_ref_key": "PX10045A"}))
+    assert sale["order_ref"] == "px 10045 a" and sale["provider"] == "shootproof"
+    # The same number on the other gallery site is a different order.
+    old = run(external_sales.create(G, {"order_ref": "PX10045A", "order_date": _day(-3), "gross": 50, "provider": "pixieset"}, OWNER))
+    assert (old["provider"], old["provider_label"]) == ("pixieset", "Pixieset")
+    with pytest.raises(HTTPException) as err:
+        run(external_sales.create(G, {"order_ref": "X1", "order_date": _day(-3), "gross": 50, "provider": "somewhere"}, OWNER))
+    assert err.value.status_code == 400
+
+
+def test_the_move_to_shootproof_never_relabels_what_was_already_recorded():
+    from domains.photography import providers
+    # Which site a gallery is on is read from its link.
+    assert providers.for_link("https://sithappens.shootproof.com/gallery/bella").key == "shootproof"
+    assert providers.for_link("https://sithappens.pixieset.com/bella/").key == "pixieset"
+    assert providers.for_link("https://gallery.sithappens.example/bella").key == "shootproof", "the studio's own address is its current site"
+    assert providers.for_link("not a link").key == "shootproof"
+    # A row saved before providers were recorded was a Pixieset one, and reads as one.
+    assert (providers.label("shootproof"), providers.label("pixieset"), providers.label(None), providers.label("")) == \
+        ("ShootProof", "Pixieset", "Pixieset", "Pixieset")
+    assert [o["key"] for o in providers.options()] == ["shootproof", "pixieset"]
+
+    # An order recorded on Pixieset keeps saying Pixieset: when it is edited from a screen that
+    # says nothing about the site, and in the income row the edit rewrites.
+    old = run(external_sales.create(G, {"order_ref": f"{TAG}-old-{uuid.uuid4().hex[:6]}", "order_date": _day(-2), "gross": 80, "provider": "pixieset"}, OWNER))
+    edited = run(external_sales.update(G, old["id"], {"order_ref": old["order_ref"], "order_date": _day(-2), "gross": 90}, OWNER))
+    assert (edited["provider"], edited["provider_label"], edited["income"]) == ("pixieset", "Pixieset", 90.0)
+    row = run(server.db.retail_sales.find_one({external_sales.INCOME_LINK: old["id"]}, {"_id": 0}))
+    assert row["description"].startswith("Pixieset order ") and row["category"] == "Pixieset" and row["amount"] == 90.0
+    # It can be corrected on purpose.
+    moved = run(external_sales.update(G, old["id"], {"order_ref": old["order_ref"], "order_date": _day(-2), "gross": 90, "provider": "shootproof"}, OWNER))
+    assert moved["provider"] == "shootproof"
+    assert run(server.db.retail_sales.find_one({external_sales.INCOME_LINK: old["id"]}, {"_id": 0}))["description"].startswith("ShootProof order ")
+
+    # Settings saved while the studio was on Pixieset: only what the app itself put there is carried
+    # over (the starting shortcut and checklist step), and a ShootProof link is accepted at once.
+    was = {"dashboard_url": "https://galleries.pixieset.com/", "gallery_domains": ["pixieset.com"],
+           "checklist": ["Lights on", "Gallery made and checked in Pixieset", "Send the Pixieset link by text"]}
+    now = studio_settings.config({studio_settings.KEY: was})
+    assert now["dashboard_url"] == "https://studio.shootproof.com/"
+    assert now["gallery_domains"] == ["pixieset.com", "shootproof.com"]
+    assert now["checklist"] == ["Lights on", "Gallery made and checked in ShootProof", "Send the Pixieset link by text"], "the owner's own words are left alone"
+    own = studio_settings.config({studio_settings.KEY: {**was, "dashboard_url": "https://sithappens.pixieset.com/dashboard"}})
+    assert own["dashboard_url"] == "https://sithappens.pixieset.com/dashboard", "a shortcut the owner typed is theirs"
+    link = providers.get().clean_link("https://sithappens.shootproof.com/gallery/1/", now["gallery_domains"])
+    assert link == "https://sithappens.shootproof.com/gallery/1/"
 
 
 def test_an_order_from_before_the_app_was_in_use_is_kept_but_not_counted_as_income():
@@ -472,6 +517,9 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
         ("PUT", "/api/admin/photography/settings"): "photo_settings_changed",
         ("POST", f"/api/admin/photography/services/{sid}/cover"): "photo_service_cover_changed",
         ("DELETE", f"/api/admin/photography/services/{sid}/cover"): "photo_service_cover_removed",
+        ("PUT", f"/api/admin/photography/services/{sid}/cover/focus"): "photo_service_cover_changed",
+        ("POST", f"/api/admin/photography/sessions/{sid}/fee/credit"): "photo_fee_credit_used",
+        ("POST", "/api/admin/photography/catalog"): "photo_session_types_added",
     }
     for (method, path), action in named.items():
         assert server._audit_action_for(method, path) == action, path

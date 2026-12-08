@@ -12,17 +12,24 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from domains.photography import providers
+
 KEY = "photography_studio"
 DEFAULT_DELIVERY_DAYS = 14
 DEFAULT_EXPIRY_REMINDER_DAYS = 7      # 0 = no reminder
-DEFAULT_DOMAINS = ("pixieset.com",)
-DEFAULT_DASHBOARD_URL = "https://galleries.pixieset.com/"
+# ShootProof is where the studio's galleries are. Pixieset stays in the starting list so the
+# links to galleries delivered before the move can still be edited.
+DEFAULT_DOMAINS = ("shootproof.com", "pixieset.com")
+DEFAULT_DASHBOARD_URL = "https://studio.shootproof.com/"
+_OLD_DASHBOARD_URL = "https://galleries.pixieset.com/"          # the shortcut every studio started with
+_OLD_GALLERY_STEP = "Gallery made and checked in Pixieset"      # ...and the checklist step
+_GALLERY_STEP = "Gallery made and checked in ShootProof"
 DEFAULT_CHECKLIST = (
     "Read the questionnaire",
     "Backdrop and lights set up",
     "Photos copied off the card and backed up",
     "Favourites picked and edited",
-    "Gallery made and checked in Pixieset",
+    _GALLERY_STEP,
 )
 MAX_DOMAINS = 10
 MAX_CHECKLIST = 20
@@ -71,7 +78,7 @@ def clean_domain(raw: Any) -> str:
     if not _DOMAIN.match(text):
         raise HTTPException(status_code=400, detail=(
             f"\"{str(raw or '').strip()[:80]}\" is not a website address. Enter just the site, "
-            "for example pixieset.com or gallery.yourstudio.com."))
+            "for example shootproof.com or gallery.yourstudio.com."))
     return text
 
 
@@ -85,16 +92,17 @@ def clean_domains(raw: Any) -> List[str]:
             out.append(d)
     if len(out) > MAX_DOMAINS:
         raise HTTPException(status_code=400, detail=f"You can list up to {MAX_DOMAINS} gallery sites.")
-    return out or list(DEFAULT_DOMAINS)
+    out = out or list(DEFAULT_DOMAINS)
+    return out + [d for d in providers.BUILT_IN_DOMAINS if d not in out]   # ShootProof is always accepted
 
 
 def clean_dashboard_url(raw: Any) -> str:
-    """The shortcut staff use to open Pixieset: empty, or one https address."""
+    """The shortcut staff use to open their gallery site: empty, or one https address."""
     url = str(raw or "").strip()
     if not url:
         return ""
     if len(url) > 500 or re.search(r"\s", url) or not url.lower().startswith("https://") or len(url) < 12:
-        raise HTTPException(status_code=400, detail="The Pixieset shortcut must be a web address that starts with https://")
+        raise HTTPException(status_code=400, detail="The gallery site shortcut must be a web address that starts with https://")
     return url
 
 
@@ -115,11 +123,22 @@ def config(settings: Optional[dict]) -> dict:
     saved = saved if isinstance(saved, dict) else {}
     domains = [str(d).strip().lower() for d in (saved.get("gallery_domains") or []) if _DOMAIN.match(str(d).strip().lower())]
     checklist = saved.get("checklist")
+    # The studio moved its galleries from Pixieset to ShootProof. Only what the app itself put in
+    # the settings is carried over, and only while it is still exactly that: the starting shortcut
+    # and the starting checklist step. Anything the owner typed is left as typed.
+    shortcut = str(saved.get("dashboard_url") if "dashboard_url" in saved else DEFAULT_DASHBOARD_URL).strip()
+    if shortcut == _OLD_DASHBOARD_URL:
+        shortcut = DEFAULT_DASHBOARD_URL
+    # A ShootProof gallery link is always accepted (providers.BUILT_IN_DOMAINS): a studio whose saved
+    # list predates the move would otherwise be refused its own new galleries.
+    domains = (domains or list(DEFAULT_DOMAINS))
+    domains = domains + [d for d in providers.BUILT_IN_DOMAINS if d not in domains]
     return {
-        "dashboard_url": str(saved.get("dashboard_url") if "dashboard_url" in saved else DEFAULT_DASHBOARD_URL).strip(),
-        "gallery_domains": domains or list(DEFAULT_DOMAINS),
+        "dashboard_url": shortcut,
+        "gallery_domains": domains,
         "default_delivery_days": _int(saved.get("default_delivery_days"), DEFAULT_DELIVERY_DAYS, 1, 120),
-        "checklist": [str(x) for x in checklist] if isinstance(checklist, list) else list(DEFAULT_CHECKLIST),
+        "checklist": ([_GALLERY_STEP if str(x) == _OLD_GALLERY_STEP else str(x) for x in checklist]
+                      if isinstance(checklist, list) else list(DEFAULT_CHECKLIST)),
         "expiry_reminder_days": _int(saved.get("expiry_reminder_days"), DEFAULT_EXPIRY_REMINDER_DAYS, 0, 60),
         "tracking_since": _date_or_blank(saved.get("tracking_since")),
     }

@@ -47,7 +47,13 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
   const steps = useMemo(() => ["pets", "time", "questions", ...(agreements.length ? ["agreement"] : []), "review"], [agreements.length]);
   const at = steps.indexOf(step);
   const fee = sessionFeeFor(service, petIds.length || 1);
-  const online = paysOnline(service) && fee > 0;
+  // A prepaid photo session credit can pay for this session type (the server says how many are left).
+  // It pays the session for the pets the fee covers; each extra pet still pays its fee.
+  const creditsLeft = service.session_fee?.accepts_credit ? Math.floor(Number(service.photo_session_credits || 0)) : 0;
+  const [wantCredit, setWantCredit] = useState(creditsLeft >= 1);
+  const withCredit = creditsLeft >= 1 && wantCredit;
+  const stillDue = withCredit ? Math.max(0, Math.round((fee - Number(service.session_fee?.credit_covers || 0)) * 100) / 100) : fee;
+  const online = paysOnline(service) && stillDue > 0;
   const pets = dogs.filter((d) => petIds.includes(d.id));
   const petNames = pets.map((d) => d.name).join(", ");
   // In a sentence: "Bella", "Bella and Arlo", "Bella, Arlo and Coco".
@@ -129,7 +135,12 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
         await api.put(`/portal/photography/sessions/${id}/questionnaire`, { ...answers, ...(consent ? { marketing_consent: true } : {}) });
         held.current.answered = true;
       }
-      const { data: owed } = await api.get(`/portal/photography/sessions/${id}/fee`);
+      let { data: owed } = await api.get(`/portal/photography/sessions/${id}/fee`);
+      if (withCredit && owed.state === "unpaid" && owed.use_credit) {
+        // The credit goes on first. If it pays all of it, the session is booked here and now.
+        owed = (await api.post(`/portal/photography/sessions/${id}/fee/credit`)).data;
+        onBooked?.();
+      }
       if (owed.state === "unpaid" && owed.pay && owed.pay_when === "online") {
         rememberSessionBeingPaid(id);
         await payAtShopCheckout(owed.pay, payKey); // leaves for the card page; stay "busy" while it does
@@ -188,8 +199,15 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
               {service.duration_minutes ? ` · ${service.duration_minutes}-minute session` : ""}
               {service.session_fee?.location ? ` · ${service.session_fee.location}` : ""}
             </p>
+            {service.session_fee?.eligibility_note && (
+              <p className="text-[14px] font-bold text-shAccent" data-testid="photo-book-eligibility"><i className="fas fa-graduation-cap mr-2" />{service.session_fee.eligibility_note}</p>
+            )}
             {dogs.length === 0 ? (
-              <p className="text-[14px] text-shTextMuted" data-testid="photo-book-no-dogs">Add your pet to your account first, then come back to book.</p>
+              <p className="text-[14px] text-shTextMuted" data-testid="photo-book-no-dogs">
+                {service.session_fee?.eligibility === "training_graduates"
+                  ? "None of your dogs has graduated from a training program yet. Once one has, you can book this session here."
+                  : "Add your pet to your account first, then come back to book."}
+              </p>
             ) : (
               <div>
                 <p className={LABEL}>{maxPets > 1 ? `Who is coming? (up to ${maxPets})` : "Who is coming?"}</p>
@@ -304,7 +322,23 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
                 <div key={k} className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">{k}</dt><dd className="text-shText font-bold text-right break-words min-w-0">{v}</dd></div>
               ))}
               <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">Session fee</dt><dd className="text-shAccent font-black text-right" data-testid="photo-book-total">{money(fee)}</dd></div>
+              {withCredit && (
+                <div className="flex justify-between gap-3 p-3" data-testid="photo-book-credit-line"><dt className="text-shTextMuted">1 photo session credit</dt><dd className="text-shText font-bold text-right">-{money(fee - stillDue)}</dd></div>
+              )}
+              {withCredit && (
+                <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">To pay now</dt><dd className="text-shAccent font-black text-right" data-testid="photo-book-due">{money(stillDue)}</dd></div>
+              )}
             </dl>
+            {creditsLeft >= 1 && (
+              <label className="flex items-start gap-3 min-h-[44px] cursor-pointer text-[15px] text-shText rounded-lg border border-shBorder p-3" data-testid="photo-book-credit">
+                <input type="checkbox" className="w-5 h-5 mt-0.5 shrink-0" checked={wantCredit} disabled={busy || !!held.current} onChange={(e) => setWantCredit(e.target.checked)} data-testid="photo-book-use-credit" />
+                <span>Use 1 of my {creditsLeft} photo session credit{creditsLeft === 1 ? "" : "s"}
+                  <span className="block text-[13px] text-shTextMuted mt-0.5">
+                    {stillDue > 0 && withCredit ? `It pays for the session. ${money(stillDue)} for the extra pets is paid by card.` : "It pays for the session."} If you cancel, the credit goes back on your account.
+                  </span>
+                </span>
+              </label>
+            )}
             <p className="text-[14px] text-shText rounded-lg border border-shAccent/40 bg-shAccent/5 p-3" data-testid="photo-book-fee-notice">
               <i className="fas fa-circle-info text-shAccent mr-2" />{service.session_fee?.notice}
             </p>
@@ -317,12 +351,13 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
               </ul>
             )}
             <p className="text-[14px] text-shTextMuted" data-testid="photo-book-payment-line">
-              {online ? `Your time is held for a few minutes while you pay. It is confirmed once the ${money(fee)} payment goes through.` : service.payment?.detail}
+              {online ? `Your time is held for a few minutes while you pay. It is confirmed once the ${money(stillDue)} payment goes through.`
+                : withCredit ? "Your session is booked as soon as you confirm. Nothing to pay by card." : service.payment?.detail}
             </p>
             {notice}
             {footer(
               <PremiumButton variant="orange" type="button" disabled={busy} onClick={submit} data-testid="photo-book-confirm">
-                {busy ? (online ? "Opening the card page…" : "Booking…") : (online ? `Book & pay ${money(fee)}` : "Confirm booking")}
+                {busy ? (online ? "Opening the card page…" : "Booking…") : (online ? `Book & pay ${money(stillDue)}` : withCredit ? "Book with my credit" : "Confirm booking")}
               </PremiumButton>,
             )}
           </div>
@@ -336,6 +371,7 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
               {petsInWords} · {shortDate(date)} at {formatTime12(time)}.{" "}
               {done.status === "pending" ? "We'll confirm it shortly and email you." : "We've emailed you the details."}
               {done.fee?.state === "unpaid" ? ` The ${money(done.fee.price)} session fee is paid when you arrive.` : ""}
+              {done.fee?.paid_how === "credit" ? " Paid with a photo session credit." : ""}
             </p>
             <PremiumButton variant="orange" type="button" onClick={onClose} data-testid="photo-book-done-close">Done</PremiumButton>
           </div>

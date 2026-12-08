@@ -526,14 +526,14 @@ const ADMIN_SECTIONS = [
         ],
       },
       {
-        title: "Pixieset delivery link",
+        title: "Gallery delivery link",
         badges: ["Live", "Client-Facing"],
         path: "Settings → Marketing & Branding → Portal Links",
         steps: [
-          "The client's Photography page has an 'Already Had a Session?' section that points to your Pixieset (or other delivery platform) gallery link.",
+          "The client's Photography page has an 'Already Had a Session?' section that points to your ShootProof (or other delivery platform) gallery link.",
           "Set that link under Portal Links so it stays current.",
         ],
-        mistake: "Delivered galleries live on Pixieset — the portal only links out to it.",
+        mistake: "Delivered galleries live on ShootProof. The portal only links out to it.",
       },
     ],
   },
@@ -1158,7 +1158,7 @@ const CLIENT_SECTIONS = [
         title: "Already had a session?",
         badges: ["Beginner"],
         steps: [
-          "The \"Already Had a Session?\" section at the bottom links out to your business's Pixieset (or similar) gallery — that's where your actual delivered, downloadable photos live.",
+          "The \"Already Had a Session?\" section at the bottom links out to your business's ShootProof (or similar) gallery — that's where your actual delivered, downloadable photos live.",
           "The portal's Featured Photos gallery is a showcase, not your personal delivered gallery.",
         ],
       },

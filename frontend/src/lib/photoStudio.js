@@ -31,14 +31,23 @@ export const clientNames = (session) => (session?.clients || []).map((c) => c.cl
 export const whenLabel = (session) => (session?.date ? `${shortDate(session.date)}${session.time ? ` at ${formatTime12(session.time)}` : ""}` : "");
 
 export const PAY_WORDS = { cash: "Cash", stripe_terminal: "Card reader", check: "Check", venmo: "Venmo", paypal: "PayPal",
-  card: "Card", other: "Other", online: "Card online", split: "More than one way" };
+  card: "Card", other: "Other", online: "Card online", split: "More than one way", credit: "A photo session credit" };
 
 // The kinds of session the owner can offer (server: service_fields.KIND_LABELS).
 export const SESSION_KINDS = [
   ["studio", "Studio portraits"], ["seasonal", "Seasonal portraits"], ["puppy", "Puppy portraits"],
   ["birthday", "Birthday portraits"], ["multi_pet", "Multiple-pet portraits"], ["mini", "Holiday mini session"],
   ["outdoor", "Outdoor photography"], ["event", "Special photography event"], ["custom", "Custom session"],
+  ["action", "Action portraits"], ["people", "People & pets"], ["senior", "Senior pets"], ["graduation", "Graduation portraits"],
 ];
+
+// "Who can book it" on the form is one question with three answers; the server keeps it as
+// two fields (visibility, eligibility), because a private type and a graduates type are different rules.
+export const whoCanBook = (photo) => (photo?.visibility === "private" ? "private" : photo?.eligibility === "training_graduates" ? "graduates" : "public");
+export const whoCanBookFields = (answer) => ({
+  visibility: answer === "private" ? "private" : "public",
+  eligibility: answer === "graduates" ? "training_graduates" : "anyone",
+});
 
 // A new session type's starting values (server defaults: service_fields.PhotoServiceIn).
 export const blankSessionType = () => ({
@@ -48,7 +57,11 @@ export const blankSessionType = () => ({
     fee_includes: "", pay_when: "online", visibility: "public", available_from: "", available_until: "",
     // Changing a booked session. These starting values are "as it always was": a full
     // refund whenever it is cancelled, and clients ask the studio to move it.
-    change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0 },
+    change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0,
+    // Where the Photography pages list it, and who may book it online.
+    category: "studio", display_order: 0, eligibility: "anyone",
+    // Whether one photo session credit (from a prepaid photography pack) pays for it.
+    accepts_credit: false },
 });
 
 // What a session type's three change settings mean, in one sentence each, for the form
@@ -107,11 +120,29 @@ export function sessionTypeBody(form, existing = null) {
       change_notice_hours: Math.min(720, Math.max(1, Math.round(num(p.change_notice_hours, 24)))),
       late_cancel_refund_pct: Math.min(100, Math.max(0, Math.round(num(p.late_cancel_refund_pct, 100)))),
       client_moves_included: Math.min(5, Math.max(0, Math.round(num(p.client_moves_included, 0)))),
+      // The group it is listed under (null = the server places it by its kind), its place in the
+      // group, and whether only training graduates may book it online.
+      category: ["studio", "outdoor_action", "special_memories"].includes(p.category) ? p.category : null,
+      display_order: Math.min(999, Math.max(0, Math.round(num(p.display_order, 0)))),
+      eligibility: p.eligibility === "training_graduates" ? "training_graduates" : "anyone",
+      accepts_credit: p.accepts_credit === true,
     },
   };
 }
 
-// A Pixieset order's worked-out numbers, the same sums as the server
+// The gallery sites an order can be recorded against, the studio's current one first
+// (server: photography/providers.py). An order recorded before the move stays a Pixieset one.
+export const GALLERY_SITES = [["shootproof", "ShootProof"], ["pixieset", "Pixieset"]];
+
+/** The name of the gallery site a web address is on, for a button: "ShootProof", "Pixieset", else "your gallery site". */
+export function gallerySiteName(url) {
+  let host = "";
+  try { host = new URL(String(url || "")).hostname.toLowerCase(); } catch { host = ""; }
+  const on = (domain) => host === domain || host.endsWith(`.${domain}`);
+  return on("shootproof.com") ? "ShootProof" : on("pixieset.com") ? "Pixieset" : "your gallery site";
+}
+
+// A gallery order's worked-out numbers, the same sums as the server
 // (external_sales.totals), so the form can show them while it is typed.
 export function orderTotals(o) {
   const n = (k) => Number(o?.[k] || 0);

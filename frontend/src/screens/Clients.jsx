@@ -597,6 +597,12 @@ export default function Clients({ focusId = null, focusMode = "scroll", onConsum
                 <p className="text-[11px] uppercase font-black text-shTextMuted tracking-widest">Boarding</p>
                 <p className="text-lg font-black text-shAccent" data-testid={`boarding-credits-${c.id}`}>{fmtCredits(c.boarding_credits || 0)}</p>
               </div>
+              {Number(c.photography_credits || 0) > 0 && (
+                <div>
+                  <p className="text-[11px] uppercase font-black text-shTextMuted tracking-widest">Photo sessions</p>
+                  <p className="text-lg font-black text-amber-400" data-testid={`photography-credits-${c.id}`}>{fmtCredits(c.photography_credits || 0)}</p>
+                </div>
+              )}
               {revenueMap[c.id] && (
                 <div>
                   <p className="text-[11px] uppercase font-black text-shTextMuted tracking-widest">Spent</p>
@@ -808,7 +814,7 @@ export default function Clients({ focusId = null, focusMode = "scroll", onConsum
             <Input label="Email" type="email" value={form.email} onChange={(v)=>setForm({...form, email:v})} />
             <Input label="Emergency Contact" color="text-red-400" value={form.emerg} onChange={(v)=>setForm({...form, emerg:v})} />
             <div>
-              <Input label="Photo Gallery URL (PicTime, Pixieset, etc.)" color="text-shPrimary"
+              <Input label="Photo Gallery URL (ShootProof, PicTime, etc.)" color="text-shPrimary"
                      value={form.photo_gallery_url || ""}
                      onChange={(v)=>setForm({...form, photo_gallery_url: v.trim()})}
                      testId="client-photo-gallery-input" />
@@ -819,7 +825,7 @@ export default function Clients({ focusId = null, focusMode = "scroll", onConsum
                      value={form.photo_gallery_pin || ""}
                      onChange={(v)=>setForm({...form, photo_gallery_pin: v.trim()})}
                      testId="client-photo-gallery-pin-input" />
-              <p className="text-[13px] text-shTextMuted mt-1 normal-case"><i className="fas fa-key mr-1"/>Optional. Shown to the client under &ldquo;See your pup in action&rdquo; with a copy button — used to unlock photo downloads on PicTime/Pixieset. Leave blank to hide.</p>
+              <p className="text-[13px] text-shTextMuted mt-1 normal-case"><i className="fas fa-key mr-1"/>Optional. Shown to the client under &ldquo;See your pup in action&rdquo; with a copy button — used to unlock photo downloads on your gallery site. Leave blank to hide.</p>
             </div>
             <div>
               <button type="button" onClick={()=>setForm(f => ({...f, photo_gallery_has_new: !f.photo_gallery_has_new}))}
@@ -987,7 +993,7 @@ export default function Clients({ focusId = null, focusMode = "scroll", onConsum
 
 
 function AdjustCreditsModal({ client, onClose, onSaved }) {
-  const [deltas, setDeltas] = useState({ daycare: 0, training: 0, boarding: 0 });
+  const [deltas, setDeltas] = useState({ daycare: 0, training: 0, boarding: 0, photography: 0 });
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
@@ -996,19 +1002,23 @@ function AdjustCreditsModal({ client, onClose, onSaved }) {
     daycare: client.credits || 0,
     training: client.training_credits || 0,
     boarding: client.boarding_credits || 0,
+    photography: client.photography_credits || 0,
   };
   const next = {
     daycare: current.daycare + (Number(deltas.daycare) || 0),
     training: current.training + (Number(deltas.training) || 0),
     boarding: current.boarding + (Number(deltas.boarding) || 0),
+    photography: current.photography + (Number(deltas.photography) || 0),
   };
-  const anyChange = (Number(deltas.daycare)||0) || (Number(deltas.training)||0) || (Number(deltas.boarding)||0);
-  const anyNegative = next.daycare < 0 || next.training < 0 || next.boarding < 0;
+  const anyChange = (Number(deltas.daycare)||0) || (Number(deltas.training)||0) || (Number(deltas.boarding)||0) || (Number(deltas.photography)||0);
+  const anyNegative = next.daycare < 0 || next.training < 0 || next.boarding < 0 || next.photography < 0;
 
   const rows = [
     { key: "daycare", label: "Daycare", color: "text-shPrimary", testid: "adjust-daycare" },
     { key: "training", label: "Training", color: "text-purple-400", testid: "adjust-training" },
     { key: "boarding", label: "Boarding", color: "text-shAccent", testid: "adjust-boarding" },
+    // Photo session credits (a prepaid photography pack). Whole sessions only, like training.
+    { key: "photography", label: "Photo sessions", color: "text-amber-400", testid: "adjust-photography", whole: true },
   ];
 
   const save = async () => {
@@ -1018,6 +1028,7 @@ function AdjustCreditsModal({ client, onClose, onSaved }) {
         daycare: Number(deltas.daycare) || 0,
         training: Number(deltas.training) || 0,
         boarding: Number(deltas.boarding) || 0,
+        photography: Number(deltas.photography) || 0,
         note,
       });
       onSaved();
@@ -1039,14 +1050,14 @@ function AdjustCreditsModal({ client, onClose, onSaved }) {
               <p className="text-[14px] text-shTextMuted">Current <span className="text-shText font-black">{fmtCredits(current[r.key])}</span> → New <span className={`font-black ${next[r.key] < 0 ? "text-red-400" : r.color}`}>{fmtCredits(next[r.key])}</span></p>
             </div>
             <div className="flex items-center gap-1 shrink-0">
-              <button type="button" onClick={()=>setDeltas(d => ({ ...d, [r.key]: (Number(d[r.key])||0) - (r.key === "training" ? 1 : 0.5) }))}
+              <button type="button" onClick={()=>setDeltas(d => ({ ...d, [r.key]: (Number(d[r.key])||0) - (r.key === "training" || r.whole ? 1 : 0.5) }))}
                       data-testid={`${r.testid}-minus`}
                       className="w-9 h-9 bg-shSurfaceRaised hover:bg-red-500/30 text-red-400 rounded font-black"><i className="fas fa-minus"/></button>
-              <input type="number" step={r.key === "training" ? "1" : "0.5"} value={deltas[r.key]}
+              <input type="number" step={r.key === "training" || r.whole ? "1" : "0.5"} value={deltas[r.key]}
                      onChange={(e)=>setDeltas(d => ({ ...d, [r.key]: e.target.value }))}
                      data-testid={`${r.testid}-input`}
                      className="w-16 bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-center text-shText text-sm" />
-              <button type="button" onClick={()=>setDeltas(d => ({ ...d, [r.key]: (Number(d[r.key])||0) + (r.key === "training" ? 1 : 0.5) }))}
+              <button type="button" onClick={()=>setDeltas(d => ({ ...d, [r.key]: (Number(d[r.key])||0) + (r.key === "training" || r.whole ? 1 : 0.5) }))}
                       data-testid={`${r.testid}-plus`}
                       className="w-9 h-9 bg-shSurfaceRaised hover:bg-shPrimary/30 text-shPrimary rounded font-black"><i className="fas fa-plus"/></button>
             </div>
@@ -1121,6 +1132,7 @@ function SellPackModal({ client, packs, onClose, onSold }) {
   const totalDaycare = cartItems.filter(it => (it.pack.service_type || "daycare") === "daycare").reduce((s, it) => s + it.pack.qty * it.qty, 0);
   const totalTraining = cartItems.filter(it => it.pack.service_type === "training").reduce((s, it) => s + it.pack.qty * it.qty, 0);
   const totalBoarding = cartItems.filter(it => it.pack.service_type === "boarding").reduce((s, it) => s + it.pack.qty * it.qty, 0);
+  const totalPhoto = cartItems.filter(it => it.pack.service_type === "photography").reduce((s, it) => s + it.pack.qty * it.qty, 0);
   const totalCharge = cartItems.reduce((sum, it) => sum + (effectivePrice(it.pack) * it.qty), 0);
 
   const once = useOnceKeys();   // a second press, or a retry after a lost answer, sells the packs once
@@ -1151,6 +1163,7 @@ function SellPackModal({ client, packs, onClose, onSold }) {
               {k:"daycare", label:"Daycare", color:"text-shPrimary"},
               {k:"training", label:"Training", color:"text-purple-400"},
               {k:"boarding", label:"Boarding", color:"text-shAccent"},
+              ...(packs.some(p => p.active && p.service_type === "photography") ? [{k:"photography", label:"Photo sessions", color:"text-amber-400"}] : []),
             ].map(p => (
               <button key={p.k} onClick={()=>setPoolFilter(p.k)} data-testid={`pool-filter-${p.k}`}
                       className={`px-3 py-1.5 rounded text-[13px] font-black uppercase tracking-widest border ${poolFilter===p.k?"bg-[var(--sh-card-base)] border-shSecondary text-shSecondary":"border-shBorder text-shTextMuted hover:text-shSecondary"}`}>
@@ -1165,15 +1178,16 @@ function SellPackModal({ client, packs, onClose, onSold }) {
               {active.map(p => {
                 const isTr = p.service_type === "training";
                 const isBd = p.service_type === "boarding";
-                const color = isTr ? "text-purple-400" : isBd ? "text-shAccent" : "text-shPrimary";
-                const iconHex = p.color || (isTr ? "#a855f7" : isBd ? "#f26522" : "#8cc63f");
-                const unit = isTr ? "sessions" : isBd ? "nights" : "credits";
+                const isPh = p.service_type === "photography";
+                const color = isTr ? "text-purple-400" : isBd ? "text-shAccent" : isPh ? "text-amber-400" : "text-shPrimary";
+                const iconHex = p.color || (isTr ? "#a855f7" : isBd ? "#f26522" : isPh ? "#f59e0b" : "#8cc63f");
+                const unit = isTr ? "sessions" : isBd ? "nights" : isPh ? "photo sessions" : "credits";
                 const inCart = cart[p.id] || 0;
                 return (
                   <button key={p.id} onClick={()=>addToCart(p.id)} data-testid={`add-pack-${p.id}`}
                           className={`w-full text-left flex items-center justify-between bg-[var(--sh-card-base)] border rounded p-2.5 hover:border-shSecondary transition ${inCart > 0 ? "border-shSecondary" : "border-shBorder"}`}>
                     <div className="min-w-0 flex-1 flex items-center gap-2.5">
-                      <i className={`fas ${p.icon || (isTr ? "fa-graduation-cap" : isBd ? "fa-moon" : "fa-sun")} shrink-0`} style={{ color: iconHex }}/>
+                      <i className={`fas ${p.icon || (isTr ? "fa-graduation-cap" : isBd ? "fa-moon" : isPh ? "fa-camera-retro" : "fa-sun")} shrink-0`} style={{ color: iconHex }}/>
                       <div className="min-w-0 flex-1">
                         <p className="text-[14px] font-black text-shText truncate">{p.name}</p>
                         <p className={`text-[13px] uppercase tracking-widest font-bold ${color}`}>
@@ -1203,8 +1217,9 @@ function SellPackModal({ client, packs, onClose, onSold }) {
               {cartItems.map(({ pack, qty }) => {
                 const isTr = pack.service_type === "training";
                 const isBd = pack.service_type === "boarding";
-                const color = isTr ? "text-purple-400" : isBd ? "text-shAccent" : "text-shPrimary";
-                const unit = isTr ? "sessions" : isBd ? "nights" : "credits";
+                const isPh = pack.service_type === "photography";
+                const color = isTr ? "text-purple-400" : isBd ? "text-shAccent" : isPh ? "text-amber-400" : "text-shPrimary";
+                const unit = isTr ? "sessions" : isBd ? "nights" : isPh ? "photo sessions" : "credits";
                 return (
                   <div key={pack.id} className="flex items-center justify-between gap-2 bg-[var(--sh-card-base)] rounded px-2 py-1.5" data-testid={`cart-row-${pack.id}`}>
                     <div className="min-w-0 flex-1">
@@ -1230,6 +1245,9 @@ function SellPackModal({ client, packs, onClose, onSold }) {
                 <div><p className="text-[12px] uppercase tracking-widest text-shTextMuted">Boarding</p><p className="text-shAccent text-lg font-black">+{totalBoarding}</p></div>
                 <div><p className="text-[12px] uppercase tracking-widest text-shTextMuted">Charge</p><p className="text-shText text-lg font-black" data-testid="cart-total-charge">${totalCharge.toFixed(2)}</p></div>
               </div>
+              {totalPhoto > 0 && (
+                <p className="text-center text-[13px] uppercase tracking-widest text-shTextMuted" data-testid="cart-total-photo">Photo sessions <span className="text-amber-400 text-lg font-black normal-case">+{totalPhoto}</span></p>
+              )}
             </div>
           )}
 
@@ -1778,6 +1796,7 @@ function ReceiptModal({ data, onClose }) {
   const dc = totals.daycare?.qty || 0;
   const tr = totals.training?.qty || 0;
   const bd = totals.boarding?.qty || 0;
+  const ph = totals.photography?.qty || 0;
   const dateStr = sold_at ? new Date(sold_at).toLocaleString() : new Date().toLocaleString();
   const print = () => window.print();
 
@@ -1815,7 +1834,7 @@ function ReceiptModal({ data, onClose }) {
                   <td className="py-2.5 font-bold">
                     {l.name}
                     <p className="text-[12px] uppercase tracking-widest text-shTextMuted print:text-gray-600 font-bold">
-                      {(l.pack_qty || 0) * l.qty} {l.service_type === "training" ? "training sessions" : l.service_type === "boarding" ? "boarding nights" : "daycare credits"}
+                      {(l.pack_qty || 0) * l.qty} {l.service_type === "training" ? "training sessions" : l.service_type === "boarding" ? "boarding nights" : l.service_type === "photography" ? "photo sessions" : "daycare credits"}
                     </p>
                   </td>
                   <td className="text-right py-2.5 font-bold">{l.qty}</td>
@@ -1843,6 +1862,12 @@ function ReceiptModal({ data, onClose }) {
               <div className="bg-[var(--sh-card-base)] border border-shBorder rounded p-3 print:bg-white print:border-gray-300">
                 <p className="text-[12px] uppercase tracking-widest text-shTextMuted print:text-gray-600 font-black">Boarding nights added</p>
                 <p className="text-shAccent text-2xl font-black print:text-black">+{bd}</p>
+              </div>
+            )}
+            {ph > 0 && (
+              <div className="bg-[var(--sh-card-base)] border border-shBorder rounded p-3 print:bg-white print:border-gray-300" data-testid="receipt-photo-sessions">
+                <p className="text-[12px] uppercase tracking-widest text-shTextMuted print:text-gray-600 font-black">Photo sessions added</p>
+                <p className="text-amber-400 text-2xl font-black print:text-black">+{ph}</p>
               </div>
             )}
           </div>

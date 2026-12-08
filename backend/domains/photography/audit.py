@@ -12,12 +12,13 @@ PREFIX = "/admin/photography/"
 ACTIONS = (
     "photo_session_status_changed", "photo_session_notes_edited", "photo_session_checklist_changed",
     "photo_session_questionnaire_saved", "photo_session_moved",
-    "photo_fee_paid", "photo_fee_waived", "photo_fee_given_back",
+    "photo_fee_paid", "photo_fee_waived", "photo_fee_given_back", "photo_fee_credit_used",
     "photo_gallery_deadline_changed",
     "photo_gallery_attached", "photo_gallery_edited", "photo_gallery_published", "photo_gallery_unpublished",
     "photo_gallery_removed", "photo_gallery_delivered", "photo_gallery_customer_emailed",
     "photo_external_sale_recorded", "photo_external_sale_edited", "photo_external_sale_deleted",
     "photo_settings_changed", "photo_service_cover_changed", "photo_service_cover_removed",
+    "photo_session_types_added",
 )
 
 
@@ -35,6 +36,8 @@ def action_for(method: str, path: str) -> Optional[str]:
             return "photo_fee_waived"
         if tail.endswith("/fee/money-given-back"):
             return "photo_fee_given_back"
+        if tail.endswith("/fee/credit"):
+            return "photo_fee_credit_used"
         if tail.endswith("/stage"):
             return "photo_session_status_changed"
         if tail.endswith("/move"):
@@ -62,8 +65,10 @@ def action_for(method: str, path: str) -> Optional[str]:
     if tail.startswith("sales"):
         return {"POST": "photo_external_sale_recorded", "DELETE": "photo_external_sale_deleted"}.get(
             method, "photo_external_sale_edited")
-    if tail.startswith("services/") and tail.endswith("/cover"):
+    if tail.startswith("services/") and (tail.endswith("/cover") or tail.endswith("/cover/focus")):
         return "photo_service_cover_removed" if method == "DELETE" else "photo_service_cover_changed"
+    if tail.startswith("catalog"):
+        return "photo_session_types_added"
     if tail.startswith("settings"):
         return "photo_settings_changed"
     return None

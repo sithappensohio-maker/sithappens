@@ -146,12 +146,13 @@ function DetailModal({ client, onClose, onChanged }) {
               <StatCard icon="fa-dog" label="Daycare displayed" value={fmt(data.client?.credits)} />
               <StatCard icon="fa-graduation-cap" label="Training displayed" value={fmt(data.client?.training_credits)} tone="blue" />
               <StatCard icon="fa-moon" label="Boarding displayed" value={fmt(data.client?.boarding_credits)} tone="orange" />
+              {Number(data.client?.photography_credits || 0) !== 0 && <StatCard icon="fa-camera-retro" label="Photo sessions displayed" value={fmt(data.client?.photography_credits)} tone="orange" />}
             </div>
 
             <section>
               <h3 className="text-sm font-black uppercase italic text-shText mb-2">Pool status</h3>
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-                {["daycare", "training", "boarding"].map((pool) => {
+                {["daycare", "training", "boarding", ...(client.pools?.photography && (client.pools.photography.lot_count > 0 || client.pools.photography.displayed > 0 || client.pools.photography.status === "issue") ? ["photography"] : [])].map((pool) => {
                   const row = client.pools?.[pool];
                   return (
                     <div key={pool}>
@@ -299,7 +300,7 @@ export default function CreditReconciliation() {
             <div><div className="flex items-center gap-2 flex-wrap"><h3 className="text-shText font-black uppercase italic">{client.name}</h3><StatusBadge status={client.overall_status}/>{client.archived && <span className="text-[10px] font-black uppercase tracking-widest text-shTextMuted border border-shBorder rounded-full px-2 py-1">Archived</span>}</div><div className="text-xs text-shTextMuted mt-1">{client.email || "no email"}{client.phone ? ` · ${client.phone}` : ""}</div></div>
             <button onClick={()=>setDetailClient(client)} className="bg-[var(--sh-card-base)] border border-shBorder hover:border-shSecondary text-gray-200 px-3 py-2 rounded-lg text-[11px] font-black uppercase tracking-widest"><i className="fas fa-clock-rotate-left mr-2"/>View history</button>
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-4"><PoolBox name="Daycare" row={client.pools?.daycare}/><PoolBox name="Training" row={client.pools?.training}/><PoolBox name="Boarding" row={client.pools?.boarding}/></div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-4"><PoolBox name="Daycare" row={client.pools?.daycare}/><PoolBox name="Training" row={client.pools?.training}/><PoolBox name="Boarding" row={client.pools?.boarding}/>{(client.pools?.photography?.lot_count > 0 || client.pools?.photography?.displayed > 0 || client.pools?.photography?.status === "issue") && <PoolBox name="Photo sessions" row={client.pools?.photography}/>}</div>
           {(client.issues || []).length > 0 && <div className="mt-3 bg-red-500/5 border border-red-500/25 rounded-xl p-3 space-y-1">{client.issues.map((issue, idx)=><div key={idx} className="text-xs text-red-200"><i className="fas fa-circle-exclamation mr-2 text-red-300"/>{issue}</div>)}</div>}
         </div>)}
       </div>
