@@ -11,6 +11,7 @@ import AdminTable from "../components/admin/AdminTable";
 import AdminMobileCard from "../components/admin/AdminMobileCard";
 import PremiumButton from "../components/premium/PremiumButton";
 import StatusBadge from "../components/premium/StatusBadge";
+import StudioClientGalleries from "../components/photography/StudioClientGalleries";
 import StudioReport from "../components/photography/StudioReport";
 import StudioSessionPage from "../components/photography/StudioSessionPage";
 import { StudioSales, StudioSessionTypes, StudioSettings } from "../components/photography/StudioAdminPanels";
@@ -24,6 +25,7 @@ import { StudioSales, StudioSessionTypes, StudioSettings } from "../components/p
  *   Overview     the day at a glance, and what is waiting
  *   Sessions     every session between two dates
  *   Production   photographed, gallery not delivered yet
+ *   Galleries    a gallery for a customer with no session here (for those allowed)
  *   Reports      sessions, galleries and (for those allowed) money for a period
  *   Session Types / Gallery Sales / Settings   for those allowed
  *
@@ -202,6 +204,7 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
     { key: "overview", label: "Overview", icon: "fa-gauge", accent: "orange", testid: "photo-studio-tab-overview" },
     { key: "sessions", label: "Sessions", icon: "fa-camera-retro", accent: "cyan", testid: "photo-studio-tab-sessions" },
     { key: "production", label: "Production", icon: "fa-wand-magic-sparkles", accent: "purple", testid: "photo-studio-tab-production" },
+    ...(can("photo_galleries") ? [{ key: "galleries", label: "Galleries", icon: "fa-images", accent: "orange", testid: "photo-studio-tab-galleries" }] : []),
     { key: "reports", label: "Reports", icon: "fa-chart-column", accent: "lime", testid: "photo-studio-tab-reports" },
     ...(can("photo_settings") ? [{ key: "types", label: "Session Types", icon: "fa-tags", accent: "orange", testid: "photo-studio-tab-types" }] : []),
     ...(can("photo_finance") ? [{ key: "sales", label: "Gallery Sales", icon: "fa-dollar-sign", accent: "lime", testid: "photo-studio-tab-sales" }] : []),
@@ -234,6 +237,7 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
         {current === "overview" && <Overview can={can} refresh={refresh} onOpen={setOpenId} onGo={setSection} onNewSession={onNewSession} onOpenCalendar={onOpenCalendar} />}
         {current === "sessions" && <Sessions refresh={refresh} onOpen={setOpenId} />}
         {current === "production" && <Production refresh={refresh} onOpen={setOpenId} />}
+        {current === "galleries" && <StudioClientGalleries />}
         {current === "reports" && <StudioReport refresh={refresh} onOpen={setOpenId} onGo={setSection} />}
         {current === "types" && <StudioSessionTypes />}
         {current === "sales" && <StudioSales />}

@@ -113,9 +113,10 @@ async def _to_check(g: dict, start: str, end: str, orders: List[dict]) -> Dict[s
     hi = (date.fromisoformat(end) + timedelta(days=2)).isoformat()
     galleries = [gal for gal in await db.photo_galleries.find(
         {"delivered_at": {"$gte": lo, "$lt": hi}},
-        {"_id": 0, "id": 1, "session_key": 1, "client_id": 1, "title": 1, "delivered_at": 1, "expires_on": 1, "status": 1}).to_list(5000)
+        {"_id": 0, "id": 1, "session_key": 1, "client_id": 1, "title": 1, "delivered_at": 1, "expires_on": 1, "status": 1,
+         "pet_names": 1, "taken_on": 1}).to_list(5000)
         if start <= _local_day(g, gal["delivered_at"]) <= end]
-    keys = list({gal["session_key"] for gal in galleries})
+    keys = list({gal["session_key"] for gal in galleries if gal.get("session_key")})   # a gallery added without a session has none
     client_ids = list({gal.get("client_id") for gal in galleries if gal.get("client_id")})
     # Any order ever recorded for these sessions or customers, not only the ones dated in the period.
     sales = await db.photo_external_sales.find(
@@ -131,17 +132,17 @@ async def _to_check(g: dict, start: str, end: str, orders: List[dict]) -> Dict[s
     no_order = []
     for gal in sorted(galleries, key=lambda x: x["delivered_at"]):
         delivered = _local_day(g, gal["delivered_at"])
-        if gal["session_key"] in with_session:
+        if gal.get("session_key") and gal["session_key"] in with_session:
             continue
         if any(day >= delivered for day in by_client.get(gal.get("client_id") or "", [])):
             continue   # an order for this customer, recorded without its session, on or after the gallery reached them
-        rows = by_key.get(gal["session_key"]) or []
+        rows = by_key.get(gal.get("session_key") or "") or []
         mine = [b for b in rows if b.get("client_id") == gal.get("client_id")] or rows
         lead = (mine or [{}])[0]
         no_order.append({
-            "gallery_id": gal["id"], "booking_id": lead.get("id"), "session_date": lead.get("date"),
+            "gallery_id": gal["id"], "booking_id": lead.get("id"), "session_date": lead.get("date") or gal.get("taken_on"),
             "client_name": names.get(gal.get("client_id") or "") or lead.get("client_name") or "",
-            "pets": ", ".join(b.get("dog_name") or "" for b in mine if b.get("dog_name")),
+            "pets": ", ".join(b.get("dog_name") or "" for b in mine if b.get("dog_name")) or gal.get("pet_names") or "",
             "gallery_title": gal.get("title") or "", "delivered_on": delivered,
             "expires_on": gal.get("expires_on"), "published": gal.get("status") == "published",
         })

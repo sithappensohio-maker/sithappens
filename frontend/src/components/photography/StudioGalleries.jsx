@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { shortDate } from "../../lib/bookingBlocks";
 import { compressImage } from "../../lib/imageCompress";
+import { dayMaybeYearsBack } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
 import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
@@ -17,6 +18,10 @@ import StatusBadge from "../premium/StatusBadge";
  * (sent / waiting / not sent / no email address), never assumed.
  *
  * Without the galleries permission this is a read-only list with no links.
+ *
+ * `standalone` shows galleries that belong to a customer with no session here
+ * (StudioClientGalleries adds those): the same cards and buttons, each saying
+ * whose it is, and no "add" buttons of its own.
  */
 const FIELD = "w-full bg-[var(--sh-card-base)] border border-shBorder rounded-md p-3 text-shText text-[15px] focus:border-shPrimary outline-none min-h-[44px]";
 const LABEL = "block text-[13px] font-bold text-shText";
@@ -110,7 +115,8 @@ function GalleryForm({ start, clients, isNew, busy, onSave, onCancel }) {
   );
 }
 
-export default function StudioGalleries({ session, bookingId, canEdit = false, closed = false, onReload = () => {} }) {
+export default function StudioGalleries({ session, bookingId, canEdit = false, closed = false, onReload = () => {}, standalone = false,
+  heading = "Galleries", testid = "photo-session-galleries" }) {
   const confirm = useConfirm();
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState("");        // "" | "new" | a gallery id
@@ -191,10 +197,10 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
   };
 
   return (
-    <section className="rounded-xl border border-shBorder p-4 space-y-3" data-testid="photo-session-galleries">
+    <section className="rounded-xl border border-shBorder p-4 space-y-3" data-testid={testid}>
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-[12px] font-black uppercase tracking-widest text-shTextMuted">Galleries</h3>
-        {canEdit && !closed && editing !== "new" && (
+        <h3 className="text-[12px] font-black uppercase tracking-widest text-shTextMuted">{heading}</h3>
+        {canEdit && !closed && editing !== "new" && !standalone && (
           <div className="flex flex-wrap items-center justify-end gap-3">
             {sp.ready && !makeFor && galleries.length === 0 && (
               <PremiumButton variant="orange" type="button" disabled={!!busy} onClick={startMaking} data-testid="photo-gallery-make">
@@ -228,7 +234,8 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
       )}
       {galleries.length === 0 && editing !== "new" && (
         <p className="text-[14px] text-shTextMuted">
-          {!canEdit ? "No gallery yet."
+          {standalone ? "No galleries have been added this way yet."
+            : !canEdit ? "No gallery yet."
             : sp.ready ? "No gallery yet. Create one in ShootProof, upload the photos there, then deliver it here."
               : "No gallery yet. When the photos are in ShootProof, add the gallery's link here."}
         </p>
@@ -253,7 +260,9 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
                   <StatusBadge tone={g.expired ? "error" : published ? "success" : "warning"} data-testid="photo-gallery-status">{g.expired ? "Expired" : published ? "With the customer" : "Draft"}</StatusBadge>
                 </div>
                 <p className="text-[13px] text-shTextMuted">
-                  {[clients.length > 1 && nameOf(g.client_id) ? `For ${nameOf(g.client_id)}` : "",
+                  {[standalone && g.client_name ? `For ${g.client_name}` : clients.length > 1 && nameOf(g.client_id) ? `For ${nameOf(g.client_id)}` : "",
+                    standalone && g.pet_names ? g.pet_names : "",
+                    standalone && g.taken_on ? `Taken ${dayMaybeYearsBack(g.taken_on)}` : "",
                     g.expires_on ? `${g.expired ? "Closed" : "Open until"} ${shortDate(g.expires_on)}` : "No closing date",
                     canEdit && g.gallery_pin ? `PIN ${g.gallery_pin}` : ""].filter(Boolean).join(" · ")}
                 </p>

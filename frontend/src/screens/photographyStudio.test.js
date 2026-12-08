@@ -130,12 +130,24 @@ test("the overview shows the server's numbers and its shortcuts", async () => {
 test("someone who only runs sessions sees no money, no session types and no settings", async () => {
   const { close } = await open(["photo_sessions"]);
   expect(q("photo-studio-tab-sessions")).not.toBeNull();
-  ["photo-studio-tab-types", "photo-studio-tab-sales", "photo-studio-tab-settings", "photo-studio-manage-types"].forEach((id) => expect(q(id)).toBeNull());
+  ["photo-studio-tab-types", "photo-studio-tab-sales", "photo-studio-tab-settings", "photo-studio-manage-types", "photo-studio-tab-galleries"].forEach((id) => expect(q(id)).toBeNull());
   await click("photo-session-row-b-1");
   expect(q("photo-session-fee").textContent).toContain("$50.00");
   expect(q("photo-session-take-payment")).toBeNull();   // no take-payments permission
   expect(q("photo-session-waive")).toBeNull();          // no pricing permission
   expect(q("photo-session-advance")).not.toBeNull();
+  close();
+});
+
+test("the Galleries tab is for those who may add galleries, and opens the list of galleries with no session", async () => {
+  api.get.mockImplementation((url) => (url === "/admin/photography/client-galleries"
+    ? Promise.resolve({ data: { galleries: [], shootproof: { ready: false, for_sale: false, price_sheet_name: "" } } })
+    : Promise.resolve({ data: OVERVIEW })));
+  const { close } = await open(["photo_sessions", "photo_galleries"]);
+  await click("photo-studio-tab-galleries");
+  expect(calls(api.get, "/admin/photography/client-galleries")).toHaveLength(1);
+  expect(q("photo-client-gallery-add").textContent).toMatch(/photos taken before this app, or with no booking here/);
+  expect(q("photo-client-gallery-list").textContent).toMatch(/No galleries have been added this way yet/);
   close();
 });
 

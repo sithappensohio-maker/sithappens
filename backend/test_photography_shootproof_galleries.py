@@ -26,7 +26,8 @@ from fastapi import HTTPException
 import _test_env  # noqa: F401 — must run before `import server`
 import server
 from _test_loop import run
-from domains.photography import galleries, shootproof, shootproof_galleries
+from domains.photography import galleries, report, shootproof, shootproof_galleries
+from test_photography_gallery_emails import _mail
 from test_photography_shootproof import APP_ID, _FakeShootProof, _Reply
 
 TAG = "TEST_PHOTO_SP_GALLERY"
@@ -122,7 +123,12 @@ def sp(monkeypatch):
     run(server.db.notification_log.delete_many({"gallery_id": {"$in": ids}}))
     run(server.db.email_outbox.delete_many({"on_success.meta.gallery_id": {"$in": ids}}))
     keys = [b["id"] for b in run(server.db.bookings.find({"tag": TAG}, {"_id": 0, "id": 1}).to_list(None))]
-    run(server.db.photo_galleries.delete_many({"$or": [{"tag": TAG}, {"session_key": {"$in": keys}}]}))
+    people = [c["id"] for c in run(server.db.clients.find({"tag": TAG}, {"_id": 0, "id": 1}).to_list(None))]
+    alone = [x["id"] for x in run(server.db.photo_galleries.find({"client_id": {"$in": people}}, {"_id": 0, "id": 1}).to_list(None))]
+    run(server.db.notification_log.delete_many({"gallery_id": {"$in": alone}}))
+    run(server.db.email_outbox.delete_many({"on_success.meta.gallery_id": {"$in": alone}}))
+    run(server.db.dogs.delete_many({"tag": TAG}))
+    run(server.db.photo_galleries.delete_many({"$or": [{"tag": TAG}, {"session_key": {"$in": keys}}, {"client_id": {"$in": people}}]}))
     run(server.db.photo_sessions.delete_many({"session_key": {"$in": keys}}))
     for coll in ("services", "bookings", "clients"):
         run(server.db[coll].delete_many({"tag": TAG}))
@@ -365,3 +371,114 @@ def test_a_failed_attach_never_unmakes_the_gallery_and_an_answer_that_shows_the_
     sp.calls.clear()
     _make(_session(_customer("Shown Already"), dog="Arlo"))
     assert not [c for c in sp.calls if c[0] == "PUT"] and len(sp.events) == 2
+
+
+# ───────────────────────────── a gallery for a customer with no session here (photos from before the app)
+
+def _make_alone(customer, **body):
+    return run(server.admin_photo_client_gallery_make(server.PhotoClientShootProofGalleryIn(client_id=customer["id"], **body), OWNER))
+
+
+def test_a_gallery_for_a_customer_with_no_session_is_made_in_shootproof_and_delivered_like_any_other(sp):
+    sarah = _customer()
+    made = _make_alone(sarah, pet_names="  Bella  and Arlo ", taken_on="2025-06-14", request_id="press-1")
+
+    # In ShootProof: named from what was typed, dated the day the photos were taken, switched off, hers.
+    sent = next(c[2] for c in sp.calls if (c[0], c[1]) == ("POST", f"/brand/{BRAND}/event"))
+    assert sent["name"] == "Bella and Arlo - Sarah Jones - Sat, Jun 14, 2025"
+    assert sent["eventDate"].startswith("2025-06-14T12:00:00") and (sent["eventStatus"], sent["eventAccessLevel"]) == ("inactive", "private-no-password")
+    assert sent["contactId"] == next(iter(sp.contacts))
+    event_id = max(sp.events)
+
+    # Here: a draft tied to the customer and to no session.
+    assert (made["status"], made["standalone"], made["booking_id"], made["session_key"]) == ("draft", True, "", "")
+    assert (made["title"], made["pet_names"], made["taken_on"], made["client_name"]) == ("Bella and Arlo's photos", "Bella and Arlo", "2025-06-14", "Sarah Jones")
+    assert made["url"] == f"https://sithappens.shootproof.com/gallery/{event_id}/" and made["shootproof"]["status"] == "inactive"
+    assert made["made"]["again"] is False
+
+    # The same press arriving twice is one gallery; a second, separate press is a second gallery (both can be meant).
+    assert _make_alone(sarah, pet_names="Bella and Arlo", taken_on="2025-06-14", request_id="press-1")["id"] == made["id"]
+    assert len(sp.events) == 1
+    other = _make_alone(sarah, pet_names="Bella", request_id="press-2")
+    assert other["id"] != made["id"] and len(sp.events) == 2 and len(sp.contacts) == 1
+    assert sp.events[max(sp.events)]["eventDate"] is None and sp.events[max(sp.events)]["name"] == "Bella - Sarah Jones"
+
+    # The studio's list shows them, newest first, with whose they are.
+    listed = run(server.admin_photo_client_galleries(OWNER))
+    mine = [x for x in listed["galleries"] if x["client_id"] == sarah["id"]]
+    assert [x["id"] for x in mine] == [other["id"], made["id"]] and {x["client_name"] for x in mine} == {"Sarah Jones"}
+    assert listed["shootproof"]["ready"] is True
+
+    # Delivered like any other: switched on there first, the email says what was typed, and it reaches her portal.
+    assert run(server.portal_photo_galleries({"role": "client", "client_id": sarah["id"]}))["galleries"] == []
+    with _mail() as mail:
+        out = run(server.admin_photo_gallery_deliver(made["id"], OWNER))
+        assert (out["status"], out["shootproof"]["status"], out["notification"]["state"]) == ("published", "active", "sent")
+        assert sp.events[event_id]["eventStatus"] == "active"
+        assert len(mail) == 1 and mail[0]["to"] == [sarah["email"]] and "Bella and Arlo" in mail[0]["subject"]
+        assert "shootproof.com" not in mail[0]["html"], "the private link stays out of email"
+    seen = run(server.portal_photo_galleries({"role": "client", "client_id": sarah["id"]}))["galleries"]
+    assert [(x["id"], x["session_name"], x["session_date"], x["pets"], x["provider_label"]) for x in seen] == \
+        [(made["id"], "Photography", "2025-06-14", ["Bella and Arlo"], "ShootProof")]
+
+    # The report's "delivered with no order" list and the closing-soon reminder both cope with a gallery that has no session.
+    today = TODAY.isoformat()
+    check = run(report._to_check(G, today, today, []))
+    row = next(x for x in check["galleries_without_order"] if x["gallery_id"] == made["id"])
+    assert (row["booking_id"], row["pets"], row["client_name"], row["session_date"]) == (None, "Bella and Arlo", "Sarah Jones", "2025-06-14")
+    run(galleries.update(G, made["id"], {"expires_on": (TODAY + dt.timedelta(days=5)).isoformat()}, OWNER))
+    run(server.db.photo_galleries.update_one({"id": made["id"]}, {"$set": {"published_at": "2020-01-01T00:00:00+00:00"}}))
+    with _mail() as mail:
+        run(galleries.run_expiry_reminders(G))
+        assert [m["to"] for m in mail if m["to"] == [sarah["email"]]] == [[sarah["email"]]]
+        assert "Bella and Arlo" in next(m for m in mail if m["to"] == [sarah["email"]])["subject"]
+
+    # Taken back and removed without a session to step back.
+    assert run(server.admin_photo_gallery_unpublish(made["id"], OWNER))["status"] == "draft"
+    assert run(server.admin_photo_gallery_remove(made["id"], OWNER)) == {"ok": True}
+    assert _row(made["id"]) is None and event_id in sp.events, "removing the link here deletes nothing in ShootProof"
+
+
+def test_a_gallery_with_no_session_can_be_pasted_too_and_nothing_is_made_when_it_cant_be_finished(sp):
+    old = _customer("Old Timer")
+    pasted = run(server.admin_photo_client_gallery_add(server.PhotoClientGalleryIn(
+        client_id=old["id"], gallery_link="https://sithappens.pixieset.com/rex-2024/", pet_names="Rex", gallery_pin="4411"), OWNER))
+    assert (pasted["provider"], pasted["standalone"], pasted["shootproof"], pasted["title"], pasted["gallery_pin"]) == ("pixieset", True, None, "Rex's photos", "4411")
+    assert run(server.admin_photo_gallery_publish(pasted["id"], OWNER))["status"] == "published"
+    assert sp.calls == [], "ShootProof is not asked about a pasted gallery"
+    # Edited like any other; but it is one customer's and stays theirs.
+    assert run(galleries.update(G, pasted["id"], {"title": "Rex, summer 2024"}, OWNER))["title"] == "Rex, summer 2024"
+    someone = _customer("Someone Else")
+    assert "remove it and add it for them" in _refused(400, lambda: run(galleries.update(G, pasted["id"], {"client_id": someone["id"]}, OWNER)))
+    assert run(galleries.update(G, pasted["id"], {"client_id": old["id"]}, OWNER))["client_id"] == old["id"]   # unchanged: fine
+    # A pasted link is still held to the owner's gallery sites, and a wrong date is said.
+    assert "not on one of your gallery sites" in _refused(400, lambda: run(server.admin_photo_client_gallery_add(server.PhotoClientGalleryIn(
+        client_id=old["id"], gallery_link="https://gallery.elsewhere.example/x/"), OWNER)))
+    assert "date the photos were taken" in _refused(400, lambda: run(server.admin_photo_client_gallery_add(server.PhotoClientGalleryIn(
+        client_id=old["id"], gallery_link="https://sithappens.pixieset.com/rex-2024/", taken_on="last June"), OWNER)))
+
+    # Made in ShootProof: refused before ShootProof is asked for anything when there is nobody to make it for.
+    assert "Choose the customer" in _refused(400, lambda: run(server.admin_photo_client_gallery_make(
+        server.PhotoClientShootProofGalleryIn(client_id="nobody-at-all"), OWNER)))
+    assert "no email address on file" in _refused(400, lambda: _make_alone(_customer("No Email", email=False)))
+    assert sp.calls == [] and sp.events == {}
+    # ShootProof gives no customer link: what it made is removed again and nothing is saved here.
+    sp.link_at_all = False
+    assert "didn't say where customers open it" in _refused(502, lambda: _make_alone(someone, request_id="press-9"))
+    assert sp.events == {} and run(server.db.photo_galleries.count_documents({"client_id": someone["id"]})) == 0
+    sp.link_at_all = True
+    run(server.admin_photo_shootproof_disconnect(sp.owner))
+    assert "ShootProof isn't connected" in _refused(409, lambda: _make_alone(someone))
+    assert run(server.admin_photo_client_galleries(OWNER))["shootproof"]["ready"] is False
+
+
+def test_choosing_the_customer_searches_names_and_never_shows_an_email_address(sp):
+    zed = _customer("Zedekiah Quillfeather")
+    run(server.db.dogs.insert_many([{"id": str(uuid.uuid4()), "owner_id": zed["id"], "name": n, "tag": TAG} for n in ("Pip", "Arlo")]))
+    quiet = _customer("Zedekiah Noaddress", email=False)
+    found = run(server.admin_photo_client_search(q="zedekiah", user=OWNER))["clients"]
+    assert [(c["id"], c["name"], c["has_email"], c["pets"]) for c in found] == \
+        [(quiet["id"], "Zedekiah Noaddress", False, []), (zed["id"], "Zedekiah Quillfeather", True, ["Arlo", "Pip"])]
+    assert zed["email"] not in str(found) and all(set(c) == {"id", "name", "has_email", "pets"} for c in found)
+    assert run(server.admin_photo_client_search(q="z", user=OWNER))["clients"] == [], "one letter is not a search"
+    assert run(server.admin_photo_client_search(q=".*", user=OWNER))["clients"] == [], "typed text is text, not a pattern"

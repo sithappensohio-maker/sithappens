@@ -5,7 +5,11 @@ Pixieset. This app holds the link, says which customer may open it, and shows
 it to that customer once staff publish it.
 
 Rules:
-  - A gallery belongs to one session and one customer of that session.
+  - A gallery belongs to one session and one customer of that session. The one
+    exception is a gallery added for a customer directly (`add_for_client`):
+    photos taken before this app, or with no booking here. It has no session
+    (`standalone`), so it moves no session's status; everything else about it
+    (draft, publish, the email, the expiry reminder, the portal) is the same.
   - Only a published gallery reaches a customer, and only its own customer:
     `client_list` is the one read a client's screen uses, and it filters on
     the signed-in client's id.
@@ -37,6 +41,7 @@ from domains.photography import providers, sessions, studio_settings
 from domains.shop import media as shop_media
 
 MAX_PER_SESSION = 10
+MAX_STANDALONE_PER_CLIENT = 50
 MAX_COVER_BYTES = 700 * 1024
 READY = "photo_gallery_ready"          # the email's template, and the `kind` on its log row
 EXPIRING = "photo_gallery_expiring"
@@ -76,10 +81,27 @@ def _clean_expiry(raw: Any) -> Optional[str]:
         raise HTTPException(status_code=400, detail="The expiry date must be a date like 2026-12-31.")
 
 
+def standalone(gallery: dict) -> bool:
+    """Added for a customer directly, with no session in this app."""
+    return not gallery.get("booking_id")
+
+
+def _clean_day(raw: Any) -> Optional[str]:
+    if not str(raw or "").strip():
+        return None
+    try:
+        return date.fromisoformat(str(raw)[:10]).isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="The date the photos were taken must be a date like 2026-12-31.")
+
+
 def staff_view(gallery: dict, *, today: str, with_link: bool) -> dict:
     out = {k: gallery.get(k) for k in (
         "id", "session_key", "booking_id", "client_id", "title", "provider", "status", "expires_on",
         "published_at", "published_by", "delivered_at", "unpublished_at", "created_at", "created_by", "updated_at")}
+    out["standalone"] = standalone(gallery)
+    out["pet_names"] = gallery.get("pet_names") or ""
+    out["taken_on"] = gallery.get("taken_on")
     out["expired"] = expired(gallery, today)
     out["cover_image"] = gallery.get("cover_image")
     out["provider_label"] = providers.label(gallery.get("provider"))   # the gallery site's name: "ShootProof", "Pixieset"
@@ -103,6 +125,9 @@ async def _get(g: dict, gallery_id: str) -> dict:
 
 
 async def _session_of(g: dict, gallery: dict) -> List[dict]:
+    """The gallery's session. Empty for one added for a customer with no session."""
+    if standalone(gallery):
+        return []
     return await sessions.session_bookings(g, gallery["booking_id"])
 
 
@@ -186,6 +211,17 @@ async def check_can_attach(g: dict, bookings: List[dict]) -> None:
         raise HTTPException(status_code=409, detail=f"A session can have up to {MAX_PER_SESSION} galleries.")
 
 
+def _clean_link(cfg: dict, body: dict, trusted_url: Optional[str]):
+    """The gallery's checked link and the site it is on (read from the link, providers.for_link).
+    `trusted_url` is a link ShootProof's own answer gave: still https and a plain address, but
+    not held to the owner's list of gallery sites."""
+    if trusted_url:
+        own = (urlsplit(trusted_url).hostname or "").lower()
+        return providers.get().clean_link(trusted_url, [own]), providers.SHOOTPROOF
+    url = providers.get().clean_link(body.get("gallery_link"), cfg["gallery_domains"])
+    return url, providers.for_link(url)
+
+
 async def attach(g: dict, booking_id: str, body: dict, user: dict, *, trusted_url: Optional[str] = None,
                  advance: bool = True, extra: Optional[dict] = None) -> dict:
     """Add a gallery's link to a session. It stays a draft, unseen by the
@@ -207,14 +243,7 @@ async def attach(g: dict, booking_id: str, body: dict, user: dict, *, trusted_ur
     client_id = str(body.get("client_id") or "").strip() or lead.get("client_id")
     if not client_id or client_id not in session_clients:
         raise HTTPException(status_code=400, detail="Choose a customer who is part of this session.")
-    # Which site the gallery is on is read from its link (providers.for_link).
-    if trusted_url:
-        own = (urlsplit(trusted_url).hostname or "").lower()
-        url = providers.get().clean_link(trusted_url, [own])   # still https, still a plain address
-        provider = providers.SHOOTPROOF
-    else:
-        url = providers.get().clean_link(body.get("gallery_link"), cfg["gallery_domains"])
-        provider = providers.for_link(url)
+    url, provider = _clean_link(cfg, body, trusted_url)
     now = g["now_iso"]()
     dogs = ", ".join(b.get("dog_name") or "" for b in bookings if b.get("client_id") == client_id and b.get("dog_name"))
     gallery = {
@@ -238,6 +267,58 @@ async def attach(g: dict, booking_id: str, body: dict, user: dict, *, trusted_ur
     return await _staff_one(g, gallery)
 
 
+async def check_can_add_for_client(g: dict, client_id: str) -> dict:
+    """The customer a session-less gallery is for. Raises when there is no such customer, or they have too many."""
+    db = g["db"]
+    client = await db.clients.find_one({"id": str(client_id or "").strip(), "deleted_at": {"$in": [None, ""]}},
+                                       {"_id": 0, "id": 1, "name": 1, "email": 1}) if str(client_id or "").strip() else None
+    if not client:
+        raise HTTPException(status_code=400, detail="Choose the customer this gallery is for.")
+    if await db.photo_galleries.count_documents({"client_id": client["id"], "standalone": True}) >= MAX_STANDALONE_PER_CLIENT:
+        raise HTTPException(status_code=409, detail=f"A customer can have up to {MAX_STANDALONE_PER_CLIENT} galleries added this way.")
+    return client
+
+
+async def add_for_client(g: dict, body: dict, user: dict, *, trusted_url: Optional[str] = None,
+                         extra: Optional[dict] = None) -> dict:
+    """Add a gallery for a customer who has no session in this app: photos
+    taken before the app, or with no booking. A draft until it is published,
+    like any other. `body`: client_id, gallery_link, and optionally title,
+    pet_names (free text: the pets may not be on file), taken_on, gallery_pin,
+    cover_image, expires_on. The keyword arguments are as for `attach`."""
+    db = g["db"]
+    client = await check_can_add_for_client(g, body.get("client_id"))
+    cfg = await studio_settings.live_config(g)
+    url, provider = _clean_link(cfg, body, trusted_url)
+    pets = " ".join(str(body.get("pet_names") or "").split())[:120]
+    now = g["now_iso"]()
+    gallery = {
+        "id": str(uuid.uuid4()), "session_key": "", "booking_id": "", "standalone": True, "client_id": client["id"],
+        "title": str(body.get("title") or "").strip()[:160] or (f"{pets}'s photos" if pets else "Your photos"),
+        "pet_names": pets, "taken_on": _clean_day(body.get("taken_on")),
+        "provider": provider.key,
+        "url": url,
+        "gallery_pin": str(body.get("gallery_pin") or "").strip()[:60],
+        "cover_image": _clean_cover(body.get("cover_image")),
+        "expires_on": _clean_expiry(body.get("expires_on")),
+        "status": "draft", "published_at": None, "published_by": None, "delivered_at": None, "unpublished_at": None,
+        "created_at": now, "created_by": _who(user), "updated_at": now,
+        **(extra or {}),
+    }
+    await db.photo_galleries.insert_one(dict(gallery))
+    return {**(await _staff_one(g, gallery)), "client_name": client.get("name") or ""}
+
+
+async def standalone_list(g: dict, *, with_link: bool) -> List[dict]:
+    """Every gallery added for a customer with no session, newest first, with the customer's name."""
+    db = g["db"]
+    rows = await db.photo_galleries.find({"standalone": True}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    ids = list({r.get("client_id") for r in rows if r.get("client_id")})
+    names = {c["id"]: c.get("name") or "" async for c in db.clients.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1})} if ids else {}
+    return [{**v, "client_name": names.get(v.get("client_id") or "") or "A customer no longer on file"}
+            for v in await _staff_views(g, rows, with_link=with_link)]
+
+
 async def update(g: dict, gallery_id: str, body: dict, user: dict) -> dict:
     """Change the fields that were sent; the rest stay as they are."""
     db = g["db"]
@@ -258,7 +339,9 @@ async def update(g: dict, gallery_id: str, body: dict, user: dict) -> dict:
         changes["cover_image"] = _clean_cover(body.get("cover_image"))
     if "expires_on" in body:
         changes["expires_on"] = _clean_expiry(body.get("expires_on"))
-    if "client_id" in body:
+    if "client_id" in body and standalone(gallery) and str(body.get("client_id") or "").strip() != gallery.get("client_id"):
+        raise HTTPException(status_code=400, detail="This gallery was added for one customer. To give it to someone else, remove it and add it for them.")
+    if "client_id" in body and not standalone(gallery):
         bookings = await _session_of(g, gallery)
         client_id = str(body.get("client_id") or "").strip()
         if client_id not in [b.get("client_id") for b in bookings]:
@@ -280,8 +363,8 @@ async def publish(g: dict, gallery_id: str, user: dict) -> dict:
     if gallery.get("status") != "published":
         if expired(gallery, today):
             raise HTTPException(status_code=409, detail="This gallery's expiry date has passed. Change the date before publishing it.")
-        bookings = await _session_of(g, gallery)
-        if not sessions.live_of(bookings):
+        bookings = await _session_of(g, gallery)   # none for a gallery added without a session
+        if bookings and not sessions.live_of(bookings):
             raise HTTPException(status_code=409, detail="This session was cancelled or missed, so its gallery can't be published.")
         # A gallery the app made in ShootProof is switched off until now. It is switched on first:
         # if that can't be done, the customer is not shown (or emailed) a gallery they can't open.
@@ -292,7 +375,7 @@ async def publish(g: dict, gallery_id: str, user: dict) -> dict:
                    "delivered_at": gallery.get("delivered_at") or now, "unpublished_at": None, "updated_at": now}
         # Only the save that actually flips it records the delivery (two clicks, one event).
         res = await db.photo_galleries.update_one({"id": gallery_id, "status": {"$ne": "published"}}, {"$set": changes})
-        if res.modified_count:
+        if res.modified_count and bookings:
             await sessions.move_forward(g, bookings, "gallery_delivered", user, "gallery_published",
                                         {"gallery_id": gallery_id, "title": gallery.get("title")})
         gallery = await _get(g, gallery_id)
@@ -308,16 +391,19 @@ async def unpublish(g: dict, gallery_id: str, user: dict) -> dict:
         res = await db.photo_galleries.update_one(
             {"id": gallery_id, "status": "published"},
             {"$set": {"status": "draft", "unpublished_at": now, "updated_at": now}})
-        if res.modified_count:
+        if res.modified_count and not standalone(gallery):
             await sessions.gallery_taken_away(g, await _session_of(g, gallery), user, "gallery_unpublished",
                                               {"gallery_id": gallery_id, "title": gallery.get("title")})
         gallery = await _get(g, gallery_id)
     return await _staff_one(g, gallery)
 
 
-async def _session_words(g: dict, bookings: List[dict], owner_id: str) -> dict:
-    """What an email says about a gallery's session: only this customer's own pets."""
+async def _session_words(g: dict, bookings: List[dict], owner_id: str, gallery: Optional[dict] = None) -> dict:
+    """What an email says about a gallery's session: only this customer's own pets.
+    A gallery added without a session says what was typed when it was added."""
     db = g["db"]
+    if gallery and standalone(gallery):
+        return {"service_name": "Photography", "date": gallery.get("taken_on") or "", "pets": gallery.get("pet_names") or ""}
     mine = [b for b in bookings if b.get("client_id") == owner_id]
     lead = (mine or bookings or [{}])[0]
     service = await db.services.find_one({"id": lead.get("service_id")}, {"_id": 0, "name": 1}) if lead.get("service_id") else None
@@ -363,7 +449,7 @@ async def notify(g: dict, gallery_id: str, user: Optional[dict], *, resend: bool
             {"status": "pending", "on_success.meta.kind": READY, "on_success.meta.gallery_id": gallery_id})
         key = f"{key}:resend:{uuid.uuid4().hex[:12]}"
     bookings = await _session_of(g, gallery)
-    await mail.send_photo_gallery_ready(customer, gallery, await _session_words(g, bookings, customer["id"]), delivery_key=key)
+    await mail.send_photo_gallery_ready(customer, gallery, await _session_words(g, bookings, customer["id"], gallery), delivery_key=key)
     after = (await notifications(g, [gallery]))[gallery_id]
     went = await db.notification_log.find_one({"key": key}, {"_id": 1}) is not None
     if not went and after["state"] != "queued":
@@ -372,9 +458,10 @@ async def notify(g: dict, gallery_id: str, user: Optional[dict], *, resend: bool
         raise HTTPException(status_code=502, detail=(
             "The email could not be sent or saved to send later" + (f" ({why})" if why else "")
             + ". The gallery is still published. Try again in a moment."))
-    await sessions.move_forward(g, bookings, "gallery_delivered", user, "gallery_notified",
-                                {"gallery_id": gallery_id, "title": gallery.get("title"), "again": bool(resend),
-                                 "waiting": not went})
+    if bookings:
+        await sessions.move_forward(g, bookings, "gallery_delivered", user, "gallery_notified",
+                                    {"gallery_id": gallery_id, "title": gallery.get("title"), "again": bool(resend),
+                                     "waiting": not went})
     return await _staff_one(g, gallery)
 
 
@@ -414,7 +501,7 @@ async def run_expiry_reminders(g: dict) -> dict:
             if not customer:
                 continue
             by_key = await sessions.bookings_by_key(g, [gallery["session_key"]])
-            words = await _session_words(g, by_key.get(gallery["session_key"]) or [], customer["id"])
+            words = await _session_words(g, by_key.get(gallery["session_key"]) or [], customer["id"], gallery)
             await mail.send_photo_gallery_expiring(customer, gallery, words, delivery_key=key)
             done += 1
         except Exception as exc:   # one bad row never stops the rest
@@ -427,7 +514,7 @@ async def remove(g: dict, gallery_id: str, user: dict) -> dict:
     db = g["db"]
     gallery = await _get(g, gallery_id)
     bookings = await _session_of(g, gallery)
-    if await deletion_log.delete_one(db, "photo_galleries", {"id": gallery_id}):
+    if await deletion_log.delete_one(db, "photo_galleries", {"id": gallery_id}) and bookings:
         await sessions.gallery_taken_away(g, bookings, user, "gallery_removed",
                                           {"gallery_id": gallery_id, "title": gallery.get("title")})
     return {"ok": True}
@@ -454,11 +541,12 @@ async def client_list(g: dict, client_id: str) -> List[dict]:
         mine = [b for b in bookings if b.get("client_id") == client_id]   # never another family's dogs
         lead = (mine or bookings or [{}])[0]
         gone = expired(r, today)
+        alone = standalone(r)   # no session: what was typed when it was added
         out.append({
             "id": r["id"], "title": r.get("title") or "Your photos",
-            "session_name": services.get(lead.get("service_id")) or lead.get("service_name") or "Photography session",
-            "session_date": lead.get("date"),
-            "pets": [b.get("dog_name") or "" for b in mine if b.get("dog_name")],
+            "session_name": "Photography" if alone else services.get(lead.get("service_id")) or lead.get("service_name") or "Photography session",
+            "session_date": r.get("taken_on") if alone else lead.get("date"),
+            "pets": ([r["pet_names"]] if r.get("pet_names") else []) if alone else [b.get("dog_name") or "" for b in mine if b.get("dog_name")],
             "status": "expired" if gone else "ready",
             "expires_on": r.get("expires_on"), "delivered_at": r.get("delivered_at"),
             "cover_image": r.get("cover_image"),
