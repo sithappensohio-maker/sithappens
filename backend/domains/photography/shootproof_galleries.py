@@ -28,6 +28,11 @@ checked at run time rather than assumed:
     link. If ShootProof's answer has none, the gallery just made is deleted
     again and nothing is saved here: a guessed address is never shown to a
     customer;
+  * what a new gallery must carry. ShootProof refuses one without a theme,
+    a photo layout, a landing layout and a language (found on the first real
+    try: its docs mark them required, and nothing fills them in). They are
+    the studio's own choices, so they are copied from the studio's gallery
+    defaults in ShootProof (`_studio_settings`), never invented here;
   * whether a "part" update may send only the changed field. `switch_on`
     reads the gallery first and sends its own name and date back with the
     new status, so a gallery renamed in ShootProof is not renamed back.
@@ -52,6 +57,28 @@ OFF, ON = "inactive", "active"
 JUST_MADE_SECONDS = 120                # a second press inside this time gets the gallery the first press made
 MAX_PRICE_SHEETS = 100
 _making: Dict[str, asyncio.Lock] = {}  # one at a time per session, in this process
+
+# What ShootProof refuses a new gallery without (besides its name, date, status and access level).
+REQUIRED_SETTINGS = ("brandThemeId", "viewType", "landingLayoutType", "languageCode")
+# What a gallery shares with the studio's "gallery defaults" (EventSettings in ShootProof's API) and is copied
+# from them, so a gallery made here looks and behaves like one made in ShootProof itself. Left out on purpose:
+#   - what this app decides: eventStatus, eventAccessLevel, priceSheetId, enableStore;
+#   - emailAutomationGroupId: ShootProof's own automatic emails. The customer hears from this app, once,
+#     when the gallery is delivered; a second set of emails nobody here chose is not started for them;
+#   - read-only echoes (brandTheme, priceSheet, eventCategory, playlist).
+COPIED_SETTINGS = REQUIRED_SETTINGS + (
+    "pickupOptions", "thumbnailSize", "thumbnailGutterWidth", "eventCategoryId",
+    "isPreRegistration", "preRegistrationMessage", "headline", "information", "videoUrl",
+    "bannerText", "bannerUrl", "bannerExpirationDate", "allowBlackWhiteFiltering", "allowCropping",
+    "requireEmail", "showHomepageLink", "homepageLinkTo", "showSocialSharingLinks", "socialSharingMessage",
+    "hideAlbums", "hideAllPhotosAlbum", "hidePhotoCountAlbums", "minimumOrderAmount", "showFilenames", "exifSearchFieldLabel",
+    "allowFreeDigitals", "allowFreeDigitalsDownloadAll", "printRelease", "playlistId", "musicAutoPlay",
+    "allowAddAllToCart", "priceSheetShowPackagesOnly", "allowOrderItemClientComments", "autoArchiveDays", "allowPayLater",
+    "checkoutText", "autoSetAlbumCovers", "abandonedCartEmailEnabled", "useCoversAsBanners",
+    "hasScreenshotDeterrenceDesktop", "screenshotDeterrenceDesktopTitle", "screenshotDeterrenceDesktopBody",
+    "screenshotDeterrenceMobileType", "screenshotDeterrenceMobileScope", "screenshotDeterrenceMobileShowBanner",
+    "screenshotDeterrenceMobileBannerTitle", "screenshotDeterrenceMobileBannerBody",
+)
 
 
 # The status a ShootProof refusal is answered with. NOT 502 or 504: the live site sits behind
@@ -86,7 +113,7 @@ def _sp_id(value: Any) -> Any:
 async def price_sheets(g: dict) -> List[dict]:
     """The studio's ShootProof price sheets, for choosing which one new galleries sell from."""
     try:
-        listing = await shootproof.call(g, "GET", "/price-sheet", params={"rows": MAX_PRICE_SHEETS})
+        listing = await shootproof.call(g, "GET", "/price-sheet")
     except shootproof.ShootProofError as exc:
         raise _refuse(exc, "Your price sheets couldn't be read.")
     out = []
@@ -152,6 +179,39 @@ async def _contact_id(g: dict, brand: str, client: dict) -> str:
     return str(made["id"])
 
 
+def _complete(source: Any) -> bool:
+    return isinstance(source, dict) and all(source.get(k) not in (None, "") for k in REQUIRED_SETTINGS)
+
+
+async def _whole(g: dict, path: str, item: Any) -> Any:
+    """A list's row, read in full when the list gave a short version of it."""
+    if _complete(item) or not isinstance(item, dict) or item.get("id") in (None, ""):
+        return item
+    return {**item, **(await shootproof.call(g, "GET", f"{path}/{item['id']}"))}
+
+
+async def _studio_settings(g: dict, brand: str) -> dict:
+    """The settings a new gallery carries: the studio's own. Read from its
+    gallery defaults in ShootProof (the one marked as the default, else the
+    first), or failing that from its newest gallery. Raises ShootProofError
+    when the studio has neither: a theme and a layout are not guessed."""
+    defaults = f"/brand/{brand}/event-defaults"
+    found = (await shootproof.call(g, "GET", defaults, params={"filterDefault": "true"})).get("items") or []
+    if not found:
+        found = (await shootproof.call(g, "GET", defaults)).get("items") or []
+    rows = [i for i in found if isinstance(i, dict)]
+    source = await _whole(g, defaults, next((i for i in rows if i.get("isDefault")), rows[0] if rows else None))
+    if not _complete(source):   # no defaults saved in ShootProof: what the newest gallery there uses
+        events = f"/brand/{brand}/event"
+        newest = [i for i in (await shootproof.call(g, "GET", events, params={"rows": 1})).get("items") or [] if isinstance(i, dict)]
+        source = await _whole(g, events, newest[0] if newest else None)
+    if not _complete(source):
+        raise shootproof.ShootProofError(
+            "Your ShootProof account has no gallery defaults to take the theme and layout from. In ShootProof, save a set of "
+            "gallery defaults (or make one gallery there by hand), then try again.")
+    return {k: source[k] for k in COPIED_SETTINGS if source.get(k) is not None}
+
+
 async def _recent(g: dict, key: str, client_id: str, request_id: str = "") -> Optional[dict]:
     """The gallery a press that arrived a moment ago already made. For a session: the same session and
     customer. For a gallery with no session: the same press only (`request_id`, made by the screen when
@@ -188,12 +248,15 @@ async def _make_event(g: dict, state: dict, client: dict, *, name: str, event_da
     brand, sheet = state["brand"]["id"], state["price_sheet"]
     event: Dict[str, Any] = {}
     try:
+        settings = await _studio_settings(g, brand)   # first: with none to copy, nothing at all is made
         contact = await _contact_id(g, brand, client)
         wanted: Dict[str, Any] = {
-            "type": "event", "name": name, "eventDate": event_date, "eventAccessLevel": ACCESS_LEVEL, "eventStatus": OFF,
-            "contactId": _sp_id(contact),
-            # No price sheet = ShootProof turns the gallery's shopping cart off.
-            "priceSheetId": _sp_id(sheet["id"]) if sheet else None}
+            **settings,
+            # ShootProof refuses a gallery with no date. With none given (photos from "some time ago"), it is dated today.
+            "type": "event", "name": name, "eventDate": event_date or datetime.now(g["BUSINESS_TZ"]).replace(microsecond=0).isoformat(),
+            "eventAccessLevel": ACCESS_LEVEL, "eventStatus": OFF, "contactId": _sp_id(contact),
+            # The price sheet chosen in this app's Settings. None chosen = no shopping cart: for viewing only.
+            "priceSheetId": _sp_id(sheet["id"]) if sheet else None, "enableStore": bool(sheet)}
         if expires:
             wanted["expirationDate"] = f"{expires}T23:59:59{datetime.now(g['BUSINESS_TZ']).strftime('%z')[:3]}:00"
         event = await shootproof.call(g, "POST", f"/brand/{brand}/event", body=wanted)

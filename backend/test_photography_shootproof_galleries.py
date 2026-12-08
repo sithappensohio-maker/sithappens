@@ -35,6 +35,13 @@ G = vars(server)
 OWNER = {"id": "sp-gallery-owner", "name": "Pat Owner", "email": "owner@example.invalid", "role": "admin"}
 TODAY = server.business_today()
 BRAND = "500"
+# The studio's gallery defaults in ShootProof, as its API gives them: what every gallery needs (the first four),
+# other choices of the studio's, and things this app must NOT take from them (see COPIED_SETTINGS).
+PRESET = {"brandThemeId": 4411, "viewType": "vmason", "landingLayoutType": "full-bottom", "languageCode": "en-US",
+          "pickupOptions": ["dropship"], "allowCropping": False, "requireEmail": True, "checkoutText": "Thank you!", "headline": None,
+          "eventStatus": "active", "eventAccessLevel": "public-no-password", "priceSheetId": 99, "enableStore": True,
+          "emailAutomationGroupId": 8, "brandTheme": {"id": 4411, "name": "Dark"}}
+NEEDED = ("brandThemeId", "viewType", "landingLayoutType", "languageCode", "eventDate")
 
 
 class _Studio(_FakeShootProof):
@@ -49,6 +56,9 @@ class _Studio(_FakeShootProof):
         self.link_in_post, self.link_at_all, self.photos = True, True, 12
         self.calls = []   # (method, path, body) of everything a gallery press does
         self.echo_contact = False   # whether a gallery's answer shows its contactId
+        self.presets = [{"id": 31, "name": "Minis", "isDefault": False, **PRESET, "viewType": "hmason"},
+                        {"id": 30, "name": "Studio", "isDefault": True, **PRESET}]
+        self.short_lists = False    # whether a list gives only each row's id and name
         self.attach_reply = _Reply(409, {"status": 409, "title": "Conflict", "detail": "Event already has a contact."})
 
     def _event_view(self, ev, *, full):
@@ -73,6 +83,14 @@ class _Studio(_FakeShootProof):
         tail = path.replace(f"/brand/{BRAND}", "")
         if path == "/price-sheet":
             return _Reply(200, {"items": self.sheets})
+        if tail == "/event-defaults" and method == "GET":
+            rows = [x for x in self.presets if x["isDefault"]] if (params or {}).get("filterDefault") else self.presets
+            return _Reply(200, {"items": [{"id": x["id"], "name": x["name"], "isDefault": x["isDefault"]} for x in rows] if self.short_lists else rows})
+        if tail.startswith("/event-defaults/") and method == "GET":
+            return _Reply(200, next(x for x in self.presets if str(x["id"]) == tail.split("/")[2]))
+        if tail == "/event" and method == "GET":   # the newest gallery
+            newest = [self.events[k] for k in sorted(self.events, reverse=True)][:1]
+            return _Reply(200, {"items": [{"id": e["id"], "name": e["name"]} if self.short_lists else self._event_view(e, full=True) for e in newest]})
         if tail == "/contact" and method == "GET":
             return _Reply(200, {"items": [c for c in self.contacts.values() if c["email"].lower() == (params or {}).get("searchEmail", "").lower()]})
         if tail == "/contact" and method == "POST":
@@ -80,6 +98,11 @@ class _Studio(_FakeShootProof):
             self.contacts[self.next_id] = {**body, "id": self.next_id}
             return _Reply(201, self.contacts[self.next_id])
         if tail == "/event" and method == "POST":
+            missing = [k for k in NEEDED if body.get(k) in (None, "")]
+            if missing:   # word for word what the real ShootProof answered the first real try
+                return _Reply(400, {"type": "https://developer.shootproof.com/errors#error-bad-request", "title": "Bad Request", "status": 400,
+                                    "detail": "There was a problem with your request. Please see `info` for more information.",
+                                    "info": {"errors": {k: {"isEmpty": "Value is required and can't be empty"} for k in missing}}})
             self.next_id += 1
             self.events[self.next_id] = {**body, "id": self.next_id}
             return _Reply(201, self._event_view(self.events[self.next_id], full=False))
@@ -179,7 +202,9 @@ def test_one_press_makes_a_private_gallery_switched_off_for_the_customer_and_sav
     made = _make(booking)
 
     # In ShootProof: the customer was looked up by email and, not being there, added with name and email only.
-    looked, added, created = sp.calls[0], sp.calls[1], sp.calls[2]
+    def call(method, tail):
+        return next(c for c in sp.calls if (c[0], c[1]) == (method, f"/brand/{BRAND}{tail}"))
+    looked, added, created = call("GET", "/contact"), call("POST", "/contact"), call("POST", "/event")
     assert (looked[0], looked[1]) == ("GET", f"/brand/{BRAND}/contact")
     assert added[2] == {"type": "contact", "email": sarah["email"], "name": "Sarah Jones", "firstName": "Sarah", "lastName": "Jones",
                         "thirdPartyId": sarah["id"]}
@@ -323,7 +348,7 @@ def test_nothing_is_made_when_it_cant_be_finished(sp):
     booking = _session(_customer("Link Less"))
     assert "didn't say where customers open it" in _refused(424, lambda: _make(booking))
     assert sp.events == {} and run(server.db.photo_galleries.count_documents({"session_key": booking["id"]})) == 0
-    assert [c[0] for c in sp.calls if "/event" in c[1]] == ["POST", "GET", "DELETE"]
+    assert [c[0] for c in sp.calls if "/event" in c[1] and "event-defaults" not in c[1]] == ["POST", "GET", "DELETE"]
     sp.link_at_all = True
 
     # A brief answer to the create (no link in it) is followed by reading the gallery, and then it works.
@@ -401,7 +426,9 @@ def test_a_gallery_for_a_customer_with_no_session_is_made_in_shootproof_and_deli
     assert len(sp.events) == 1
     other = _make_alone(sarah, pet_names="Bella", request_id="press-2")
     assert other["id"] != made["id"] and len(sp.events) == 2 and len(sp.contacts) == 1
-    assert sp.events[max(sp.events)]["eventDate"] is None and sp.events[max(sp.events)]["name"] == "Bella - Sarah Jones"
+    # No date given: ShootProof refuses a gallery without one, so it is dated today; its name says no date.
+    assert sp.events[max(sp.events)]["eventDate"].startswith(TODAY.isoformat()) and sp.events[max(sp.events)]["name"] == "Bella - Sarah Jones"
+    assert other["taken_on"] is None, "nothing is made up about when the photos were taken"
 
     # The studio's list shows them, newest first, with whose they are.
     listed = run(server.admin_photo_client_galleries(OWNER))
@@ -495,3 +522,65 @@ def test_no_refusal_is_answered_with_a_status_the_live_sites_front_door_swallows
     for path in folder.glob("*.py"):
         code = chr(10).join(line.split("#")[0] for line in path.read_text(encoding="utf-8").splitlines())
         assert not re.search(r"status_code\s*=\s*(502|504)(?!\d)|else (502|504)(?!\d)", code), f"{path.name} answers with a status Cloudflare swallows"
+
+
+# ───────────────────────────── what a new gallery must carry (found on the first real try)
+
+def test_a_new_gallery_carries_the_studios_own_gallery_defaults_and_this_apps_own_decisions(sp):
+    run(server.admin_photo_shootproof_price_sheet(server.PhotoShootProofPriceSheetIn(price_sheet_id="71"), sp.owner))
+    sp.calls.clear()
+    _make(_session(_customer()))
+    sent = next(c[2] for c in sp.calls if (c[0], c[1]) == ("POST", f"/brand/{BRAND}/event"))
+    # The studio's choices, from the set of defaults marked as the default (not the other one).
+    assert {k: sent[k] for k in ("brandThemeId", "viewType", "landingLayoutType", "languageCode")} == \
+        {"brandThemeId": 4411, "viewType": "vmason", "landingLayoutType": "full-bottom", "languageCode": "en-US"}
+    assert (sent["pickupOptions"], sent["allowCropping"], sent["requireEmail"], sent["checkoutText"]) == (["dropship"], False, True, "Thank you!")
+    assert "headline" not in sent, "an empty default is left for ShootProof to fill"
+    # This app's own decisions win over the defaults: switched off, private, the price sheet chosen HERE.
+    assert (sent["eventStatus"], sent["eventAccessLevel"], sent["priceSheetId"], sent["enableStore"]) == ("inactive", "private-no-password", 71, True)
+    # Never taken from the defaults: ShootProof's automatic emails, and its read-only echoes.
+    assert "emailAutomationGroupId" not in sent and "brandTheme" not in sent
+    # The defaults are read before anything is made.
+    assert [c[1].split("/")[-1] for c in sp.calls][:1] == ["event-defaults"]
+
+    # No price sheet chosen here: no shopping cart, whatever the defaults say.
+    run(server.admin_photo_shootproof_price_sheet(server.PhotoShootProofPriceSheetIn(price_sheet_id=""), sp.owner))
+    _make(_session(_customer("View Only"), dog="Arlo"))
+    newest = sp.events[max(sp.events)]
+    assert (newest["priceSheetId"], newest["enableStore"]) == (None, False)
+
+    # A list that gives only names: the chosen set of defaults is read in full.
+    sp.short_lists = True
+    sp.calls.clear()
+    _make(_session(_customer("Short Lists"), dog="Pip"))
+    assert ("GET", f"/brand/{BRAND}/event-defaults/30") in [(c[0], c[1]) for c in sp.calls]
+    assert sp.events[max(sp.events)]["brandThemeId"] == 4411
+
+
+def test_with_no_gallery_defaults_the_newest_gallery_is_copied_and_with_neither_nothing_is_made(sp):
+    # Nothing to copy from at all: said plainly, and nothing is made in ShootProof, not even the contact.
+    sp.presets = []
+    booking = _session(_customer("No Defaults"))
+    said = _refused(424, lambda: _make(booking))
+    assert said.startswith("The gallery wasn't made.") and "no gallery defaults to take the theme and layout from" in said
+    assert sp.events == {} and sp.contacts == {}
+    assert run(server.db.photo_galleries.count_documents({"session_key": booking["id"]})) == 0
+
+    # A gallery the studio made by hand in ShootProof: its settings are what new ones get.
+    sp.events[77] = {"id": 77, "name": "Made by hand", "eventDate": "2026-01-02T12:00:00-05:00", "eventStatus": "active",
+                     **{**PRESET, "brandThemeId": 5522, "landingLayoutType": "split"}}
+    for short in (False, True):
+        sp.short_lists = short
+        made = _make(_session(_customer(f"Copies {short}"), dog="Arlo"))
+        newest = sp.events[max(sp.events)]
+        assert (newest["brandThemeId"], newest["landingLayoutType"], newest["eventStatus"]) == (5522, "split", "inactive")
+        assert made["status"] == "draft"
+
+
+def test_the_pretend_shootproof_refuses_what_the_real_one_refused():
+    """The first real try sent no theme, layouts, language or date and was refused. These tests would
+    not have caught it while the pretend ShootProof accepted anything: it now refuses the same way."""
+    fake = _Studio()
+    fake.access_tokens.add("t")
+    reply = run(fake.send("POST", f"{shootproof.API_URL}/brand/{BRAND}/event", "t", body={"type": "event", "name": "x", "eventDate": None}))
+    assert reply.status_code == 400 and sorted(reply.json()["info"]["errors"]) == sorted(NEEDED)
