@@ -1,0 +1,289 @@
+"""Making a session's gallery in ShootProof, instead of pasting its link.
+
+Built on the connection (shootproof.py). Staff press "Create ShootProof
+gallery" on a studio session and the app:
+
+  1. finds the customer in ShootProof by their email address, or adds them
+     (name and email only);
+  2. makes the gallery there ("event" is ShootProof's word): private, with no
+     password, for sale with the studio's chosen price sheet, and SWITCHED
+     OFF;
+  3. attaches the customer to it;
+  4. saves it here as an ordinary draft gallery whose link is the one
+     ShootProof gave, so everything a pasted gallery does (preview, deliver,
+     the customer's portal, the expiry reminder) works the same.
+
+Staff then upload the photos in ShootProof. Delivering the gallery here is
+what switches it on there (`switch_on`, called by galleries.publish): a
+customer is never sent to a gallery that is still empty or still hidden. If
+ShootProof can't switch it on, it is not delivered and the screen says why.
+
+What this does NOT do: upload photos, delete anything in ShootProof (removing
+a gallery here only removes the link, as it always has), or read orders.
+
+ShootProof's docs are silent on a few things this depends on, so each is
+checked at run time rather than assumed:
+
+  * where the customer's link is. It is read from the gallery's `client`
+    link. If ShootProof's answer has none, the gallery just made is deleted
+    again and nothing is saved here: a guessed address is never shown to a
+    customer;
+  * whether a "part" update may send only the changed field. `switch_on`
+    reads the gallery first and sends its own name and date back with the
+    new status, so a gallery renamed in ShootProof is not renamed back.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+
+from domains.bookings.blocks import pretty_date
+from domains.photography import galleries, sessions, shootproof
+
+_log = logging.getLogger(__name__)
+
+ACCESS_LEVEL = "private-no-password"   # not listed anywhere; whoever has the link can open it (owner's choice 2026-12)
+OFF, ON = "inactive", "active"
+JUST_MADE_SECONDS = 120                # a second press inside this time gets the gallery the first press made
+MAX_PRICE_SHEETS = 100
+_making: Dict[str, asyncio.Lock] = {}  # one at a time per session, in this process
+
+
+def _refuse(exc: shootproof.ShootProofError, doing: str) -> HTTPException:
+    """ShootProof's refusal, as a sentence for the person who pressed the button."""
+    return HTTPException(status_code=409 if exc.reconnect else 502, detail=f"{doing} {exc}")
+
+
+def _href(resource: Any, relation: str) -> str:
+    """The address of one of a ShootProof resource's links ("" when it has none)."""
+    link = ((resource or {}).get("links") or {}).get(relation) if isinstance(resource, dict) else None
+    if isinstance(link, list):
+        link = link[0] if link else None
+    href = str((link or {}).get("href") or "") if isinstance(link, dict) else ""
+    return href if href.startswith("https://") else ""
+
+
+def _sp_id(value: Any) -> Any:
+    """An id as ShootProof sends them: a number. They are kept here as text; a body that names one sends it back as a number."""
+    text = str(value if value is not None else "")
+    return int(text) if text.isdigit() else value
+
+
+# ───────────────────────────────────────────── prices
+
+async def price_sheets(g: dict) -> List[dict]:
+    """The studio's ShootProof price sheets, for choosing which one new galleries sell from."""
+    try:
+        listing = await shootproof.call(g, "GET", "/price-sheet", params={"rows": MAX_PRICE_SHEETS})
+    except shootproof.ShootProofError as exc:
+        raise _refuse(exc, "Your price sheets couldn't be read.")
+    out = []
+    for item in (listing.get("items") or [])[:MAX_PRICE_SHEETS]:
+        if isinstance(item, dict) and item.get("id") not in (None, ""):
+            out.append({"id": str(item["id"]), "name": str(item.get("name") or f"Price sheet {item['id']}")[:200]})
+    return out
+
+
+async def choose_price_sheet(g: dict, price_sheet_id: Any) -> dict:
+    """The price sheet new galleries are for sale with. Empty = none: new galleries are for viewing only."""
+    wanted = str(price_sheet_id or "").strip()
+    chosen: Optional[dict] = None
+    if wanted:
+        chosen = next((p for p in await price_sheets(g) if p["id"] == wanted), None)
+        if not chosen:
+            raise HTTPException(status_code=400, detail="That price sheet isn't in your ShootProof account any more. Choose another.")
+    await g["db"][shootproof.COLLECTION].update_one({"id": shootproof.ROW_ID}, {"$set": {"price_sheet": chosen}})
+    return await status(g)
+
+
+async def status(g: dict) -> dict:
+    """The connection's status, plus what making a gallery needs: `ready`, and the chosen price sheet."""
+    out = await shootproof.status(g)
+    row = await g["db"][shootproof.COLLECTION].find_one({"id": shootproof.ROW_ID}, {"_id": 0, "price_sheet": 1}) or {}
+    sheet = row.get("price_sheet") if isinstance(row.get("price_sheet"), dict) else None
+    return {**out, "price_sheet": sheet if out["connected"] else None, "ready": bool(out["connected"] and out["brand"])}
+
+
+# ───────────────────────────────────────────── making one
+
+def _event_name(bookings: List[dict], client_id: str, client_name: str) -> str:
+    """What the gallery is called in ShootProof: "Bella and Arlo - Sarah Jones - Sat, Dec 12, 2026"."""
+    lead = sessions.lead_of(bookings)
+    dogs = [b.get("dog_name") for b in bookings if b.get("client_id") == client_id and b.get("dog_name")]
+    pets = dogs[0] if len(dogs) == 1 else (", ".join(dogs[:-1]) + " and " + dogs[-1] if dogs else "")
+    return " - ".join(x for x in (pets, client_name, pretty_date(lead.get("date")) if lead.get("date") else "") if x)[:100] or "Photography session"
+
+
+def _event_date(g: dict, bookings: List[dict]) -> Optional[str]:
+    lead = sessions.lead_of(bookings)
+    try:
+        at = datetime.fromisoformat(f"{lead.get('date')}T{(lead.get('time') or '12:00')[:5]}:00").replace(tzinfo=g["BUSINESS_TZ"])
+    except (TypeError, ValueError):
+        return None
+    return at.isoformat()
+
+
+async def _contact_id(g: dict, brand: str, client: dict) -> str:
+    """The customer's ShootProof contact: the one already there with this email address, or a new one."""
+    email = str(client.get("email") or "").strip()
+    found = await shootproof.call(g, "GET", f"/brand/{brand}/contact", params={"searchEmail": email, "rows": 5})
+    for item in found.get("items") or []:
+        if isinstance(item, dict) and item.get("id") not in (None, "") and str(item.get("email") or "").strip().lower() == email.lower():
+            return str(item["id"])
+    name = str(client.get("name") or "").strip() or email
+    first, _, last = name.partition(" ")
+    made = await shootproof.call(g, "POST", f"/brand/{brand}/contact", body={
+        "type": "contact", "email": email, "name": name, "firstName": first, "lastName": last.strip(),
+        "thirdPartyId": str(client.get("id") or "")})   # this app's own id for the customer, where ShootProof has a place for it
+    if made.get("id") in (None, ""):
+        raise shootproof.ShootProofError("ShootProof didn't say who the new contact is.")
+    return str(made["id"])
+
+
+async def _recent(g: dict, key: str, client_id: str) -> Optional[dict]:
+    since = (datetime.fromisoformat(g["now_iso"]()) - timedelta(seconds=JUST_MADE_SECONDS)).isoformat()
+    return await g["db"].photo_galleries.find_one(
+        {"session_key": key, "client_id": client_id, "shootproof.event_id": {"$exists": True}, "created_at": {"$gte": since}}, {"_id": 0})
+
+
+async def create_for_session(g: dict, booking_id: str, body: dict, user: dict) -> dict:
+    """Make this session's gallery in ShootProof and add it here as a draft.
+    `body`: client_id (a shared session), title, expires_on, all optional.
+    Returns the gallery as the session page shows it, with `made` saying what
+    happened for the toast."""
+    db = g["db"]
+    bookings = await sessions.session_bookings(g, booking_id)
+    key = sessions.key_of(bookings[0])
+    lead = sessions.lead_of(bookings)
+    client_id = str(body.get("client_id") or "").strip() or lead.get("client_id")
+    if not client_id or client_id not in [b.get("client_id") for b in bookings]:
+        raise HTTPException(status_code=400, detail="Choose a customer who is part of this session.")
+    state = await status(g)
+    if not state["connected"]:
+        raise HTTPException(status_code=409, detail="ShootProof isn't connected. Connect it in Photography Studio, Settings, or add the gallery by pasting its link.")
+    if not state["brand"]:
+        raise HTTPException(status_code=409, detail="Choose which ShootProof studio this app works with (Photography Studio, Settings) first.")
+    client = await db.clients.find_one({"id": client_id, "deleted_at": {"$in": [None, ""]}}, {"_id": 0, "id": 1, "name": 1, "email": 1})
+    if not client or not str(client.get("email") or "").strip():
+        raise HTTPException(status_code=400, detail="This customer has no email address on file. ShootProof needs one to know whose gallery it is: "
+                                                    "add their email first, or add the gallery by pasting its link.")
+    async with _making.setdefault(key, asyncio.Lock()):
+        again = await _recent(g, key, client_id)
+        if again:   # the same press, arriving twice
+            return {**(await galleries._staff_one(g, again)), "made": {"again": True, "for_sale": bool((again.get("shootproof") or {}).get("price_sheet_id"))}}
+        # The same checks as a pasted gallery, BEFORE anything is made in ShootProof.
+        await galleries.check_can_attach(g, bookings)
+        brand = state["brand"]["id"]
+        sheet = state["price_sheet"]
+        expires = galleries._clean_expiry(body.get("expires_on"))
+        event: Dict[str, Any] = {}
+        try:
+            contact = await _contact_id(g, brand, client)
+            wanted: Dict[str, Any] = {
+                "type": "event", "name": _event_name(bookings, client_id, str(client.get("name") or "")),
+                "eventDate": _event_date(g, bookings), "eventAccessLevel": ACCESS_LEVEL, "eventStatus": OFF, "contactId": _sp_id(contact),
+                # No price sheet = ShootProof turns the gallery's shopping cart off.
+                "priceSheetId": _sp_id(sheet["id"]) if sheet else None}
+            if expires:
+                wanted["expirationDate"] = f"{expires}T23:59:59{datetime.now(g['BUSINESS_TZ']).strftime('%z')[:3]}:00"
+            event = await shootproof.call(g, "POST", f"/brand/{brand}/event", body=wanted)
+            if event.get("id") in (None, ""):
+                raise shootproof.ShootProofError("ShootProof didn't say which gallery it made.")
+            if not _href(event, "client"):   # some answers are brief: ask for the whole gallery
+                event = {**event, **(await shootproof.call(g, "GET", f"/brand/{brand}/event/{event['id']}"))}
+            link = _href(event, "client")
+            if not link:
+                raise shootproof.ShootProofError("ShootProof made the gallery but didn't say where customers open it.")
+            if str(event.get("contactId") or (event.get("contact") or {}).get("id") or "") != contact:
+                await _attach(g, brand, str(event["id"]), contact)
+        except shootproof.ShootProofError as exc:
+            await _undo(g, state["brand"]["id"], event)
+            raise _refuse(exc, "The gallery wasn't made.")
+        try:
+            saved = await galleries.attach(
+                g, booking_id, {"client_id": client_id, "title": body.get("title"), "expires_on": expires}, user,
+                trusted_url=link, advance=False,
+                extra={"shootproof": {"event_id": str(event["id"]), "brand_id": brand, "contact_id": contact, "status": OFF,
+                                      "admin_url": _href(event, "client-admin"), "price_sheet_id": (sheet or {}).get("id"),
+                                      "price_sheet_name": (sheet or {}).get("name") or ""}})
+        except Exception:
+            await _undo(g, brand, event)   # nothing here points at it, so it would be lost in ShootProof
+            raise
+    return {**saved, "made": {"again": False, "for_sale": bool(sheet), "price_sheet": (sheet or {}).get("name") or ""}}
+
+
+async def _attach(g: dict, brand: str, event_id: str, contact: str) -> None:
+    """Attach the customer to the gallery when ShootProof's answer doesn't show them on it. The gallery was
+    made naming them, so this is a second way to the same end: it never undoes a gallery that was made.
+    (A 409 here means "Event already has a contact": they are attached.)"""
+    try:
+        await shootproof.call(g, "PUT", f"/brand/{brand}/event/{event_id}/contact/{contact}")
+    except shootproof.ShootProofError as exc:
+        if "409" not in str(exc):
+            _log.warning("shootproof: gallery %s was made, but the customer may not be attached to it: %s", event_id, exc)
+
+
+async def _undo(g: dict, brand: str, event: Dict[str, Any]) -> None:
+    """Take back a gallery that was made in ShootProof but could not be finished. Never raises."""
+    if not isinstance(event, dict) or event.get("id") in (None, ""):
+        return
+    try:
+        await shootproof.call(g, "DELETE", f"/brand/{brand}/event/{event['id']}")
+    except shootproof.ShootProofError as exc:
+        _log.error("shootproof: gallery %s was made but not finished, and could not be removed again: %s", event.get("id"), exc)
+
+
+# ───────────────────────────────────────────── delivering it
+
+async def switch_on(g: dict, gallery: dict) -> None:
+    """Make a ShootProof gallery openable by its customer. Called just before
+    a gallery is delivered here. Does nothing for a pasted gallery. Raises
+    HTTPException (and so stops the delivery) when ShootProof can't do it."""
+    sp = gallery.get("shootproof") if isinstance(gallery.get("shootproof"), dict) else None
+    if not sp or not sp.get("event_id"):
+        return
+    path = f"/brand/{sp.get('brand_id')}/event/{sp['event_id']}"
+    try:
+        event = await shootproof.call(g, "GET", path)
+        if event.get("eventStatus") == "archived":
+            raise HTTPException(status_code=409, detail="This gallery is archived in ShootProof, so customers can't open it. Un-archive it there, then deliver it.")
+        if photos_in(event) == 0:
+            raise HTTPException(status_code=409, detail="This gallery has no photos in ShootProof yet. Upload them there first, then deliver it.")
+        if event.get("eventStatus") != ON:
+            # Its own name and date go back with the new status, so nothing changed in ShootProof is undone.
+            await shootproof.call(g, "PATCH", path, body={"type": "event", "name": event.get("name"), "eventDate": event.get("eventDate"),
+                                                          "eventStatus": ON})
+    except shootproof.ShootProofError as exc:
+        raise _refuse(exc, "The gallery couldn't be switched on in ShootProof, so it was not delivered.")
+    await g["db"].photo_galleries.update_one({"id": gallery["id"]}, {"$set": {"shootproof.status": ON, "shootproof.switched_on_at": g["now_iso"]()}})
+
+
+def photos_in(event: Any) -> Optional[int]:
+    try:
+        return int((event or {}).get("photosCount"))
+    except (TypeError, ValueError):
+        return None
+
+
+async def photo_count(g: dict, gallery: dict) -> Optional[int]:
+    """How many photos the gallery has in ShootProof right now, or None when
+    that can't be told (a pasted gallery, not connected, ShootProof unreachable)."""
+    sp = gallery.get("shootproof") if isinstance(gallery.get("shootproof"), dict) else None
+    if not sp or not sp.get("event_id"):
+        return None
+    try:
+        return photos_in(await shootproof.call(g, "GET", f"/brand/{sp.get('brand_id')}/event/{sp['event_id']}"))
+    except shootproof.ShootProofError:
+        return None
+
+
+def host_of(url: str) -> str:
+    try:
+        return (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return ""

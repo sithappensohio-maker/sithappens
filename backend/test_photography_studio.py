@@ -523,6 +523,8 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
         ("POST", "/api/admin/photography/shootproof/connect"): "photo_shootproof_connect_started",
         ("POST", "/api/admin/photography/shootproof/disconnect"): "photo_shootproof_disconnected",
         ("PUT", "/api/admin/photography/shootproof/brand"): "photo_shootproof_studio_chosen",
+        ("PUT", "/api/admin/photography/shootproof/price-sheet"): "photo_shootproof_prices_chosen",
+        ("POST", f"/api/admin/photography/sessions/{sid}/galleries/shootproof"): "photo_gallery_made_in_shootproof",
     }
     for (method, path), action in named.items():
         assert server._audit_action_for(method, path) == action, path

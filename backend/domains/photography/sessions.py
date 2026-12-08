@@ -372,6 +372,11 @@ async def move_forward(g: dict, bookings: List[dict], stage: str, user: Optional
     await _write(g, bookings, changes, _event(g, user, kind, detail_), cfg)
 
 
+async def note(g: dict, bookings: List[dict], user: Optional[dict], kind: str, detail_: Optional[dict] = None) -> None:
+    """Record something that happened to a session in its history, without moving it."""
+    await _write(g, bookings, {}, _event(g, user, kind, detail_), await studio_settings.live_config(g))
+
+
 async def gallery_taken_away(g: dict, bookings: List[dict], user: Optional[dict], kind: str,
                              detail_: Optional[dict] = None) -> None:
     """Record a gallery being unpublished or removed, and step the session

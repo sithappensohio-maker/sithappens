@@ -28,6 +28,7 @@ import io
 import uuid
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
@@ -82,6 +83,11 @@ def staff_view(gallery: dict, *, today: str, with_link: bool) -> dict:
     out["expired"] = expired(gallery, today)
     out["cover_image"] = gallery.get("cover_image")
     out["provider_label"] = providers.label(gallery.get("provider"))   # the gallery site's name: "ShootProof", "Pixieset"
+    made = gallery.get("shootproof") if isinstance(gallery.get("shootproof"), dict) else None
+    # Made in ShootProof by this app (not pasted): whether it is switched on there yet, and what it sells from.
+    out["shootproof"] = ({"status": made.get("status") or "", "price_sheet_name": made.get("price_sheet_name") or "",
+                          "for_sale": bool(made.get("price_sheet_id")),
+                          **({"admin_url": made.get("admin_url") or ""} if with_link else {})} if made else None)
     if with_link:
         out["url"] = gallery.get("url")
         out["gallery_pin"] = gallery.get("gallery_pin") or ""
@@ -165,11 +171,9 @@ async def for_session(g: dict, booking_id: str, *, with_link: bool) -> List[dict
     return await _staff_views(g, rows, with_link=with_link)
 
 
-async def attach(g: dict, booking_id: str, body: dict, user: dict) -> dict:
-    """Add a gallery's link to a session. It stays a draft, unseen by the
-    customer, until it is published."""
+async def check_can_attach(g: dict, bookings: List[dict]) -> None:
+    """Whether this session can be given another gallery. Raises the reason when it can't."""
     db = g["db"]
-    bookings = await sessions.session_bookings(g, booking_id)
     cfg = await studio_settings.live_config(g)
     key = sessions.key_of(bookings[0])
     row = await db.photo_sessions.find_one({"session_key": key}, {"_id": 0, "stage": 1})
@@ -180,14 +184,37 @@ async def attach(g: dict, booking_id: str, body: dict, user: dict) -> dict:
         raise HTTPException(status_code=409, detail="This booking is still waiting to be confirmed. Confirm it first.")
     if await db.photo_galleries.count_documents({"session_key": key}) >= MAX_PER_SESSION:
         raise HTTPException(status_code=409, detail=f"A session can have up to {MAX_PER_SESSION} galleries.")
+
+
+async def attach(g: dict, booking_id: str, body: dict, user: dict, *, trusted_url: Optional[str] = None,
+                 advance: bool = True, extra: Optional[dict] = None) -> dict:
+    """Add a gallery's link to a session. It stays a draft, unseen by the
+    customer, until it is published.
+
+    The three keyword arguments are for a gallery the app made in ShootProof
+    itself (shootproof_galleries.py), never for anything a screen sends:
+    `trusted_url` is the link ShootProof's own answer gave (so it is not held
+    to the owner's list of gallery sites, which a custom gallery address
+    might not be on); `advance=False` because the photos are not in it yet;
+    `extra` is what ties it to its ShootProof gallery."""
+    db = g["db"]
+    bookings = await sessions.session_bookings(g, booking_id)
+    cfg = await studio_settings.live_config(g)
+    key = sessions.key_of(bookings[0])
+    await check_can_attach(g, bookings)
     lead = sessions.lead_of(bookings)
     session_clients = [b.get("client_id") for b in bookings if b.get("client_id")]
     client_id = str(body.get("client_id") or "").strip() or lead.get("client_id")
     if not client_id or client_id not in session_clients:
         raise HTTPException(status_code=400, detail="Choose a customer who is part of this session.")
     # Which site the gallery is on is read from its link (providers.for_link).
-    url = providers.get().clean_link(body.get("gallery_link"), cfg["gallery_domains"])
-    provider = providers.for_link(url)
+    if trusted_url:
+        own = (urlsplit(trusted_url).hostname or "").lower()
+        url = providers.get().clean_link(trusted_url, [own])   # still https, still a plain address
+        provider = providers.SHOOTPROOF
+    else:
+        url = providers.get().clean_link(body.get("gallery_link"), cfg["gallery_domains"])
+        provider = providers.for_link(url)
     now = g["now_iso"]()
     dogs = ", ".join(b.get("dog_name") or "" for b in bookings if b.get("client_id") == client_id and b.get("dog_name"))
     gallery = {
@@ -200,10 +227,14 @@ async def attach(g: dict, booking_id: str, body: dict, user: dict) -> dict:
         "expires_on": _clean_expiry(body.get("expires_on")),
         "status": "draft", "published_at": None, "published_by": None, "delivered_at": None, "unpublished_at": None,
         "created_at": now, "created_by": _who(user), "updated_at": now,
+        **(extra or {}),
     }
     await db.photo_galleries.insert_one(dict(gallery))
-    await sessions.move_forward(g, bookings, "gallery_uploaded", user, "gallery_attached",
-                                {"gallery_id": gallery["id"], "title": gallery["title"]})
+    if advance:
+        await sessions.move_forward(g, bookings, "gallery_uploaded", user, "gallery_attached",
+                                    {"gallery_id": gallery["id"], "title": gallery["title"]})
+    else:   # made empty in ShootProof: noted on the session, but its photos are not uploaded yet
+        await sessions.note(g, bookings, user, "gallery_attached", {"gallery_id": gallery["id"], "title": gallery["title"]})
     return await _staff_one(g, gallery)
 
 
@@ -252,6 +283,10 @@ async def publish(g: dict, gallery_id: str, user: dict) -> dict:
         bookings = await _session_of(g, gallery)
         if not sessions.live_of(bookings):
             raise HTTPException(status_code=409, detail="This session was cancelled or missed, so its gallery can't be published.")
+        # A gallery the app made in ShootProof is switched off until now. It is switched on first:
+        # if that can't be done, the customer is not shown (or emailed) a gallery they can't open.
+        from domains.photography import shootproof_galleries   # late: it imports this module
+        await shootproof_galleries.switch_on(g, gallery)
         now = g["now_iso"]()
         changes = {"status": "published", "published_at": now, "published_by": _who(user),
                    "delivered_at": gallery.get("delivered_at") or now, "unpublished_at": None, "updated_at": now}

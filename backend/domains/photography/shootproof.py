@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -185,7 +186,16 @@ def _problem(resp: httpx.Response) -> str:
         return ""
     if not isinstance(body, dict):
         return ""
-    return str(body.get("detail") or body.get("error_description") or body.get("title") or body.get("error") or "")[:240]
+    said = str(body.get("detail") or body.get("error_description") or body.get("title") or body.get("error") or "")[:240]
+    # `info` is where ShootProof says WHICH part of a request it didn't accept. It is the only clue to a
+    # refusal nobody here can look up (their support answers no API questions), so it is shown, kept short.
+    info = body.get("info")
+    if isinstance(info, (dict, list)) and info:
+        try:
+            said = f"{said} Details: {json.dumps(info, default=str)[:200]}".strip()
+        except (TypeError, ValueError):
+            pass
+    return said
 
 
 # ───────────────────────────────────────────── connecting
@@ -366,7 +376,7 @@ async def call(g: dict, method: str, path: str, *, params: Optional[dict] = None
         raise ShootProofError("ShootProof refused this app's access.", reconnect=True)
     if resp.status_code >= 300:
         why = _problem(resp)
-        _log.warning("shootproof: %s %s refused %s %s", method, path, resp.status_code, resp.text[:300])
+        _log.warning("shootproof: %s %s refused %s %s", method, path, resp.status_code, resp.text[:1000])
         raise ShootProofError(f"ShootProof wouldn't do that (error {resp.status_code}{': ' + why if why else ''}).")
     if not resp.content:
         return {}
