@@ -30881,6 +30881,7 @@ BACKUP_EXCLUDED = {
     "shop_events": "Shop analytics funnel that deletes itself after 180 days; Shop revenue lives on shop_orders",
     "restore_jobs": "the restore system's own job history and one-at-a-time lock",
     "video_meet_connection": "the key to the owner's Google account for making Meet links: a secret, sealed with this server's own key, so a copy in a backup file would be a leak and unreadable anywhere else. Reconnect Google after a restore.",
+    "photo_shootproof_connection": "the keys to the owner's ShootProof account: secrets, sealed with this server's own key, so a copy in a backup file would be a leak and unreadable anywhere else. Connect ShootProof again after a restore.",
 }
 # Collections whose primary key is a string `_id` (no separate `id` field).
 # These get special handling during export (we preserve `_id`) and restore
@@ -62010,7 +62011,7 @@ globals().update(register_video_session_routes(api=api, server_globals=globals()
 # production status, customers' gallery links, Pixieset sales (domains/photography).
 from domains.photography.routes import (  # noqa: E402,F401
     PhotoChecklistIn, PhotoClientCancelIn, PhotoDeadlineIn, PhotoExternalSaleIn, PhotoGalleryEditIn, PhotoGalleryIn, PhotoMoveIn,
-    PhotoNotesIn, PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
+    PhotoNotesIn, PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoShootProofBrandIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
 )
 globals().update(register_photography_routes(api=api, server_globals=globals()))
 
