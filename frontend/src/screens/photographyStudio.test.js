@@ -500,6 +500,35 @@ test("staff pay a session with the customer's photo session credit, and a sessio
   expect(eventWords({ kind: "fee_credit_returned", detail: { why: "The session was cancelled" } })).toEqual(["Photo session credit given back", ": The session was cancelled"]);
 });
 
+test("coming back from ShootProof's sign-in says how it went, opens Settings and tidies the address", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear(); toast.error.mockClear();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...rest) => (url === "/admin/photography/shootproof"
+    ? Promise.resolve({ data: { configured: true, connected: true, account: "studio@example.test", brand: { id: "500", name: "Sit Happens Photography" }, brands: [] } })
+    : base(url, ...rest)));
+  window.history.pushState({}, "", "/admin/photography?shootproof=connected");
+  let studio = await open(ALL);
+  expect(toast.success).toHaveBeenCalledWith("ShootProof connected.");
+  expect(q("photo-studio-section-settings")).not.toBeNull();          // Settings is open, where the result shows
+  expect(q("shootproof-connected").textContent).toMatch(/Connected as studio@example\.test/);
+  expect(window.location.search).toBe("");                             // a refresh must not say it again
+  studio.close();
+
+  window.history.pushState({}, "", "/admin/photography?shootproof=failed&why=You%20didn%27t%20allow%20it%20on%20ShootProof%27s%20screen%2C%20so%20nothing%20was%20connected.");
+  studio = await open(ALL);
+  expect(toast.error).toHaveBeenCalledWith("You didn't allow it on ShootProof's screen, so nothing was connected.", expect.anything());
+  expect(window.location.search).toBe("");
+  studio.close();
+
+  // Opened the ordinary way: it starts on the Overview and says nothing.
+  toast.success.mockClear(); toast.error.mockClear();
+  studio = await open(ALL);
+  expect(q("photo-studio-section-overview")).not.toBeNull();
+  expect(toast.success).not.toHaveBeenCalled();
+  studio.close();
+});
+
 test("the shapes sent for a session type and the sums shown for an order", () => {
   const form = blankSessionType();
   form.name = "  Studio  "; form.photo.included_pets = 5; form.photo.max_pets = 2; form.photo.gallery_delivery_days = "10";

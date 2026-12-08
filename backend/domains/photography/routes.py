@@ -17,13 +17,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import List, Optional
 
+from urllib.parse import urlencode
+
 from fastapi import Depends, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from domains.photography import (
     catalog, change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
-    questionnaire, report, session_credit, sessions, studio_settings,
+    questionnaire, report, session_credit, sessions, shootproof, studio_settings,
 )
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
@@ -96,6 +98,10 @@ class PhotoExternalSaleIn(BaseModel):
     # The gallery site the order was placed on ("shootproof", "pixieset"). Left out: a new order is on
     # the studio's current site, and an order being edited keeps the one it has.
     provider: Optional[str] = Field(default=None, max_length=20)
+
+
+class PhotoShootProofBrandIn(BaseModel):
+    brand_id: str = Field(min_length=1, max_length=64)
 
 
 class PhotoStudioSettingsIn(BaseModel):
@@ -429,6 +435,64 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_cover_remove(service_id: str, user: dict = Depends(settings_staff)):
         return await public_page.remove_cover(g, service_id)
 
+    # ------------------------------------------------------ the ShootProof connection (shootproof.py)
+
+    def _owner_only(user: dict) -> None:
+        # Connecting hands this app lasting access to the owner's ShootProof
+        # account, so it is the owner's login only, whatever a staff member's
+        # permissions say.
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only the owner's login can connect or disconnect ShootProof.")
+
+    @api.get("/admin/photography/shootproof")
+    async def admin_photo_shootproof(user: dict = Depends(settings_staff)):
+        """Whether ShootProof is connected, as which account, and for which studio. Never a key."""
+        return await shootproof.status(g)
+
+    @api.post("/admin/photography/shootproof/connect")
+    async def admin_photo_shootproof_connect(user: dict = Depends(settings_staff)):
+        """Where to send the owner's browser so ShootProof can ask them to allow this app."""
+        _owner_only(user)
+        return {"url": shootproof.connect_url(g, user)}
+
+    @api.post("/admin/photography/shootproof/check")
+    async def admin_photo_shootproof_check(user: dict = Depends(settings_staff)):
+        """Ask ShootProof whose account this is and which studios it can use: the test that the connection works."""
+        _owner_only(user)
+        try:
+            return await shootproof.check(g)
+        except shootproof.ShootProofError as exc:
+            if not exc.reconnect:   # a reconnect error already wrote its own note
+                await shootproof._note_error(g, str(exc), broken=False)
+            return await shootproof.status(g)
+
+    @api.put("/admin/photography/shootproof/brand")
+    async def admin_photo_shootproof_brand(body: PhotoShootProofBrandIn, user: dict = Depends(settings_staff)):
+        """Which of the account's studios this app works with (only asked when there is more than one)."""
+        _owner_only(user)
+        return await shootproof.choose_brand(g, body.brand_id)
+
+    @api.post("/admin/photography/shootproof/disconnect")
+    async def admin_photo_shootproof_disconnect(user: dict = Depends(settings_staff)):
+        _owner_only(user)
+        return await shootproof.disconnect(g)
+
+    @api.get("/photography/shootproof/callback")
+    async def photo_shootproof_callback(code: str = Query(default=""), state: str = Query(default=""),
+                                        error: str = Query(default="")):
+        """ShootProof sends the owner's browser back here. No login is sent
+        with a redirect, so the signed `state` is what proves who started it.
+        Always ends on the Photography Studio's Settings, which says how it went."""
+        back = f"{shootproof.app_url()}/admin/photography"
+        if error or not code:
+            why = "You didn't allow it on ShootProof's screen, so nothing was connected." if error == "access_denied"                 else "ShootProof didn't finish the sign-in. Please press Connect again."
+            return RedirectResponse(f"{back}?{urlencode({'shootproof': 'failed', 'why': why})}", status_code=303)
+        try:
+            await shootproof.finish_connect(g, code=code, state=state)
+        except shootproof.ShootProofError as exc:
+            return RedirectResponse(f"{back}?{urlencode({'shootproof': 'failed', 'why': str(exc)})}", status_code=303)
+        return RedirectResponse(f"{back}?shootproof=connected", status_code=303)
+
     # ------------------------------------------------------ the standard session types
 
     @api.get("/admin/photography/catalog")
@@ -485,6 +549,9 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_cover_remove": admin_photo_cover_remove, "admin_photo_cover_focus": admin_photo_cover_focus,
         "admin_photo_catalog": admin_photo_catalog, "admin_photo_catalog_add": admin_photo_catalog_add,
         "admin_photo_fee_credit": admin_photo_fee_credit, "portal_photo_fee_credit": portal_photo_fee_credit,
+        "admin_photo_shootproof": admin_photo_shootproof, "admin_photo_shootproof_connect": admin_photo_shootproof_connect,
+        "admin_photo_shootproof_check": admin_photo_shootproof_check, "admin_photo_shootproof_brand": admin_photo_shootproof_brand,
+        "admin_photo_shootproof_disconnect": admin_photo_shootproof_disconnect, "photo_shootproof_callback": photo_shootproof_callback,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,

@@ -19,6 +19,7 @@ ACTIONS = (
     "photo_external_sale_recorded", "photo_external_sale_edited", "photo_external_sale_deleted",
     "photo_settings_changed", "photo_service_cover_changed", "photo_service_cover_removed",
     "photo_session_types_added",
+    "photo_shootproof_connect_started", "photo_shootproof_disconnected", "photo_shootproof_studio_chosen",
 )
 
 
@@ -69,6 +70,10 @@ def action_for(method: str, path: str) -> Optional[str]:
         return "photo_service_cover_removed" if method == "DELETE" else "photo_service_cover_changed"
     if tail.startswith("catalog"):
         return "photo_session_types_added"
+    if tail.startswith("shootproof"):
+        # (Pressing Connect only opens ShootProof's page. Whether it ended up connected is on the Settings screen.)
+        return {"shootproof/connect": "photo_shootproof_connect_started", "shootproof/disconnect": "photo_shootproof_disconnected",
+                "shootproof/brand": "photo_shootproof_studio_chosen"}.get(tail)
     if tail.startswith("settings"):
         return "photo_settings_changed"
     return None

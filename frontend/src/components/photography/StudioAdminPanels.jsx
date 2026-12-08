@@ -12,6 +12,7 @@ import AdminSection from "../admin/AdminSection";
 import AdminTable from "../admin/AdminTable";
 import AdminMobileCard from "../admin/AdminMobileCard";
 import CoverFocusPicker from "./CoverFocusPicker";
+import ShootProofConnect from "./ShootProofConnect";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
@@ -478,6 +479,7 @@ export function StudioSettings() {
   return (
     <AdminSection title="Studio settings" icon="fa-sliders" accent="cyan" testid="photo-studio-settings">
       <div className="space-y-4 max-w-2xl">
+        <ShootProofConnect />
         <Field label="Gallery site shortcut" hint="Where the “Open ShootProof” button on the Overview goes. Your sign-in for it is never stored here.">
           <input className={FIELD} value={form.dashboard_url} maxLength={500} placeholder="https://studio.shootproof.com/" onChange={(e) => setForm((f) => ({ ...f, dashboard_url: e.target.value }))} data-testid="photo-settings-dashboard" /></Field>
         <Field label="Your gallery sites" hint="One per line. A gallery link is only accepted when it is on one of these, e.g. gallery.yourstudio.com. ShootProof links are always accepted; keep pixieset.com while older galleries are still there.">

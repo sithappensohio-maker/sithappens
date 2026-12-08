@@ -520,6 +520,9 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
         ("PUT", f"/api/admin/photography/services/{sid}/cover/focus"): "photo_service_cover_changed",
         ("POST", f"/api/admin/photography/sessions/{sid}/fee/credit"): "photo_fee_credit_used",
         ("POST", "/api/admin/photography/catalog"): "photo_session_types_added",
+        ("POST", "/api/admin/photography/shootproof/connect"): "photo_shootproof_connect_started",
+        ("POST", "/api/admin/photography/shootproof/disconnect"): "photo_shootproof_disconnected",
+        ("PUT", "/api/admin/photography/shootproof/brand"): "photo_shootproof_studio_chosen",
     }
     for (method, path), action in named.items():
         assert server._audit_action_for(method, path) == action, path

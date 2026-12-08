@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { api, formatErr } from "../lib/api";
 import { addDaysISO, todayISO } from "../lib/date";
 import { clientNames, feeBadge, gallerySiteName, money, petNames, statusTone, whenLabel } from "../lib/photoStudio";
@@ -210,6 +211,19 @@ export default function PhotographyStudio({ can = () => false, onNewSession = ()
   const [openId, setOpenId] = useState(null);   // the booking whose session page is open
   const [refresh, setRefresh] = useState(0);    // bumped when a session changes, so every list re-reads
   const current = tabs.some((t) => t.key === section) ? section : "overview";
+
+  // Back from ShootProof's sign-in (Settings → Connect ShootProof): the server sends the
+  // browser here with how it went. Say so once, open Settings so the owner sees the
+  // result, and take the note off the address.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("shootproof");
+    if (!outcome) return;
+    if (outcome === "connected") toast.success("ShootProof connected.");
+    else toast.error(params.get("why") || "ShootProof wasn't connected. Please try again.", { duration: 12000 });
+    setSection("settings");
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
 
   return (
     <div className="space-y-4" data-testid="photography-studio">
