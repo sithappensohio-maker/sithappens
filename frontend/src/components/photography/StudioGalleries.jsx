@@ -117,6 +117,9 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
   const galleries = session.galleries || [];
   const clients = session.clients || [];
   const nameOf = (id) => (clients.find((c) => c.client_id === id) || {}).client_name || "";
+  // ShootProof is connected and a studio is chosen: the app can make the gallery there itself.
+  const sp = session.shootproof || {};
+  const [makeFor, setMakeFor] = useState("");        // a shared session: whose gallery to make ("" = not asking)
 
   /** One change to one gallery; then re-read the session so its status and history follow. */
   const act = async (label, call, done) => {
@@ -155,6 +158,19 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
     if (!Object.keys(changed).length) { setEditing(""); return; }
     if (await act("save", () => api.put(at(g), changed), "Gallery saved.")) setEditing("");
   };
+  /** Make the gallery in ShootProof for one customer of the session. It arrives here as a draft. */
+  const makeInShootProof = async (clientId) => {
+    const who = nameOf(clientId) || "this customer";
+    const prices = sp.for_sale ? `It will be for sale with your "${sp.price_sheet_name}" price sheet.`
+      : "No price sheet is chosen in Settings, so it will be for viewing only until you add one in ShootProof.";
+    if (!(await confirm({ title: `Make a ShootProof gallery for ${who}?`, tone: "info", confirmText: "Make the gallery",
+      body: `A private gallery is made in your ShootProof account and ${who} is attached to it. ${prices} It stays switched off, and ${who} is told nothing, until you deliver it here.` }))) return;
+    const body = clients.length > 1 ? { client_id: clientId } : {};
+    const ok = await act("make", () => api.post(`/admin/photography/sessions/${bookingId}/galleries/shootproof`, body),
+      (d) => (d?.made?.again ? "That gallery was already made. It is in the list below." : "Gallery made in ShootProof. Upload the photos there, then deliver it here."));
+    if (ok) setMakeFor("");
+  };
+  const startMaking = () => (clients.length > 1 ? setMakeFor(clients[0]?.client_id || "") : makeInShootProof(clients[0]?.client_id || ""));
   const publishAndNotify = (g) => act(`deliver-${g.id}`, () => api.post(`${at(g)}/deliver`), deliveredWords);
   const publishQuietly = (g) => act(`publish-${g.id}`, () => api.post(`${at(g)}/publish`), "Published. No email was sent.");
   const email = (g) => act(`notify-${g.id}`, () => api.post(`${at(g)}/notify`, { resend: false }), (d) => (d?.notification?.state === "queued" ? "The email is waiting to send." : "The customer has been emailed."));
@@ -179,14 +195,42 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-[12px] font-black uppercase tracking-widest text-shTextMuted">Galleries</h3>
         {canEdit && !closed && editing !== "new" && (
-          <button type="button" className="text-[13px] font-bold underline text-shText min-h-[44px]" onClick={() => setEditing("new")} data-testid="photo-gallery-add">
-            <i className="fas fa-plus mr-1" />Add a gallery
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {sp.ready && !makeFor && galleries.length === 0 && (
+              <PremiumButton variant="orange" type="button" disabled={!!busy} onClick={startMaking} data-testid="photo-gallery-make">
+                <i className={`fas ${busy === "make" ? "fa-spinner fa-spin" : "fa-wand-magic-sparkles"}`} /> {busy === "make" ? "Making it…" : "Create ShootProof gallery"}
+              </PremiumButton>
+            )}
+            {/* Once the session has a gallery, making another is still there but no longer the loud button. */}
+            {sp.ready && !makeFor && galleries.length > 0 && (
+              <button type="button" className="text-[13px] font-bold underline text-shText min-h-[44px]" disabled={!!busy} onClick={startMaking} data-testid="photo-gallery-make">
+                <i className={`fas ${busy === "make" ? "fa-spinner fa-spin" : "fa-plus"} mr-1`} />{busy === "make" ? "Making it…" : "Create another ShootProof gallery"}
+              </button>
+            )}
+            <button type="button" className="text-[13px] font-bold underline text-shText min-h-[44px]" onClick={() => setEditing("new")} data-testid="photo-gallery-add">
+              <i className="fas fa-plus mr-1" />{sp.ready ? "Paste a link instead" : "Add a gallery"}
+            </button>
+          </div>
         )}
       </div>
+      {makeFor && (
+        <div className="rounded-lg border border-shBorder p-3 space-y-3" data-testid="photo-gallery-make-for">
+          <label className={LABEL}>Whose gallery is it?
+            <select value={makeFor} onChange={(e) => setMakeFor(e.target.value)} className={`${FIELD} mt-1 font-normal`} data-testid="photo-gallery-make-client">
+              {clients.map((c) => <option key={c.client_id} value={c.client_id}>{c.client_name}</option>)}
+            </select>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <PremiumButton variant="orange" type="button" disabled={!!busy} onClick={() => makeInShootProof(makeFor)} data-testid="photo-gallery-make-go">Create ShootProof gallery</PremiumButton>
+            <PremiumButton variant="ghost" type="button" onClick={() => setMakeFor("")}>Cancel</PremiumButton>
+          </div>
+        </div>
+      )}
       {galleries.length === 0 && editing !== "new" && (
         <p className="text-[14px] text-shTextMuted">
-          {canEdit ? "No gallery yet. When the photos are in ShootProof, add the gallery's link here." : "No gallery yet."}
+          {!canEdit ? "No gallery yet."
+            : sp.ready ? "No gallery yet. Create one in ShootProof, upload the photos there, then deliver it here."
+              : "No gallery yet. When the photos are in ShootProof, add the gallery's link here."}
         </p>
       )}
 
@@ -220,11 +264,24 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
                 <i className={`fas ${note.tone === "ok" ? "fa-envelope-circle-check" : note.tone === "wait" ? "fa-clock" : "fa-envelope"} mr-2`} />{note.text}
               </p>
             )}
+            {g.shootproof && (
+              <p className="text-[13px] text-shTextMuted" data-testid="photo-gallery-shootproof">
+                <i className="fas fa-wand-magic-sparkles mr-2" />Made in ShootProof ·{" "}
+                {g.shootproof.status === "active" ? "switched on there" : "switched off there until you deliver it"} ·{" "}
+                {g.shootproof.for_sale ? `for sale with "${g.shootproof.price_sheet_name}"` : "for viewing only (no price sheet)"}
+              </p>
+            )}
             {!published && !g.expired && canEdit && <p className="text-[13px] text-shTextMuted">The customer can't see this yet.</p>}
             {g.expired && canEdit && <p className="text-[13px] text-shOrange font-bold">The closing date has passed, so the customer can't open it. Edit the date to open it again.</p>}
 
             {canEdit && (
               <div className="flex flex-wrap gap-2">
+                {g.shootproof?.admin_url && (
+                  <a href={g.shootproof.admin_url} target="_blank" rel="noopener noreferrer" data-testid="photo-gallery-upload"
+                     className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-md border border-shBorder text-[14px] font-bold text-shText hover:border-shPrimary">
+                    <i className="fas fa-cloud-arrow-up" /> Upload photos in ShootProof
+                  </a>
+                )}
                 {g.url && (
                   <a href={g.url} target="_blank" rel="noopener noreferrer" data-testid="photo-gallery-preview"
                      className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-md border border-shBorder text-[14px] font-bold text-shText hover:border-shPrimary">

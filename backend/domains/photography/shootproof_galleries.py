@@ -68,6 +68,12 @@ def _href(resource: Any, relation: str) -> str:
     return href if href.startswith("https://") else ""
 
 
+def _sp_id(value: Any) -> Any:
+    """An id as ShootProof sends them: a number. They are kept here as text; a body that names one sends it back as a number."""
+    text = str(value if value is not None else "")
+    return int(text) if text.isdigit() else value
+
+
 # ───────────────────────────────────────────── prices
 
 async def price_sheets(g: dict) -> List[dict]:
@@ -180,9 +186,9 @@ async def create_for_session(g: dict, booking_id: str, body: dict, user: dict) -
             contact = await _contact_id(g, brand, client)
             wanted: Dict[str, Any] = {
                 "type": "event", "name": _event_name(bookings, client_id, str(client.get("name") or "")),
-                "eventDate": _event_date(g, bookings), "eventAccessLevel": ACCESS_LEVEL, "eventStatus": OFF, "contactId": contact,
+                "eventDate": _event_date(g, bookings), "eventAccessLevel": ACCESS_LEVEL, "eventStatus": OFF, "contactId": _sp_id(contact),
                 # No price sheet = ShootProof turns the gallery's shopping cart off.
-                "priceSheetId": sheet["id"] if sheet else None}
+                "priceSheetId": _sp_id(sheet["id"]) if sheet else None}
             if expires:
                 wanted["expirationDate"] = f"{expires}T23:59:59{datetime.now(g['BUSINESS_TZ']).strftime('%z')[:3]}:00"
             event = await shootproof.call(g, "POST", f"/brand/{brand}/event", body=wanted)
@@ -212,11 +218,14 @@ async def create_for_session(g: dict, booking_id: str, body: dict, user: dict) -
 
 
 async def _attach(g: dict, brand: str, event_id: str, contact: str) -> None:
+    """Attach the customer to the gallery when ShootProof's answer doesn't show them on it. The gallery was
+    made naming them, so this is a second way to the same end: it never undoes a gallery that was made.
+    (A 409 here means "Event already has a contact": they are attached.)"""
     try:
-        await shootproof.call(g, "PUT", f"/brand/{brand}/event/{event_id}/contact/{contact}", body={"type": "event-contact"})
+        await shootproof.call(g, "PUT", f"/brand/{brand}/event/{event_id}/contact/{contact}")
     except shootproof.ShootProofError as exc:
-        if "error 409" not in str(exc):   # 409 = "Event already has a contact": it is attached
-            raise
+        if "409" not in str(exc):
+            _log.warning("shootproof: gallery %s was made, but the customer may not be attached to it: %s", event_id, exc)
 
 
 async def _undo(g: dict, brand: str, event: Dict[str, Any]) -> None:

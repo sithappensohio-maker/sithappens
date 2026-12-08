@@ -25,9 +25,10 @@ const said = (e, fallback) => formatErr(e.response?.data?.detail) || fallback;
  * Connecting leaves this page for ShootProof's own sign-in and comes back to
  * the Photography Studio, which says how it went.
  *
- * Being connected changes nothing by itself yet: galleries are still added
- * by pasting their link. It is what making galleries and reading orders
- * automatically will be built on.
+ * Connected, staff can make a session's gallery in ShootProof from the
+ * session's page (StudioGalleries, "Create ShootProof gallery"). The price
+ * sheet chosen here is what those galleries are for sale with. Pasting a
+ * link still works, connected or not.
  */
 export default function ShootProofConnect() {
   const confirm = useConfirm();
@@ -72,6 +73,19 @@ export default function ShootProofConnect() {
     toast.success(`Working with ${data.brand?.name || "that studio"}.`);
   }, "That studio wasn't saved. Please try again.");
 
+  // Which of the studio's ShootProof price sheets a new gallery is for sale with. The list is read
+  // from ShootProof when the owner opens it, not on every visit to Settings.
+  const [sheets, setSheets] = useState(null);
+  const loadSheets = () => press("sheets", async () => {
+    const { data } = await api.get("/admin/photography/shootproof/price-sheets");
+    setSheets(data?.price_sheets || []);
+  }, "Your price sheets couldn't be read. Please try again.");
+  const chooseSheet = (id) => press("sheet", async () => {
+    const { data } = await api.put("/admin/photography/shootproof/price-sheet", { price_sheet_id: id || null });
+    setSp(data);
+    toast.success(data.price_sheet ? `New galleries will be for sale with "${data.price_sheet.name}".` : "New galleries will be for viewing only.");
+  }, "That wasn't saved. Please try again.");
+
   const disconnect = async () => {
     if (!(await confirm({ title: "Disconnect ShootProof?", confirmText: "Disconnect", cancelText: "Keep it", tone: "warning",
       body: "This app forgets its access to your ShootProof account. Nothing in ShootProof is changed or removed, and galleries already added here keep working: they are links." }))) return;
@@ -102,8 +116,8 @@ export default function ShootProofConnect() {
     <div className="rounded-md border border-shBorder p-3" data-testid="shootproof">
       <p className={LABEL}>ShootProof connection</p>
       <p className="text-[13px] text-shTextMuted mt-1">
-        Connect your ShootProof account so this app can work with it for you. For now galleries are still added by pasting their
-        link; making a session&apos;s gallery and bringing in orders automatically will use this connection.
+        Connect your ShootProof account so this app can make a session&apos;s gallery there for you (the Create ShootProof gallery
+        button on a session&apos;s page). Bringing in orders automatically will use this connection too. Pasting a link still works.
       </p>
 
       {sp.connected && (
@@ -122,6 +136,26 @@ export default function ShootProofConnect() {
             </label>
           )}
           {!sp.brand && brands.length === 0 && <p className="text-[14px] text-shText" data-testid="shootproof-no-brand">Your studio&apos;s details haven&apos;t been read yet. Press Check the connection.</p>}
+          {sp.brand && (
+            <div data-testid="shootproof-prices">
+              <p className="text-[14px] text-shText">
+                Prices for new galleries: <span className="font-bold">{sp.price_sheet ? sp.price_sheet.name : "none chosen (new galleries are for viewing only)"}</span>
+              </p>
+              {sheets === null ? (
+                <button type="button" className="text-[13px] font-bold underline text-shText min-h-[44px]" disabled={!!busy} onClick={loadSheets} data-testid="shootproof-prices-change">
+                  {busy === "sheets" ? "Reading your price sheets…" : sp.price_sheet ? "Change the price sheet" : "Choose a price sheet"}
+                </button>
+              ) : (
+                <label className={LABEL}>Price sheet a new gallery is for sale with
+                  <select className={FIELD} value={sp.price_sheet?.id || ""} disabled={!!busy} onChange={(e) => chooseSheet(e.target.value)} data-testid="shootproof-prices-select">
+                    <option value="">None: for viewing only</option>
+                    {sheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                  {sheets.length === 0 && <span className="block text-[12px] font-normal normal-case tracking-normal text-shTextMuted mt-1">No price sheets were found in your ShootProof account. Make one there first.</span>}
+                </label>
+              )}
+            </div>
+          )}
           {sp.last_error && <p className="text-[13px]" style={{ color: `rgb(${orange})` }} data-testid="shootproof-error"><i className="fas fa-triangle-exclamation mr-2" />{sp.last_error}</p>}
           <div className="flex flex-wrap gap-2">
             <PremiumButton variant="secondary" type="button" disabled={!!busy} onClick={check} data-testid="shootproof-check">

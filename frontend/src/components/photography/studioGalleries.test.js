@@ -239,3 +239,92 @@ test("no galleries shows nothing; a failed load says so instead of looking empty
   expect(petsInWords(["Bella"])).toBe("Bella");
   expect(petsInWords(["A", "B", "C"])).toBe("A, B and C");
 });
+
+/* ── A gallery the app makes in ShootProof (connected, and a studio chosen) ── */
+
+const READY = { ready: true, for_sale: true, price_sheet_name: "Studio Portraits" };
+const MADE = { status: "inactive", for_sale: true, price_sheet_name: "Studio Portraits", admin_url: "https://studio.shootproof.com/v2/500/gallery/9002" };
+const made = (props = {}, galleries = []) => {
+  const onReload = jest.fn(async () => {});
+  return mount(<StudioGalleries session={{ ...sessionWith(galleries, props.clients), shootproof: props.shootproof === undefined ? READY : props.shootproof }}
+                                bookingId="b-1" canEdit closed={false} onReload={onReload} />).then(() => onReload);
+};
+
+test("without ShootProof connected there is no Create button and adding is still by pasting a link", async () => {
+  await made({ shootproof: { ready: false, for_sale: false, price_sheet_name: "" } });
+  expect(q("photo-gallery-make")).toBeNull();
+  expect(q("photo-gallery-add").textContent).toMatch(/Add a gallery/);
+  expect(q("photo-session-galleries").textContent).toMatch(/add the gallery's link here/);
+});
+
+test("Create ShootProof gallery says what will happen, asks first, and is one request", async () => {
+  api.post.mockResolvedValue({ data: { ...gallery({ shootproof: MADE }), made: { again: false, for_sale: true, price_sheet: "Studio Portraits" } } });
+  const onReload = await made();
+  expect(q("photo-gallery-make").textContent).toMatch(/Create ShootProof gallery/);
+  expect(q("photo-gallery-add").textContent).toMatch(/Paste a link instead/);
+  expect(q("photo-session-galleries").textContent).toMatch(/Create one in ShootProof, upload the photos there, then deliver it here/);
+
+  mockConfirm.mockImplementationOnce(async () => false);          // "Cancel": nothing is made
+  await click("photo-gallery-make");
+  expect(api.post).not.toHaveBeenCalled();
+  const asked = mockConfirm.mock.calls[0][0];
+  expect(asked.title).toBe("Make a ShootProof gallery for Sarah Jones?");
+  expect(asked.body).toMatch(/for sale with your "Studio Portraits" price sheet/);
+  expect(asked.body).toMatch(/stays switched off, and Sarah Jones is told nothing, until you deliver it here/);
+
+  await click("photo-gallery-make");
+  expect(api.post.mock.calls).toEqual([["/admin/photography/sessions/b-1/galleries/shootproof", {}]]);
+  expect(onReload).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith("Gallery made in ShootProof. Upload the photos there, then deliver it here.");
+});
+
+test("with no price sheet chosen it says the gallery will be for viewing only, and a repeat press says it was already made", async () => {
+  api.post.mockResolvedValue({ data: { ...gallery({ shootproof: { ...MADE, for_sale: false } }), made: { again: true, for_sale: false } } });
+  await made({ shootproof: { ready: true, for_sale: false, price_sheet_name: "" } });
+  await click("photo-gallery-make");
+  expect(mockConfirm.mock.calls[0][0].body).toMatch(/No price sheet is chosen in Settings, so it will be for viewing only/);
+  expect(toast.success).toHaveBeenCalledWith("That gallery was already made. It is in the list below.");
+});
+
+test("on a shared session it asks whose gallery it is and sends that customer", async () => {
+  api.post.mockResolvedValue({ data: { ...gallery({ shootproof: MADE, client_id: "c2" }), made: { again: false } } });
+  await made({ clients: [{ client_id: "c1", client_name: "Sarah Jones" }, { client_id: "c2", client_name: "Tom Reed" }] });
+  await click("photo-gallery-make");
+  expect(mockConfirm).not.toHaveBeenCalled();                     // first: who is it for
+  expect(q("photo-gallery-make")).toBeNull();
+  const pick = q("photo-gallery-make-client");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(pick, "c2");
+    pick.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click("photo-gallery-make-go");
+  expect(mockConfirm.mock.calls[0][0].title).toBe("Make a ShootProof gallery for Tom Reed?");
+  expect(api.post.mock.calls).toEqual([["/admin/photography/sessions/b-1/galleries/shootproof", { client_id: "c2" }]]);
+  expect(q("photo-gallery-make-for")).toBeNull();                 // the question closes once it is made
+});
+
+test("ShootProof's refusal is shown in its own words and nothing looks made", async () => {
+  api.post.mockRejectedValue({ response: { data: { detail: "The gallery wasn't made. ShootProof answered with error 400." } } });
+  await made();
+  await click("photo-gallery-make");
+  expect(toast.error).toHaveBeenCalledWith("The gallery wasn't made. ShootProof answered with error 400.");
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+test("a gallery made in ShootProof says where it stands there and links to its upload page", async () => {
+  await made({}, [gallery({ url: "https://sithappens.shootproof.com/gallery/9002/", shootproof: MADE })]);
+  expect(q("photo-gallery-shootproof").textContent).toMatch(/Made in ShootProof · switched off there until you deliver it · for sale with "Studio Portraits"/);
+  const upload = q("photo-gallery-upload");
+  expect(upload.getAttribute("href")).toBe(MADE.admin_url);
+  expect(upload.getAttribute("target")).toBe("_blank");
+  expect(upload.getAttribute("rel")).toContain("noopener");
+  expect(q("photo-gallery-deliver")).not.toBeNull();              // delivering is the same button as any gallery
+  expect(q("photo-gallery-make").textContent).toMatch(/Create another ShootProof gallery/);   // still possible, no longer the loud button
+  expect(q("photo-gallery-make").tagName).toBe("BUTTON");
+});
+
+test("a pasted gallery has no ShootProof line and no upload link", async () => {
+  await made({}, [gallery({ shootproof: null })]);
+  expect(q("photo-gallery-shootproof")).toBeNull();
+  expect(q("photo-gallery-upload")).toBeNull();
+});

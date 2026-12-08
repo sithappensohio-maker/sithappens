@@ -47,9 +47,11 @@ class _Studio(_FakeShootProof):
         self.next_id = 9000
         self.link_in_post, self.link_at_all, self.photos = True, True, 12
         self.calls = []   # (method, path, body) of everything a gallery press does
+        self.echo_contact = False   # whether a gallery's answer shows its contactId
+        self.attach_reply = _Reply(409, {"status": 409, "title": "Conflict", "detail": "Event already has a contact."})
 
     def _event_view(self, ev, *, full):
-        out = dict(ev)
+        out = {k: v for k, v in ev.items() if k != "contactId" or self.echo_contact}
         links = {"self": {"href": f"https://api.shootproof.com/studio/brand/{BRAND}/event/{ev['id']}"}}
         if self.link_at_all and (full or self.link_in_post):
             links["client"] = {"href": f"https://sithappens.shootproof.com/gallery/{ev['id']}/"}
@@ -94,7 +96,7 @@ class _Studio(_FakeShootProof):
                 del self.events[int(parts[2])]
                 return _Reply(204)
             if len(parts) == 5 and parts[3] == "contact" and method == "PUT":
-                return _Reply(409, {"status": 409, "title": "Conflict", "detail": "Event already has a contact."})
+                return self.attach_reply
         return _Reply(404, {"status": 404, "title": "Not Found", "detail": "Nothing here."})
 
 
@@ -181,7 +183,7 @@ def test_one_press_makes_a_private_gallery_switched_off_for_the_customer_and_sav
     sent = created[2]
     assert sent["name"].startswith("Bella - Sarah Jones - ") and len(sent["name"]) <= 100
     assert (sent["type"], sent["eventAccessLevel"], sent["eventStatus"], sent["contactId"], sent["priceSheetId"]) == \
-        ("event", "private-no-password", "inactive", str(contact_id), "71")
+        ("event", "private-no-password", "inactive", contact_id, 71), "ids go back to ShootProof as numbers"
     assert sent["eventDate"].startswith(f"{TODAY.isoformat()}T10:00:00") and "expirationDate" not in sent
     assert "eventPassword" not in sent
     event_id = next(iter(sp.events))
@@ -200,6 +202,10 @@ def test_one_press_makes_a_private_gallery_switched_off_for_the_customer_and_sav
     assert "gallery_attached" in [e["kind"] for e in page["timeline"]] and page["status"] != "gallery_uploaded"
     assert page["shootproof"] == {"ready": True, "for_sale": True, "price_sheet_name": "Studio Portraits"}
     assert [g["id"] for g in page["galleries"]] == [made["id"]]
+
+    # ShootProof's answer here doesn't show the customer on the gallery, so the app attaches them too; whatever
+    # ShootProof says to that (here: "already has a contact"), the gallery that was made is kept.
+    assert [c[0] for c in sp.calls if c[1].endswith(f"/event/{event_id}/contact/{contact_id}")] == ["PUT"]
 
     # A second press (an impatient double click) gets the same gallery: nothing more is made in ShootProof.
     again = _make(booking)
@@ -320,10 +326,12 @@ def test_nothing_is_made_when_it_cant_be_finished(sp):
     sp.link_in_post = True
 
     # ShootProof refuses to make it: said in its own words, nothing saved.
-    sp.fail_api[("POST", f"/brand/{BRAND}/event")] = _Reply(400, {"status": 400, "title": "Bad Request", "detail": "There was a problem with your request."})
+    sp.fail_api[("POST", f"/brand/{BRAND}/event")] = _Reply(400, {"status": 400, "title": "Bad Request", "detail": "There was a problem with your request.",
+                                                                    "info": {"eventDate": "must be a date-time"}})
     other = _session(_customer("Refused Twice"))
     said = _refused(502, lambda: _make(other))
     assert said.startswith("The gallery wasn't made.") and "error 400" in said and "problem with your request" in said
+    assert 'Details: {"eventDate": "must be a date-time"}' in said, "which part ShootProof refused is said, not swallowed"
     assert run(server.db.photo_galleries.count_documents({"session_key": other["id"]})) == 0
     sp.fail_api.clear()
 
@@ -345,3 +353,15 @@ def test_two_presses_at_the_very_same_moment_make_one_gallery(sp):
     first, second = run(both())
     assert first["id"] == second["id"] and len(sp.events) == 1 and len(sp.contacts) == 1
     assert sorted([first["made"]["again"], second["made"]["again"]]) == [False, True]
+
+
+def test_a_failed_attach_never_unmakes_the_gallery_and_an_answer_that_shows_the_customer_needs_no_attach(sp):
+    # ShootProof refuses the separate "attach" outright: the gallery was made naming the customer, so it is kept.
+    sp.attach_reply = _Reply(400, {"status": 400, "title": "Bad Request", "detail": "Not like that."})
+    first = _make(_session(_customer("Kept Anyway")))
+    assert first["status"] == "draft" and len(sp.events) == 1
+    # When the answer shows the customer on the gallery, nothing more is asked.
+    sp.echo_contact = True
+    sp.calls.clear()
+    _make(_session(_customer("Shown Already"), dog="Arlo"))
+    assert not [c for c in sp.calls if c[0] == "PUT"] and len(sp.events) == 2
