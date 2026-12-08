@@ -185,7 +185,8 @@ test("the FAQ uses the studio's own numbers and fee wording; the fee sentence co
   const text = q("photography-faq").textContent;
   expect(text).toMatch(/Prints are not included/);
   expect(text).toMatch(/within 10 days/);
-  expect(text).toMatch(/paid for on Pixieset, not in this app/);
+  expect(text).toMatch(/opens on ShootProof, our gallery partner.*paid for on ShootProof, not in this app/);
+  expect(text).toMatch(/delivered before moving to ShootProof still opens where it always did/);   // an older Pixieset gallery is not disowned
   expect(feeWords({ applies: false }, "confirmed")).toBe("");
   expect(feeWords(fee({ state: "waived" }), "confirmed")).toBe("No session fee to pay.");
   expect(feeWords(fee(), "canceled")).toBe("");

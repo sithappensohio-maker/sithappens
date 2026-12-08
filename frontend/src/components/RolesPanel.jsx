@@ -51,7 +51,7 @@ const PERM_LABELS = {
   edit_events: "Create and edit public events",
   photo_sessions: "Photography sessions (status, checklist, notes)",
   photo_galleries: "Publish photo galleries (and see gallery links)",
-  photo_finance: "Photography money (income, Pixieset sales)",
+  photo_finance: "Photography money (income, gallery sales)",
   photo_settings: "Photography settings",
 };
 

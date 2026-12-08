@@ -6,7 +6,7 @@ import { compressImage } from "../../lib/imageCompress";
 import { CENTRE, coverFocus, isCentre, sameSpot } from "../../lib/photoCover";
 import { feeSummary } from "../../lib/photoSessionFee";
 import { PHOTO_CATEGORIES, groupByCategory, inListingOrder } from "../../lib/photoCategories";
-import { SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../../lib/photoStudio";
+import { GALLERY_SITES, SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
 import AdminSection from "../admin/AdminSection";
 import AdminTable from "../admin/AdminTable";
@@ -21,8 +21,8 @@ import StatusBadge from "../premium/StatusBadge";
  *
  *   StudioSessionTypes  the photography services clients can book, and the
  *                       session fields each one carries
- *   StudioSales         Pixieset orders recorded as income
- *   StudioSettings      gallery sites, the Pixieset shortcut, the checklist
+ *   StudioSales         gallery orders (ShootProof; older ones Pixieset) recorded as income
+ *   StudioSettings      gallery sites, the gallery site shortcut, the checklist
  *
  * Each one saves through the server's own routes; the server checks every
  * value and its refusals are shown as it wrote them.
@@ -310,15 +310,17 @@ export function StudioSessionTypes() {
   );
 }
 
-// ───────────────────────────────────────────────── Pixieset sales
+// ───────────────────────────────────────────────── gallery sales
 
 const BLANK_ORDER = { order_ref: "", order_date: "", gross: "", discounts: "", sales_tax: "", costs: "", fees: "", refunds: "", paid_out_on: "", customer_name: "", notes: "" };
-const AMOUNT_FIELDS = [["gross", "Gross sale", "The products' price, before anything comes off."], ["discounts", "Discounts", ""], ["sales_tax", "Sales tax", "Pixieset handles this. Recorded for your records only."],
-  ["costs", "Lab and shipping costs", ""], ["fees", "Processing and Pixieset fees", ""], ["refunds", "Refunded", "Product money given back, before tax."]];
+const AMOUNT_FIELDS = [["gross", "Gross sale", "The products' price, before anything comes off."], ["discounts", "Discounts", ""], ["sales_tax", "Sales tax", "Recorded for your records only. It is never added to your income or your Ohio sales tax tracker."],
+  ["costs", "Lab and shipping costs", ""], ["fees", "Processing and gallery site fees", ""], ["refunds", "Refunded", "Product money given back, before tax."]];
 
 function OrderEditor({ order, onClose, onSaved }) {
   const [form, setForm] = useState(order ? { ...BLANK_ORDER, ...Object.fromEntries(Object.keys(BLANK_ORDER).map((k) => [k, order[k] ?? ""])) } : { ...BLANK_ORDER, order_date: todayISO() });
   const [saving, setSaving] = useState(false);
+  // The gallery site the order was placed on. A new one is on ShootProof; one recorded earlier keeps its own.
+  const [site, setSite] = useState(order?.provider || GALLERY_SITES[0][0]);
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
   const totals = orderTotals(form);
   const ready = String(form.order_ref).trim() && form.order_date && Number(form.gross) > 0 && !saving;
@@ -328,7 +330,7 @@ function OrderEditor({ order, onClose, onSaved }) {
     const num = (k) => Number(form[k] || 0);
     const body = { order_ref: String(form.order_ref).trim(), order_date: form.order_date, gross: num("gross"), discounts: num("discounts"), sales_tax: num("sales_tax"),
       costs: num("costs"), fees: num("fees"), refunds: num("refunds"), paid_out_on: form.paid_out_on || null,
-      customer_name: String(form.customer_name || "").trim(), notes: String(form.notes || "").trim(),
+      customer_name: String(form.customer_name || "").trim(), notes: String(form.notes || "").trim(), provider: site,
       ...(order ? { booking_id: order.booking_id || null, client_id: order.client_id || null } : {}) };
     try {
       if (order) await api.put(`/admin/photography/sales/${order.id}`, body);
@@ -340,15 +342,17 @@ function OrderEditor({ order, onClose, onSaved }) {
   };
 
   return (
-    <ModalSurface title={order ? `Order ${order.order_ref}` : "Record a Pixieset order"} onClose={saving ? undefined : onClose} maxWidth="max-w-2xl" testId="photo-order-editor"
+    <ModalSurface title={order ? `Order ${order.order_ref}` : "Record a gallery order"} onClose={saving ? undefined : onClose} maxWidth="max-w-2xl" testId="photo-order-editor"
                   footer={<div className="flex justify-end gap-2">
                     <PremiumButton variant="ghost" type="button" onClick={onClose} disabled={saving}>Cancel</PremiumButton>
                     <PremiumButton variant="orange" type="button" disabled={!ready} onClick={save} data-testid="photo-order-save">{saving ? "Saving…" : "Save"}</PremiumButton>
                   </div>}>
       <div className="space-y-4">
-        <p className="text-[14px] text-shTextMuted">Copy the numbers from the order in Pixieset. Each order number can be recorded once.</p>
+        <p className="text-[14px] text-shTextMuted">Copy the numbers from the order on your gallery site. Each order number can be recorded once.</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Order number"><input className={FIELD} value={form.order_ref} maxLength={80} onChange={(e) => set("order_ref", e.target.value)} data-testid="photo-order-ref" /></Field>
+          <Field label="Ordered on"><select className={FIELD} value={site} onChange={(e) => setSite(e.target.value)} data-testid="photo-order-site">
+            {GALLERY_SITES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
           <Field label="Order date"><input className={FIELD} type="date" max={todayISO()} value={form.order_date} onChange={(e) => set("order_date", e.target.value)} data-testid="photo-order-date" /></Field>
           <Field label="Customer"><input className={FIELD} value={form.customer_name} maxLength={160} onChange={(e) => set("customer_name", e.target.value)} data-testid="photo-order-customer" /></Field>
         </div>
@@ -364,7 +368,7 @@ function OrderEditor({ order, onClose, onSaved }) {
           <div className="flex justify-between gap-3 p-3"><dt className="text-shTextMuted">Net proceeds to you</dt><dd className="text-shText">{money(totals.net_proceeds)}</dd></div>
         </dl>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field label="Paid out on" hint="The day Pixieset paid this order out, when you know it."><input className={FIELD} type="date" max={todayISO()} value={form.paid_out_on || ""} onChange={(e) => set("paid_out_on", e.target.value)} data-testid="photo-order-paid-out" /></Field>
+          <Field label="Paid out on" hint="The day the gallery site paid this order out, when you know it."><input className={FIELD} type="date" max={todayISO()} value={form.paid_out_on || ""} onChange={(e) => set("paid_out_on", e.target.value)} data-testid="photo-order-paid-out" /></Field>
           <Field label="Notes"><input className={FIELD} value={form.notes} maxLength={1000} onChange={(e) => set("notes", e.target.value)} data-testid="photo-order-notes" /></Field>
         </div>
       </div>
@@ -391,9 +395,9 @@ export function StudioSales() {
   const t = data?.totals;
 
   return (
-    <AdminSection title="Pixieset sales" icon="fa-dollar-sign" accent="lime" testid="photo-studio-sales"
+    <AdminSection title="Gallery sales" icon="fa-dollar-sign" accent="lime" testid="photo-studio-sales"
                   action={<PremiumButton variant="orange" type="button" onClick={() => setEditing(null)} data-testid="photo-order-new"><i className="fas fa-plus" /> Record</PremiumButton>}>
-      <p className="text-[14px] text-shTextMuted">Downloads, prints and products customers bought on Pixieset. Recorded here so they count as income; Pixieset takes the payment and handles the sales tax.</p>
+      <p className="text-[14px] text-shTextMuted">Downloads, prints and products customers bought from their gallery (ShootProof; older orders on Pixieset). Recorded here so they count as income. The gallery site takes the payment.</p>
       <div className="flex flex-wrap items-end gap-3">
         <label className={LABEL}>From<input type="date" className={FIELD} value={range.start} max={range.end} onChange={(e) => e.target.value && setRange((r) => ({ ...r, start: e.target.value }))} data-testid="photo-sales-start" /></label>
         <label className={LABEL}>To<input type="date" className={FIELD} value={range.end} min={range.start} onChange={(e) => e.target.value && setRange((r) => ({ ...r, end: e.target.value }))} data-testid="photo-sales-end" /></label>
@@ -409,12 +413,12 @@ export function StudioSales() {
       )}
       {t && t.not_counted_count > 0 && (
         <p className="text-[14px] text-shTextMuted" data-testid="photo-sales-not-counted">
-          {t.not_counted_count} order{t.not_counted_count === 1 ? "" : "s"} ({money(t.income_not_counted)}) dated before {data.counted_from} {t.not_counted_count === 1 ? "is" : "are"} kept but not counted: income before that day came from your bank statements, which already include Pixieset&apos;s payouts.
+          {t.not_counted_count} order{t.not_counted_count === 1 ? "" : "s"} ({money(t.income_not_counted)}) dated before {data.counted_from} {t.not_counted_count === 1 ? "is" : "are"} kept but not counted: income before that day came from your bank statements, which already include your gallery site&apos;s payouts.
         </p>
       )}
       <AdminTable
         testid="photo-sales-list"
-        emptyLabel="No Pixieset orders recorded between those dates."
+        emptyLabel="No gallery orders recorded between those dates."
         rows={data?.sales || []}
         columns={[{ label: "Date" }, { label: "Order" }, { label: "Customer" }, { label: "Gross" }, { label: "Income" }, { label: "Net" }, { label: "" }]}
         renderRow={(o) => (
@@ -474,9 +478,9 @@ export function StudioSettings() {
   return (
     <AdminSection title="Studio settings" icon="fa-sliders" accent="cyan" testid="photo-studio-settings">
       <div className="space-y-4 max-w-2xl">
-        <Field label="Pixieset shortcut" hint="Where the “Open Pixieset” button goes. Your Pixieset sign-in is never stored here.">
-          <input className={FIELD} value={form.dashboard_url} maxLength={500} placeholder="https://galleries.pixieset.com/" onChange={(e) => setForm((f) => ({ ...f, dashboard_url: e.target.value }))} data-testid="photo-settings-dashboard" /></Field>
-        <Field label="Your gallery sites" hint="One per line. A gallery link is only accepted when it is on one of these, e.g. pixieset.com or gallery.yourstudio.com.">
+        <Field label="Gallery site shortcut" hint="Where the “Open ShootProof” button on the Overview goes. Your sign-in for it is never stored here.">
+          <input className={FIELD} value={form.dashboard_url} maxLength={500} placeholder="https://studio.shootproof.com/" onChange={(e) => setForm((f) => ({ ...f, dashboard_url: e.target.value }))} data-testid="photo-settings-dashboard" /></Field>
+        <Field label="Your gallery sites" hint="One per line. A gallery link is only accepted when it is on one of these, e.g. gallery.yourstudio.com. ShootProof links are always accepted; keep pixieset.com while older galleries are still there.">
           <textarea className={FIELD} rows={3} value={form.gallery_domains} onChange={(e) => setForm((f) => ({ ...f, gallery_domains: e.target.value }))} data-testid="photo-settings-domains" /></Field>
         <Field label="Gallery ready in (days)" hint="How long after a session its gallery is due, unless the session type says otherwise.">
           <input className={FIELD} type="number" inputMode="numeric" min={1} max={120} value={form.default_delivery_days} onChange={(e) => setForm((f) => ({ ...f, default_delivery_days: e.target.value }))} data-testid="photo-settings-days" /></Field>

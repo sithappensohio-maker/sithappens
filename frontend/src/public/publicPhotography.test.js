@@ -194,7 +194,7 @@ test("the FAQ uses the studio's own numbers and tells a visitor they need an acc
   const faq = q("site-photo-faq").textContent;
   expect(faq).toMatch(/Prints are not included/);
   expect(faq).toMatch(/within 10 days/);
-  expect(faq).toMatch(/paid for on Pixieset, not in this app/);
+  expect(faq).toMatch(/paid for on ShootProof, not in this app/);
   expect(faq).toMatch(/Do I need an account to book\?/);
   expect(q("site-photo-how").querySelectorAll("li")).toHaveLength(4);
 });

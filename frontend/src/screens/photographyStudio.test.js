@@ -513,6 +513,32 @@ test("the shapes sent for a session type and the sums shown for an order", () =>
     .toEqual({ income: 90, customer_paid: 107.25, net_proceeds: 62.75 });   // the same sums as the server
 });
 
+test("a gallery order says which site it was placed on: ShootProof for a new one, its own for one already recorded", async () => {
+  const { gallerySiteName, GALLERY_SITES } = require("../lib/photoStudio");
+  expect(GALLERY_SITES.map(([key]) => key)).toEqual(["shootproof", "pixieset"]);
+  expect(gallerySiteName("https://studio.shootproof.com/")).toBe("ShootProof");
+  expect(gallerySiteName("https://sithappens.shootproof.com/gallery/1")).toBe("ShootProof");
+  expect(gallerySiteName("https://galleries.pixieset.com/")).toBe("Pixieset");
+  expect(gallerySiteName("https://gallery.yourstudio.com/")).toBe("your gallery site");
+  expect(gallerySiteName("https://notshootproof.com/")).toBe("your gallery site");   // a look-alike address is not ShootProof
+  expect(gallerySiteName("")).toBe("your gallery site");
+
+  const { close } = await open(ALL);
+  // The Overview's shortcut is named after where it really goes (this studio's is still its Pixieset one).
+  expect(q("photo-studio-pixieset").textContent).toMatch(/Open Pixieset/);
+  expect(q("photo-studio-tab-sales").textContent).toMatch(/Gallery Sales/);
+  await click("photo-studio-tab-sales");
+  expect(q("photo-studio-sales").textContent).toMatch(/Gallery sales/);
+  await click("photo-order-new");
+  expect(q("photo-order-editor").textContent).toMatch(/Record a gallery order/);
+  expect(q("photo-order-site").value).toBe("shootproof");
+  await type("photo-order-ref", "SP-2001");
+  await type("photo-order-gross", "80");
+  await click("photo-order-save");
+  expect(calls(api.post, "/admin/photography/sales")[0][1]).toMatchObject({ order_ref: "SP-2001", gross: 80, provider: "shootproof" });
+  close();
+});
+
 test("a Pixieset order is recorded with its parts as numbers", async () => {
   const { close } = await open(ALL);
   await click("photo-studio-tab-sales");

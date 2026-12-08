@@ -121,7 +121,7 @@ test("a closed gallery cannot be emailed, and removing it asks first", async () 
   expect(host.textContent).toMatch(/Closed on 2032-01-31/);
   api.delete.mockResolvedValue({ data: { gallery: null, people: people() } });
   await click("shared-gallery-remove");
-  expect(mockConfirm.mock.calls[0][0].body).toMatch(/gallery on Pixieset is untouched/);
+  expect(mockConfirm.mock.calls[0][0].body).toMatch(/gallery itself, on your gallery site, is untouched/);
   expect(api.delete).toHaveBeenCalledWith(`${BASE}/gallery`);
   expect(q("shared-gallery-add")).not.toBeNull();
 });

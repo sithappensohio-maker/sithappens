@@ -814,7 +814,7 @@ export default function Clients({ focusId = null, focusMode = "scroll", onConsum
             <Input label="Email" type="email" value={form.email} onChange={(v)=>setForm({...form, email:v})} />
             <Input label="Emergency Contact" color="text-red-400" value={form.emerg} onChange={(v)=>setForm({...form, emerg:v})} />
             <div>
-              <Input label="Photo Gallery URL (PicTime, Pixieset, etc.)" color="text-shPrimary"
+              <Input label="Photo Gallery URL (ShootProof, PicTime, etc.)" color="text-shPrimary"
                      value={form.photo_gallery_url || ""}
                      onChange={(v)=>setForm({...form, photo_gallery_url: v.trim()})}
                      testId="client-photo-gallery-input" />
@@ -825,7 +825,7 @@ export default function Clients({ focusId = null, focusMode = "scroll", onConsum
                      value={form.photo_gallery_pin || ""}
                      onChange={(v)=>setForm({...form, photo_gallery_pin: v.trim()})}
                      testId="client-photo-gallery-pin-input" />
-              <p className="text-[13px] text-shTextMuted mt-1 normal-case"><i className="fas fa-key mr-1"/>Optional. Shown to the client under &ldquo;See your pup in action&rdquo; with a copy button — used to unlock photo downloads on PicTime/Pixieset. Leave blank to hide.</p>
+              <p className="text-[13px] text-shTextMuted mt-1 normal-case"><i className="fas fa-key mr-1"/>Optional. Shown to the client under &ldquo;See your pup in action&rdquo; with a copy button — used to unlock photo downloads on your gallery site. Leave blank to hide.</p>
             </div>
             <div>
               <button type="button" onClick={()=>setForm(f => ({...f, photo_gallery_has_new: !f.photo_gallery_has_new}))}

@@ -51,22 +51,22 @@ export function reportCsv(report) {
       line("Session fees kept", amount(m.fees.net)),
       ...m.fees.by_method.map((x) => line(`Fees taken by ${x.method}`, amount(x.amount))),
       line("Fees still unpaid", m.unpaid.count, amount(m.unpaid.amount)), line("Fees waived", m.waived.count, amount(m.waived.amount)),
-      line("Pixieset orders", m.pixieset.count), line("Pixieset gross sales", amount(m.pixieset.gross)),
-      line("Pixieset discounts", amount(m.pixieset.discounts)), line("Pixieset refunds", amount(m.pixieset.refunds)),
-      line("Pixieset income", amount(m.pixieset.income)),
-      line("Pixieset sales tax (handled by Pixieset)", amount(m.pixieset.sales_tax)),
-      line("Pixieset lab and shipping costs", amount(m.pixieset.costs)), line("Pixieset and processing fees", amount(m.pixieset.fees)),
-      line("Pixieset net proceeds", amount(m.pixieset.net_proceeds)), line("Paid out by Pixieset", amount(m.pixieset.paid_out)),
+      line("Gallery orders", m.pixieset.count), line("Gallery gross sales", amount(m.pixieset.gross)),
+      line("Gallery discounts", amount(m.pixieset.discounts)), line("Gallery refunds", amount(m.pixieset.refunds)),
+      line("Gallery sales income", amount(m.pixieset.income)),
+      line("Gallery sales tax (recorded only, not counted)", amount(m.pixieset.sales_tax)),
+      line("Gallery lab and shipping costs", amount(m.pixieset.costs)), line("Gallery site and processing fees", amount(m.pixieset.fees)),
+      line("Gallery net proceeds", amount(m.pixieset.net_proceeds)), line("Paid out by the gallery site", amount(m.pixieset.paid_out)),
       line("Awaiting payout", amount(m.pixieset.awaiting_payout)), "");
   }
   out.push(line("By session type"), line("Session type", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees"] : [])),
     ...report.by_type.map((t) => line(t.name, t.sessions, t.photographed, t.canceled, t.no_show, ...(m ? [amount(t.fee_income)] : []))), "",
-    line("By month"), line("Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Pixieset income", "Total"] : [])),
+    line("By month"), line("Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Gallery sales income", "Total"] : [])),
     ...report.by_month.map((r) => line(r.month, r.sessions, r.photographed, r.canceled, r.no_show,
       ...(m ? [amount(r.fee_income), amount(r.pixieset_income), amount(r.income)] : []))));
   const check = report.to_check;
   if (check) {
-    out.push("", line("Galleries delivered with no Pixieset order recorded"), line("Delivered", "Customer", "Pets", "Session date", "Gallery"),
+    out.push("", line("Galleries delivered with no gallery order recorded"), line("Delivered", "Customer", "Pets", "Session date", "Gallery"),
       ...check.galleries_without_order.map((r) => line(r.delivered_on, r.client_name, r.pets, r.session_date, r.gallery_title)), "",
       line("Orders not tied to a customer"), line("Order date", "Order", "Name on the order", "Income"),
       ...check.unlinked_orders.map((o) => line(o.order_date, o.order_ref, o.customer_name, amount(o.income))));

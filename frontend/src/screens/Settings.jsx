@@ -1540,8 +1540,8 @@ const PERM_META = [
   { key: "edit_events",             label: "Edit Public Events",      desc: "Create new events and change an event's name, dates, description, rules, costume contest and whether it is published." },
   { key: "photo_sessions",          label: "Photography Sessions",    desc: "The Photography Studio: see sessions and their questionnaires, move a session through shooting and editing, tick the checklist and keep photographer notes." },
   { key: "photo_galleries",         label: "Publish Photo Galleries", desc: "Add a customer's private gallery link to a session, publish it to their portal, and see the link itself." },
-  { key: "photo_finance",           label: "Photography Money",       desc: "Photography income and the Pixieset orders recorded as income." },
-  { key: "photo_settings",          label: "Photography Settings",    desc: "The studio's settings: gallery sites, the Pixieset shortcut, the checklist and how many days a gallery takes." },
+  { key: "photo_finance",           label: "Photography Money",       desc: "Photography income and the gallery orders recorded as income." },
+  { key: "photo_settings",          label: "Photography Settings",    desc: "The studio's settings: gallery sites, the gallery site shortcut, the checklist and how many days a gallery takes." },
 ];
 
 // Dependencies: granting the dependent permission auto-suggests enabling the base.
@@ -2946,12 +2946,12 @@ function PortalLinksPanel({ s, save, saving }) {
           type="url"
           value={links.photography_portfolio_url}
           onChange={(e)=>setLinks(l => ({ ...l, photography_portfolio_url: e.target.value.trim() }))}
-          placeholder="https://your-business.pixieset.com"
+          placeholder="https://your-business.shootproof.com"
           data-testid="link-photography-portfolio-input"
           className="w-full bg-[var(--sh-card-base)] border border-shBorder rounded p-3 text-shText text-sm font-mono"
         />
         <p className="text-[13px] text-shTextMuted mt-1">
-          Powers the &quot;View Galleries&quot; button at the top of the client Photography page — your public Pixieset portfolio/showcase, not a specific client's finished gallery. Leave blank to hide the button.
+          Powers the &quot;View Galleries&quot; button at the top of the client Photography page — your public ShootProof portfolio/showcase, not a specific client's finished gallery. Leave blank to hide the button.
         </p>
       </Section>
       <Section title={<span><i className="fas fa-images text-shPrimary mr-2"/>Photo Gallery (Fallback Only)</span>}>

@@ -452,7 +452,7 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
       <SectionCard accent="orange" intensity="subtle" data-testid="photography-client-gallery-section">
         <p className="text-[12px] font-bold uppercase tracking-[0.3em] text-shAccent mb-2">Already Had a Session?</p>
         <p className="text-shTextMuted text-[13px] leading-relaxed mb-3">
-          Your finished, edited gallery is delivered securely through Pixieset — Sit Happens doesn&apos;t host your finished photos directly.
+          Your finished, edited gallery is delivered securely through ShootProof, our gallery partner. Sit Happens doesn&apos;t host your finished photos directly.
         </p>
         {clientGalleryUrl ? (
           <PremiumButton variant="secondary" as="a" href={clientGalleryUrl} target="_blank" rel="noreferrer" data-testid="photography-client-gallery-btn">

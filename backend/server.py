@@ -35887,7 +35887,7 @@ _SERVICE_MIX_OTHER_RETAIL_LABELS = {
     "payment_plans": "Payment Plans",
     "account_payments": "Invoice / Account Payments",
     "photography_sessions": "Photography Sessions",
-    "photography_products": "Pixieset Sales",
+    "photography_products": "Gallery Sales",   # photo orders on the gallery site (ShootProof; older ones on Pixieset)
     "before_app": "Income before the app",
 }
 _SERVICE_MIX_OTHER_BOOKING_LABELS = {"photography": "Photography", "other": "Other Services"}
@@ -36126,7 +36126,7 @@ FINANCE_INCOME_CATEGORY_LABELS = {
     "account_payments": "Invoice / Account Payments",
     "video_sessions": "Video Sessions",
     "photography_sessions": "Photography Sessions",
-    "photography_products": "Pixieset Sales",
+    "photography_products": "Gallery Sales",   # photo orders on the gallery site (ShootProof; older ones on Pixieset)
     "before_app": "Income before the app",
     "refunds_reversals": "Refunds & reversals",
 }

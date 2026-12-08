@@ -130,7 +130,19 @@ export function sessionTypeBody(form, existing = null) {
   };
 }
 
-// A Pixieset order's worked-out numbers, the same sums as the server
+// The gallery sites an order can be recorded against, the studio's current one first
+// (server: photography/providers.py). An order recorded before the move stays a Pixieset one.
+export const GALLERY_SITES = [["shootproof", "ShootProof"], ["pixieset", "Pixieset"]];
+
+/** The name of the gallery site a web address is on, for a button: "ShootProof", "Pixieset", else "your gallery site". */
+export function gallerySiteName(url) {
+  let host = "";
+  try { host = new URL(String(url || "")).hostname.toLowerCase(); } catch { host = ""; }
+  const on = (domain) => host === domain || host.endsWith(`.${domain}`);
+  return on("shootproof.com") ? "ShootProof" : on("pixieset.com") ? "Pixieset" : "your gallery site";
+}
+
+// A gallery order's worked-out numbers, the same sums as the server
 // (external_sales.totals), so the form can show them while it is typed.
 export function orderTotals(o) {
   const n = (k) => Number(o?.[k] || 0);

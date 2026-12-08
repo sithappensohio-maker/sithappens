@@ -104,7 +104,7 @@ test("the report asks for this month and shows the server's numbers; a quick ran
   expect(q("photo-report-fee-rows").textContent).toMatch(/Kept\$145\.00/);
   expect(q("photo-report-pixieset-rows").textContent).toMatch(/Net proceeds to you\$244\.00/);
   expect(q("photo-report-pixieset-rows").textContent).toMatch(/Awaiting payout\$100\.00/);
-  expect(q("photo-report-pixieset-rows").textContent).toMatch(/Handled by Pixieset/);
+  expect(q("photo-report-pixieset-rows").textContent).toMatch(/Paid out by the gallery site\$144\.00.*Never added to your income or your tax tracker/);
   expect(q("photo-report-basis").textContent).toMatch(/Money is counted on the day it was paid/);
   expect(q("photo-report-type-table").textContent).toMatch(/Standard Studio Portrait6310\$115\.00/);
 
@@ -153,7 +153,8 @@ test("the CSV holds what the screen holds, and a name can never run as a formula
   expect(text).toMatch(/\nBooked,7\n/);
   expect(text).toMatch(/\nTotal photography income,425\.00\n/);
   expect(text).toMatch(/\nFees still unpaid,1,50\.00\n/);
-  expect(text).toMatch(/\nPixieset net proceeds,244\.00\n/);
+  expect(text).toMatch(/\nGallery net proceeds,244\.00\n/);
+  expect(text).not.toMatch(/Pixieset/);   // the report's own words name no gallery site
   expect(text).toMatch(/\n"'=Mini, with a comma",1,0,0,0,30\.00\n/);
   expect(text).toMatch(/\n2031-05-12,Sam Smith,Cooper,2031-05-03,Cooper's photos\n/);
   expect(text).toMatch(/\n2031-05-05,PX-1002,Walk In,100\.00\n/);

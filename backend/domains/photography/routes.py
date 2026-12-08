@@ -93,6 +93,9 @@ class PhotoExternalSaleIn(BaseModel):
     client_id: Optional[str] = Field(default=None, max_length=64)
     customer_name: str = Field(default="", max_length=160)
     notes: str = Field(default="", max_length=1000)
+    # The gallery site the order was placed on ("shootproof", "pixieset"). Left out: a new order is on
+    # the studio's current site, and an order being edited keeps the one it has.
+    provider: Optional[str] = Field(default=None, max_length=20)
 
 
 class PhotoStudioSettingsIn(BaseModel):
