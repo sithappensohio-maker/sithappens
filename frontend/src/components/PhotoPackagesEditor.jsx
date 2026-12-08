@@ -9,18 +9,18 @@
 const inputCls = "w-full mt-1 bg-bgBase border border-bgHover rounded-xl px-3 py-3 text-white text-[16px] focus:border-shGreen outline-none";
 const labelCls = "text-[11px] font-black text-shTextMuted uppercase tracking-widest";
 
-export const blankPackage = () => ({ key: "", name: "", price: "", digitals: "0", print: "", popular: false, product_id: null });
+export const blankPackage = () => ({ key: "", name: "", price: "", digitals: "0", print: "", popular: false, taxable: true, product_id: null });
 
 /** Saved package -> editable row (numbers as strings for the inputs). */
 export const toPackageRows = (list) => (list || []).map((pk) => ({
   key: pk.key || "", name: pk.name || "", price: String(pk.price ?? ""), digitals: String(pk.digitals ?? 0),
-  print: pk.print || "", popular: !!pk.popular, product_id: pk.product_id || null,
+  print: pk.print || "", popular: !!pk.popular, taxable: pk.taxable !== false, product_id: pk.product_id || null,   // taxed unless switched off
 }));
 
 /** Editable rows -> what the API takes. Blank names are dropped. */
 export const fromPackageRows = (rows) => (rows || []).filter((pk) => (pk.name || "").trim()).map((pk) => ({
   key: pk.key || null, name: pk.name.trim(), price: Number(pk.price) || 0, digitals: Number(pk.digitals) || 0,
-  print: (pk.print || "").trim(), popular: !!pk.popular,
+  print: (pk.print || "").trim(), popular: !!pk.popular, taxable: pk.taxable !== false,
 }));
 
 export default function PhotoPackagesEditor({ packages, onChange, testid = "event-editor", copySources = [] }) {
@@ -46,6 +46,8 @@ export default function PhotoPackagesEditor({ packages, onChange, testid = "even
           <div><p className={labelCls}>Print</p><input value={pk.print} onChange={(e) => edit(i, { print: e.target.value })} className={inputCls} data-testid={`${testid}-package-print-${i}`} placeholder="5×7" /></div>
           <label className="flex items-center gap-2 min-h-[44px] text-[12px] text-shText"><input type="checkbox" checked={!!pk.popular} onChange={(e) => edit(i, { popular: e.target.checked })} className="w-5 h-5 accent-shOrange" />Popular</label>
           <button type="button" aria-label="Remove" onClick={() => onChange(rows.filter((_, j) => j !== i))} data-testid={`${testid}-package-remove-${i}`} className="min-w-[44px] min-h-[44px] text-shTextMuted hover:text-red-300"><i className="fas fa-trash" /></button>
+          {/* On its own line, so the name keeps its width on a narrow screen. */}
+          <label className="col-span-2 sm:col-span-full flex items-center gap-2 min-h-[44px] text-[12px] text-shText"><input type="checkbox" checked={pk.taxable !== false} onChange={(e) => edit(i, { taxable: e.target.checked })} className="w-5 h-5 accent-shOrange" data-testid={`${testid}-package-taxable-${i}`} />Charge sales tax</label>
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2">
@@ -60,6 +62,7 @@ export default function PhotoPackagesEditor({ packages, onChange, testid = "even
         )}
       </div>
       <p className="text-[12px] text-shTextMuted">Each package sells through a hidden register product, so photo sales land in the drawer, sales tax and the P&L like any merchandise.</p>
+      <p className="text-[12px] text-shTextMuted" data-testid={`${testid}-packages-tax-note`}>Untick <span className="font-black">Charge sales tax</span> on a package the register should sell with no tax. Which packages that is (for example, photos delivered only as downloads) is your accountant&apos;s call. It applies to orders not yet paid and every order after; orders already paid are not changed.</p>
     </div>
   );
 }

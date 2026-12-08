@@ -66,6 +66,15 @@ WAITING_FOR_PHOTOS_QUERY = {"status": "paid", "shot_ref": {"$in": ["", None]}}
 def waiting_for_photos(order: dict) -> bool:
     return order.get("status") == "paid" and not (order.get("shot_ref") or "").strip()
 PREFIX_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{1,11}$")
+# What the register and the sales-tax records say about a package sold with no tax.
+NO_TAX_REASON = "Photo package marked not taxable by the owner"
+
+
+def package_tax(pkg: dict) -> Dict[str, Any]:
+    """The two fields the register reads to decide tax on a package's hidden
+    product. The package's own switch is the one place this is decided."""
+    taxed = bool(pkg.get("taxable", True))
+    return {"taxable": taxed, "tax_exempt_reason": None if taxed else NO_TAX_REASON}
 
 
 def _now_iso() -> str:
@@ -98,6 +107,10 @@ class PhotoPackageIn(BaseModel):
     digitals: int = Field(default=0, ge=0, le=50)
     print: str = Field(default="", max_length=20)
     popular: bool = False
+    # Whether the register charges sales tax on this package. On unless the
+    # owner switches it off (their accountant's call, e.g. photos delivered
+    # only as downloads). A package saved before this existed is taxed.
+    taxable: bool = True
 
 
 class PhotoOrderIn(BaseModel):
@@ -168,7 +181,8 @@ def normalize_packages(packages: List[PhotoPackageIn], existing: Optional[List[d
             raise HTTPException(status_code=422, detail=f"Two photo packages share the key '{key}'.")
         seen.add(key)
         out.append({"key": key, "name": _clean(pk.name, 80), "price": round(float(pk.price), 2), "digitals": int(pk.digitals),
-                    "print": _clean(pk.print, 20), "popular": bool(pk.popular), "product_id": (old.get(key) or {}).get("product_id")})
+                    "print": _clean(pk.print, 20), "popular": bool(pk.popular), "taxable": bool(pk.taxable),
+                    "product_id": (old.get(key) or {}).get("product_id")})
     return out
 
 
@@ -237,7 +251,7 @@ def register_photo_order_routes(
         name = f"{title} — {pkg['name']}"
         pid = pkg.get("product_id")
         prod = await db.pos_products.find_one({"id": pid}, {"_id": 0, "id": 1}) if pid else None
-        fields = {"name": name, "price": float(pkg["price"]), "category": "Event photos", "taxable": True,
+        fields = {"name": name, "price": float(pkg["price"]), "category": "Event photos", **package_tax(pkg),
                   "description": f"{owner.get('name') or 'Event'} photo package", "active": True, "track_inventory": False,
                   "show_online": False, "show_at_register": False, "sales_destination": "internal",
                   product_tag: {owner_field: owner["id"], "key": pkg["key"]}, "updated_at": _now_iso()}
@@ -441,6 +455,16 @@ def register_photo_order_routes(
         await deletion_log.delete_one(db, orders_collection, {owner_field: owner_id, "id": oid})
         return {"ok": True, "summary": await _summary(owner_id)}
 
+    async def _tax_as_now(owner: dict, o: dict) -> None:
+        """Before an unpaid order is priced or paid: its hidden register
+        product charges tax the way its package says NOW. Without this a
+        switch changed on the price list would only reach orders started
+        afterwards. Only the tax switch is brought over, never the price."""
+        pid = (o.get("package") or {}).get("product_id")
+        pkg = next((pk for pk in owner.get("photo_packages") or [] if pk.get("key") == o.get("package_key")), None)
+        if pid and pkg and o.get("status") == "ordered":
+            await db.pos_products.update_one({"id": pid}, {"$set": package_tax(pkg)})
+
     def _pos_lines(o: dict):
         return [pos_line_model(kind="retail", product_id=(o.get("package") or {}).get("product_id"), qty=int(o.get("qty") or 1))]
 
@@ -451,6 +475,7 @@ def register_photo_order_routes(
         if price_pos_cart is None:
             raise HTTPException(status_code=503, detail="The register is not available.")
         o = await _order(owner_id, oid)
+        await _tax_as_now(await load_owner(owner_id), o)
         priced, _caches = await price_pos_cart(_pos_lines(o), None, can_price=False, client_id=o.get("client_id"))
         return {"subtotal": priced.get("subtotal"), "tax_amount": priced.get("tax_amount"), "total": priced.get("total"), "tax_rate_pct": priced.get("tax_rate_pct")}
 
@@ -477,6 +502,7 @@ def register_photo_order_routes(
             return await _view(owner_id, oid)
         if require_take_payments is not None:
             require_take_payments(user)
+        await _tax_as_now(await load_owner(owner_id), o)
         sale_body = pos_sale_model(
             lines=_pos_lines(o), discount=None, client_id=o.get("client_id"),
             tenders=[pos_tender_model(method=t.method, amount=t.amount, tendered_amount=t.tendered_amount, notes=t.notes,
