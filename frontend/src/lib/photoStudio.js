@@ -151,3 +151,13 @@ export function orderTotals(o) {
   return { income: r(n("gross") - n("discounts") - n("refunds")), customer_paid: r(customerPaid),
     net_proceeds: r(customerPaid - n("refunds") - n("costs") - n("fees")) };
 }
+
+/** A day that may be years back (when photos were taken): 'Sat, Jun 14' this year, 'Jun 14, 2023' for any other. */
+export function dayMaybeYearsBack(iso, thisYear = new Date().getFullYear()) {
+  if (!iso) return "";
+  const d = new Date(`${String(iso).slice(0, 10)}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.getFullYear() === thisYear
+    ? d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })
+    : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}

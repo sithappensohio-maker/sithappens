@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
 import { shortDate } from "../../lib/bookingBlocks";
+import { dayMaybeYearsBack } from "../../lib/photoStudio";
 import SectionCard from "../premium/SectionCard";
 import StatusBadge from "../premium/StatusBadge";
 
@@ -24,7 +25,7 @@ export function petsInWords(names = []) {
 
 function GalleryCard({ gallery }) {
   const closed = gallery.status === "expired" || !gallery.url;
-  const about = [gallery.session_name, petsInWords(gallery.pets), gallery.session_date ? shortDate(gallery.session_date) : ""].filter(Boolean).join(" · ");
+  const about = [gallery.session_name, petsInWords(gallery.pets), gallery.session_date ? dayMaybeYearsBack(gallery.session_date) : ""].filter(Boolean).join(" · ");
   const copyPin = async () => {
     try { await navigator.clipboard.writeText(gallery.gallery_pin); toast.success("PIN copied."); }
     catch { toast.error("We couldn't copy it. Type the PIN shown here."); }

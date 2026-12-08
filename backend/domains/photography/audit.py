@@ -56,6 +56,8 @@ def action_for(method: str, path: str) -> Optional[str]:
             return "photo_gallery_attached"
         if tail.endswith("/galleries/shootproof"):
             return "photo_gallery_made_in_shootproof"
+    if tail.startswith("client-galleries"):   # a gallery for a customer with no session here
+        return "photo_gallery_made_in_shootproof" if tail.endswith("/shootproof") else "photo_gallery_attached"
     if tail.startswith("galleries/"):
         if tail.endswith("/publish"):
             return "photo_gallery_published"

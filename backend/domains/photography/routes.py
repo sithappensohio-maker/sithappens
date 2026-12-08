@@ -14,8 +14,9 @@ published galleries.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from urllib.parse import urlencode
 
@@ -69,6 +70,28 @@ class PhotoGalleryIn(BaseModel):
     gallery_pin: str = Field(default="", max_length=60)
     cover_image: Optional[str] = None
     expires_on: Optional[str] = Field(default=None, max_length=10)
+
+
+class PhotoClientGalleryIn(BaseModel):
+    """A gallery for a customer who has no session in this app, by pasting its link."""
+    client_id: str = Field(min_length=1, max_length=64)
+    gallery_link: str = Field(min_length=1, max_length=600)
+    title: str = Field(default="", max_length=160)
+    pet_names: str = Field(default="", max_length=120)          # free text: the pets may not be on file
+    taken_on: Optional[str] = Field(default=None, max_length=10)
+    gallery_pin: str = Field(default="", max_length=60)
+    cover_image: Optional[str] = None
+    expires_on: Optional[str] = Field(default=None, max_length=10)
+
+
+class PhotoClientShootProofGalleryIn(BaseModel):
+    """The same, made in ShootProof by the app. No link: ShootProof gives it."""
+    client_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(default="", max_length=160)
+    pet_names: str = Field(default="", max_length=120)
+    taken_on: Optional[str] = Field(default=None, max_length=10)
+    expires_on: Optional[str] = Field(default=None, max_length=10)
+    request_id: str = Field(default="", max_length=64)          # the screen's mark for this press: twice = one gallery
 
 
 class PhotoGalleryEditIn(BaseModel):
@@ -375,6 +398,43 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         """Make this session's gallery in ShootProof (switched off until it is delivered) and add it here as a draft."""
         return await shootproof_galleries.create_for_session(g, booking_id, body.model_dump(), user)
 
+    # ── galleries for a customer with no session here (photos from before the app, or with no booking)
+    async def _shootproof_ready() -> dict:
+        ready = await shootproof_galleries.status(g)
+        return {"ready": ready["ready"], "for_sale": bool(ready["price_sheet"]), "price_sheet_name": (ready["price_sheet"] or {}).get("name") or ""}
+
+    @api.get("/admin/photography/client-galleries")
+    async def admin_photo_client_galleries(user: dict = Depends(gallery_staff)):
+        return {"galleries": await galleries.standalone_list(g, with_link=True), "shootproof": await _shootproof_ready()}
+
+    @api.post("/admin/photography/client-galleries")
+    async def admin_photo_client_gallery_add(body: PhotoClientGalleryIn, user: dict = Depends(gallery_staff)):
+        return await galleries.add_for_client(g, body.model_dump(), user)
+
+    @api.post("/admin/photography/client-galleries/shootproof")
+    async def admin_photo_client_gallery_make(body: PhotoClientShootProofGalleryIn, user: dict = Depends(gallery_staff)):
+        """Make the gallery in ShootProof (switched off until it is delivered) and add it here as a draft."""
+        return await shootproof_galleries.create_for_client(g, body.model_dump(), user)
+
+    @api.get("/admin/photography/client-search")
+    async def admin_photo_client_search(q: str = "", user: dict = Depends(gallery_staff)):
+        """Customers by name, for choosing whose gallery it is. Names only: whether an
+        email address is on file is said (ShootProof needs one), the address is not."""
+        words = " ".join(str(q or "").split())[:60]
+        if len(words) < 2:
+            return {"clients": []}
+        db = g["db"]
+        rows = await db.clients.find({"name": {"$regex": re.escape(words), "$options": "i"}, "deleted_at": {"$in": [None, ""]}},
+                                     {"_id": 0, "id": 1, "name": 1, "email": 1}).sort("name", 1).to_list(12)
+        ids = [r["id"] for r in rows]
+        pets: Dict[str, List[str]] = {}
+        if ids:
+            async for dog in db.dogs.find({"owner_id": {"$in": ids}, "deleted_at": {"$in": [None, ""]}}, {"_id": 0, "owner_id": 1, "name": 1}):
+                if dog.get("name"):
+                    pets.setdefault(dog["owner_id"], []).append(dog["name"])
+        return {"clients": [{"id": r["id"], "name": r.get("name") or "", "has_email": bool(str(r.get("email") or "").strip()),
+                             "pets": sorted(pets.get(r["id"]) or [])[:8]} for r in rows]}
+
     @api.put("/admin/photography/galleries/{gallery_id}")
     async def admin_photo_gallery_edit(gallery_id: str, body: PhotoGalleryEditIn, user: dict = Depends(gallery_staff)):
         return await galleries.update(g, gallery_id, body.model_dump(exclude_unset=True), user)
@@ -588,6 +648,8 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_shootproof_disconnect": admin_photo_shootproof_disconnect, "photo_shootproof_callback": photo_shootproof_callback,
         "admin_photo_shootproof_price_sheets": admin_photo_shootproof_price_sheets,
         "admin_photo_shootproof_price_sheet": admin_photo_shootproof_price_sheet, "admin_photo_gallery_make": admin_photo_gallery_make,
+        "admin_photo_client_galleries": admin_photo_client_galleries, "admin_photo_client_gallery_add": admin_photo_client_gallery_add,
+        "admin_photo_client_gallery_make": admin_photo_client_gallery_make, "admin_photo_client_search": admin_photo_client_search,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,
