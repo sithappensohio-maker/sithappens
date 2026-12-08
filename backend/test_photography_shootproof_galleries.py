@@ -17,7 +17,9 @@ ShootProof itself is faked. What these pin:
   * a pasted gallery behaves exactly as before, connected or not.
 """
 import asyncio
+import base64
 import datetime as dt
+import io
 import uuid
 
 import pytest
@@ -59,6 +61,10 @@ class _Studio(_FakeShootProof):
         self.presets = [{"id": 31, "name": "Minis", "isDefault": False, **PRESET, "viewType": "hmason"},
                         {"id": 30, "name": "Studio", "isDefault": True, **PRESET}]
         self.short_lists = False    # whether a list gives only each row's id and name
+        self.cover = None           # the cover photo chosen in ShootProof for every gallery (a picture's name), or None
+        self.cover_status = "active"
+        self.first_photo = "first-photo"   # the gallery's first photo (None = ShootProof lists none)
+        self.fetched = []           # picture addresses asked of ShootProof's picture servers
         self.attach_reply = _Reply(409, {"status": 409, "title": "Conflict", "detail": "Event already has a contact."})
 
     def _event_view(self, ev, *, full):
@@ -67,7 +73,20 @@ class _Studio(_FakeShootProof):
         if self.link_at_all and (full or self.link_in_post):
             links["client"] = {"href": f"https://sithappens.shootproof.com/gallery/{ev['id']}/"}
             links["client-admin"] = {"href": f"https://studio.shootproof.com/v2/{BRAND}/gallery/{ev['id']}"}
-        return {**out, "links": links, "photosCount": self.photos if full else 0}
+        cover = ({"type": "cover-photo", "coverPhotoStatus": self.cover_status, "focalPointPercentages": {"x": 50, "y": 50},
+                  "displayUrl": {"thumb": f"https://img.shootproof.example/{self.cover}/thumb.jpg", "large": f"https://img.shootproof.example/{self.cover}/large.jpg"}}
+                 if self.cover and full else None)
+        return {**out, "links": links, "photosCount": self.photos if full else 0, "coverPhoto": cover}
+
+    async def fetch_image(self, url):
+        """ShootProof's picture servers: a real (tiny, sideways-tall) picture for any address."""
+        from PIL import Image
+        self.fetched.append(url)
+        if "broken" in url:
+            return b"this is not a picture"
+        out = io.BytesIO()
+        Image.new("RGB", (2400, 1600), (200, 120, 40)).save(out, "JPEG")
+        return out.getvalue()
 
     async def send(self, method, url, token, *, params=None, body=None):
         path = url.replace(shootproof.API_URL, "")
@@ -119,6 +138,10 @@ class _Studio(_FakeShootProof):
             if len(parts) == 3 and method == "DELETE":
                 del self.events[int(parts[2])]
                 return _Reply(204)
+            if len(parts) == 4 and parts[3] == "photo" and method == "GET":
+                listed = [] if not self.first_photo or not self.photos else [
+                    {"id": 1, "name": "IMG_0001.jpg", "displayUrl": {"medium": f"https://img.shootproof.example/{self.first_photo}/medium.jpg", "original": None}}]
+                return _Reply(200, {"items": listed})
             if len(parts) == 5 and parts[3] == "contact" and method == "PUT":
                 return self.attach_reply
         return _Reply(404, {"status": 404, "title": "Not Found", "detail": "Nothing here."})
@@ -129,6 +152,7 @@ def sp(monkeypatch):
     fake = _Studio()
     monkeypatch.setattr(shootproof, "_post_form", fake.post_form)
     monkeypatch.setattr(shootproof, "_send", fake.send)
+    monkeypatch.setattr(shootproof_galleries, "_fetch_image", fake.fetch_image)
     monkeypatch.setenv("SHOOTPROOF_CLIENT_ID", APP_ID)
     monkeypatch.setenv("APP_PUBLIC_URL", "https://app.example.test")
     run(server.db[shootproof.COLLECTION].delete_many({}))
@@ -309,7 +333,7 @@ def test_delivering_switches_the_gallery_on_first_and_an_empty_or_unreachable_on
     assert sp.events[event_id]["eventStatus"] == "active"
     sp.calls.clear()
     run(server.admin_photo_gallery_publish(made["id"], OWNER))
-    assert [c[0] for c in sp.calls] == ["GET"], "already on: read, not changed"
+    assert {c[0] for c in sp.calls} == {"GET"}, "already on: read (and its cover looked up), nothing changed in ShootProof"
 
     # Archived in ShootProof: a customer could not open it, so it is not delivered.
     run(server.admin_photo_gallery_unpublish(made["id"], OWNER))
@@ -584,3 +608,68 @@ def test_the_pretend_shootproof_refuses_what_the_real_one_refused():
     fake.access_tokens.add("t")
     reply = run(fake.send("POST", f"{shootproof.API_URL}/brand/{BRAND}/event", "t", body={"type": "event", "name": "x", "eventDate": None}))
     assert reply.status_code == 400 and sorted(reply.json()["info"]["errors"]) == sorted(NEEDED)
+
+
+# ───────────────────────────── its cover picture (the customer's portal card)
+
+def _picture(data_url):
+    from PIL import Image
+    assert data_url.startswith("data:image/jpeg;base64,")
+    blob = base64.b64decode(data_url.split(",", 1)[1])
+    return Image.open(io.BytesIO(blob)), len(blob)
+
+
+def test_delivering_a_shootproof_gallery_brings_its_cover_picture_to_the_customers_portal(sp):
+    sarah = _customer()
+    made = _make(_session(sarah))
+    assert made["cover_image"] is None and sp.fetched == [], "nothing is fetched while it is an empty draft"
+
+    # No cover chosen in ShootProof: its first photo is used, made small, and kept on the gallery here.
+    shown = run(server.admin_photo_gallery_publish(made["id"], OWNER))
+    assert sp.fetched == ["https://img.shootproof.example/first-photo/medium.jpg"], "one size that is offered, never a missing one"
+    picture, size = _picture(shown["cover_image"])
+    assert max(picture.size) == 900 and size <= galleries.MAX_COVER_BYTES
+    assert _row(made["id"])["cover_source"] == "shootproof"
+    mine = run(server.portal_photo_galleries({"role": "client", "client_id": sarah["id"]}))["galleries"]
+    assert mine[0]["cover_image"] == shown["cover_image"], "the customer's card shows it"
+
+    # A cover chosen in ShootProof later: the button fetches that one, in a card-sized version.
+    sp.cover = "chosen-cover"
+    again = run(server.admin_photo_gallery_cover_from_shootproof(made["id"], OWNER))
+    assert sp.fetched[-1] == "https://img.shootproof.example/chosen-cover/large.jpg" and again["cover_image"]
+    # A cover removed in ShootProof (still echoed, marked deleted) is not used: back to the first photo.
+    sp.cover_status = "deleted"
+    run(server.admin_photo_gallery_cover_from_shootproof(made["id"], OWNER))
+    assert sp.fetched[-1].endswith("/first-photo/medium.jpg")
+    sp.cover_status = "active"
+
+    # A cover staff uploaded themselves is theirs: delivering again does not replace it, the button does.
+    tiny = again["cover_image"]
+    run(galleries.update(G, made["id"], {"cover_image": tiny}, OWNER))
+    assert _row(made["id"])["cover_source"] == "staff"
+    run(server.admin_photo_gallery_unpublish(made["id"], OWNER))
+    before = len(sp.fetched)
+    run(server.admin_photo_gallery_publish(made["id"], OWNER))
+    assert len(sp.fetched) == before and _row(made["id"])["cover_source"] == "staff"
+    run(server.admin_photo_gallery_cover_from_shootproof(made["id"], OWNER))
+    assert len(sp.fetched) == before + 1 and _row(made["id"])["cover_source"] == "shootproof"
+
+
+def test_a_cover_that_cant_be_fetched_never_stops_a_delivery_and_the_button_says_why(sp):
+    booking = _session(_customer())
+    made = _make(booking)
+    # The picture ShootProof serves can't be read: the gallery is still delivered, just without a cover.
+    sp.first_photo = "broken"
+    shown = run(server.admin_photo_gallery_publish(made["id"], OWNER))
+    assert shown["status"] == "published" and shown["cover_image"] is None
+    said = _refused(424, lambda: run(server.admin_photo_gallery_cover_from_shootproof(made["id"], OWNER)))
+    assert said.startswith("The cover picture wasn't changed.") and "couldn't be read" in said
+    # ShootProof lists no photos: there is nothing to use.
+    sp.first_photo = None
+    assert "no photos in ShootProof yet" in _refused(409, lambda: run(server.admin_photo_gallery_cover_from_shootproof(made["id"], OWNER)))
+    # A pasted gallery has no ShootProof gallery to ask.
+    pasted = run(galleries.attach(G, booking["id"], {"gallery_link": "https://sithappens.pixieset.com/bella/"}, OWNER))
+    assert "Add a cover picture with Edit" in _refused(400, lambda: run(server.admin_photo_gallery_cover_from_shootproof(pasted["id"], OWNER)))
+    # Only a real web address on a named server is ever fetched.
+    for bad in ("http://img.shootproof.example/a.jpg", "https://127.0.0.1/a.jpg", "https://localhost/a.jpg", "", None):
+        assert shootproof_galleries._picture_url({"displayUrl": {"large": bad}}) == ""

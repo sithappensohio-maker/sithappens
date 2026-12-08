@@ -18,6 +18,13 @@ what switches it on there (`switch_on`, called by galleries.publish): a
 customer is never sent to a gallery that is still empty or still hidden. If
 ShootProof can't switch it on, it is not delivered and the screen says why.
 
+The gallery's cover picture is ShootProof's too. When a gallery made this
+way is delivered, its cover photo there (or, with none chosen, its first
+photo) is fetched once, made small and kept on the gallery here, so the
+customer's portal card shows it. Staff can fetch it again (`use_cover`). A
+cover staff uploaded themselves is never replaced at delivery, and a cover
+that can't be fetched never stops a delivery.
+
 What this does NOT do: upload photos, delete anything in ShootProof (removing
 a gallery here only removes the link, as it always has), or read orders.
 
@@ -40,11 +47,15 @@ checked at run time rather than assumed:
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
+import ipaddress
 import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import HTTPException
 
 from domains.bookings.blocks import pretty_date
@@ -57,6 +68,11 @@ OFF, ON = "inactive", "active"
 JUST_MADE_SECONDS = 120                # a second press inside this time gets the gallery the first press made
 MAX_PRICE_SHEETS = 100
 _making: Dict[str, asyncio.Lock] = {}  # one at a time per session, in this process
+
+# A cover picture: which of ShootProof's sizes to take (first one it offers), and how it is kept here.
+COVER_SIZES = ("mediumLarge", "large", "medium", "extraLarge", "small", "thumb", "original")
+COVER_FETCH_LIMIT = 25 * 1024 * 1024
+COVER_FROM_SHOOTPROOF = "shootproof"   # `cover_source` on a gallery whose cover was fetched, not uploaded by staff
 
 # What ShootProof refuses a new gallery without (besides its name, date, status and access level).
 REQUIRED_SETTINGS = ("brandThemeId", "viewType", "landingLayoutType", "languageCode")
@@ -390,7 +406,115 @@ async def switch_on(g: dict, gallery: dict) -> None:
                                                           "eventStatus": ON})
     except shootproof.ShootProofError as exc:
         raise _refuse(exc, "The gallery couldn't be switched on in ShootProof, so it was not delivered.")
+    await _cover_at_delivery(g, gallery, event)
     await g["db"].photo_galleries.update_one({"id": gallery["id"]}, {"$set": {"shootproof.status": ON, "shootproof.switched_on_at": g["now_iso"]()}})
+
+
+# ───────────────────────────────────────────── its cover picture
+
+async def _fetch_image(url: str) -> bytes:
+    """One picture from ShootProof's picture servers. Their addresses are not the
+    API, so this app's ShootProof access is NOT sent with the request."""
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+            async with http.stream("GET", url) as resp:
+                if resp.status_code != 200:
+                    raise shootproof.ShootProofError(f"ShootProof's picture couldn't be fetched (error {resp.status_code}).")
+                parts, size = [], 0
+                async for chunk in resp.aiter_bytes():
+                    size += len(chunk)
+                    if size > COVER_FETCH_LIMIT:
+                        raise shootproof.ShootProofError("ShootProof's picture is too large to use as a cover.")
+                    parts.append(chunk)
+                return b"".join(parts)
+    except httpx.HTTPError as exc:
+        raise shootproof.ShootProofError(f"ShootProof's picture couldn't be fetched ({type(exc).__name__}).")
+
+
+def _picture_url(image: Any) -> str:
+    """The address of a size of this picture that suits a card, from ShootProof's own list of sizes."""
+    urls = image.get("displayUrl") if isinstance(image, dict) else None
+    if not isinstance(urls, dict):
+        return ""
+    for size in COVER_SIZES:
+        url = str(urls.get(size) or "")
+        host = host_of(url)
+        if not url.startswith("https://") or not host or host == "localhost":
+            continue
+        try:
+            ipaddress.ip_address(host)   # a bare number is not one of ShootProof's picture servers
+        except ValueError:
+            return url
+    return ""
+
+
+def _as_cover(blob: bytes) -> str:
+    """The picture as this app keeps a gallery's cover: a small JPEG held on the gallery itself."""
+    try:
+        from PIL import Image, ImageOps
+        picture = ImageOps.exif_transpose(Image.open(io.BytesIO(blob))).convert("RGB")
+        for side, quality in ((900, 80), (800, 72), (640, 68), (480, 60)):
+            small = picture.copy()
+            small.thumbnail((side, side))
+            out = io.BytesIO()
+            small.save(out, "JPEG", quality=quality, optimize=True)
+            if out.tell() <= galleries.MAX_COVER_BYTES:
+                return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+    except shootproof.ShootProofError:
+        raise
+    except Exception as exc:   # not a picture PIL can read
+        raise shootproof.ShootProofError(f"ShootProof's picture couldn't be read ({type(exc).__name__}).")
+    raise shootproof.ShootProofError("ShootProof's picture couldn't be made small enough to use as a cover.")
+
+
+async def _cover_of(g: dict, sp: dict, event: Optional[dict] = None) -> str:
+    """The gallery's cover as ShootProof has it now: the cover photo chosen there,
+    else its first photo. "" when the gallery has no photos. Raises ShootProofError."""
+    path = f"/brand/{sp.get('brand_id')}/event/{sp['event_id']}"
+    event = event if isinstance(event, dict) and event else await shootproof.call(g, "GET", path)
+    chosen = event.get("coverPhoto") if isinstance(event.get("coverPhoto"), dict) else None
+    url = _picture_url(chosen) if chosen and chosen.get("coverPhotoStatus") in (None, "", "active") else ""
+    if not url:
+        first = [i for i in (await shootproof.call(g, "GET", f"{path}/photo", params={"rows": 1})).get("items") or [] if isinstance(i, dict)]
+        url = _picture_url(first[0]) if first else ""
+    return _as_cover(await _fetch_image(url)) if url else ""
+
+
+async def _keep_cover(g: dict, gallery_id: str, cover: str) -> dict:
+    changes = {"cover_image": cover, "cover_source": COVER_FROM_SHOOTPROOF, "updated_at": g["now_iso"]()}
+    await g["db"].photo_galleries.update_one({"id": gallery_id}, {"$set": changes})
+    return changes
+
+
+async def _cover_at_delivery(g: dict, gallery: dict, event: dict) -> None:
+    """Fetch the cover as the gallery is delivered. Never raises: a cover is
+    a nicety, and the delivery goes ahead without one. A cover staff uploaded
+    themselves is left alone."""
+    sp = gallery.get("shootproof") or {}
+    if gallery.get("cover_image") and gallery.get("cover_source") != COVER_FROM_SHOOTPROOF:
+        return
+    try:
+        cover = await _cover_of(g, sp, event)
+        if cover:
+            await _keep_cover(g, gallery["id"], cover)
+    except Exception as exc:
+        _log.warning("shootproof: gallery %s was delivered without its cover picture: %s", sp.get("event_id"), exc)
+
+
+async def use_cover(g: dict, gallery_id: str, user: dict) -> dict:
+    """Staff asked for the gallery's cover picture to be fetched from ShootProof
+    (again). It replaces whatever cover the gallery has here."""
+    gallery = await galleries._get(g, gallery_id)
+    sp = gallery.get("shootproof") if isinstance(gallery.get("shootproof"), dict) else None
+    if not sp or not sp.get("event_id"):
+        raise HTTPException(status_code=400, detail="This gallery's link was pasted, so its cover can't be fetched. Add a cover picture with Edit.")
+    try:
+        cover = await _cover_of(g, sp)
+    except shootproof.ShootProofError as exc:
+        raise _refuse(exc, "The cover picture wasn't changed.")
+    if not cover:
+        raise HTTPException(status_code=409, detail="This gallery has no photos in ShootProof yet, so there is no cover picture to use.")
+    return await galleries._staff_one(g, {**gallery, **(await _keep_cover(g, gallery_id, cover))})
 
 
 def photos_in(event: Any) -> Optional[int]:

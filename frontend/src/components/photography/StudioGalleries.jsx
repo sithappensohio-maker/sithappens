@@ -177,6 +177,8 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
     if (ok) setMakeFor("");
   };
   const startMaking = () => (clients.length > 1 ? setMakeFor(clients[0]?.client_id || "") : makeInShootProof(clients[0]?.client_id || ""));
+  /** A gallery made in ShootProof: take its cover photo there (or its first photo) as the cover the customer sees here. */
+  const coverFromShootProof = (g) => act(`cover-${g.id}`, () => api.post(`${at(g)}/cover/shootproof`), "Cover picture taken from ShootProof.");
   const publishAndNotify = (g) => act(`deliver-${g.id}`, () => api.post(`${at(g)}/deliver`), deliveredWords);
   const publishQuietly = (g) => act(`publish-${g.id}`, () => api.post(`${at(g)}/publish`), "Published. No email was sent.");
   const email = (g) => act(`notify-${g.id}`, () => api.post(`${at(g)}/notify`, { resend: false }), (d) => (d?.notification?.state === "queued" ? "The email is waiting to send." : "The customer has been emailed."));
@@ -312,6 +314,11 @@ export default function StudioGalleries({ session, bookingId, canEdit = false, c
                   <PremiumButton variant="secondary" type="button" disabled={!!busy} onClick={() => emailAgain(g)} data-testid="photo-gallery-resend">Send the email again</PremiumButton>
                 )}
                 {published && <PremiumButton variant="secondary" type="button" disabled={!!busy} onClick={() => unpublish(g)} data-testid="photo-gallery-unpublish">Unpublish</PremiumButton>}
+                {g.shootproof && (
+                  <PremiumButton variant="ghost" type="button" disabled={!!busy} onClick={() => coverFromShootProof(g)} data-testid="photo-gallery-cover-sync">
+                    <i className={`fas ${busy === `cover-${g.id}` ? "fa-spinner fa-spin" : "fa-image"}`} /> {g.cover_image ? "Update cover from ShootProof" : "Get cover from ShootProof"}
+                  </PremiumButton>
+                )}
                 <PremiumButton variant="ghost" type="button" disabled={!!busy} onClick={() => setEditing(g.id)} data-testid="photo-gallery-edit">Edit</PremiumButton>
                 <PremiumButton variant="ghost" type="button" disabled={!!busy} onClick={() => remove(g)} data-testid="photo-gallery-remove">Remove</PremiumButton>
               </div>

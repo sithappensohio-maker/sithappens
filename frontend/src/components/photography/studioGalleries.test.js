@@ -328,3 +328,28 @@ test("a pasted gallery has no ShootProof line and no upload link", async () => {
   expect(q("photo-gallery-shootproof")).toBeNull();
   expect(q("photo-gallery-upload")).toBeNull();
 });
+
+test("a gallery made in ShootProof can take its cover picture from there; a pasted one can't", async () => {
+  api.post.mockResolvedValue({ data: gallery({ shootproof: MADE, cover_image: "data:image/jpeg;base64,AAAA" }) });
+  const onReload = await made({}, [gallery({ shootproof: MADE })]);
+  expect(q("photo-gallery-cover-sync").textContent).toMatch(/Get cover from ShootProof/);
+  await click("photo-gallery-cover-sync");
+  expect(api.post.mock.calls).toEqual([["/admin/photography/galleries/g1/cover/shootproof"]]);
+  expect(onReload).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith("Cover picture taken from ShootProof.");
+  act(() => root.unmount()); host.remove();
+
+  await made({}, [gallery({ shootproof: MADE, cover_image: "data:image/jpeg;base64,AAAA" })]);
+  expect(q("photo-gallery-cover-sync").textContent).toMatch(/Update cover from ShootProof/);
+  act(() => root.unmount()); host.remove();
+
+  await made({}, [gallery({ shootproof: null })]);
+  expect(q("photo-gallery-cover-sync")).toBeNull();
+});
+
+test("no photos in ShootProof yet: the cover button says so in the server's words", async () => {
+  api.post.mockRejectedValue({ response: { data: { detail: "This gallery has no photos in ShootProof yet, so there is no cover picture to use." } } });
+  await made({}, [gallery({ shootproof: MADE })]);
+  await click("photo-gallery-cover-sync");
+  expect(toast.error).toHaveBeenCalledWith("This gallery has no photos in ShootProof yet, so there is no cover picture to use.");
+});
