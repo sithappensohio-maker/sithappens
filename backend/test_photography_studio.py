@@ -472,6 +472,9 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
         ("PUT", "/api/admin/photography/settings"): "photo_settings_changed",
         ("POST", f"/api/admin/photography/services/{sid}/cover"): "photo_service_cover_changed",
         ("DELETE", f"/api/admin/photography/services/{sid}/cover"): "photo_service_cover_removed",
+        ("PUT", f"/api/admin/photography/services/{sid}/cover/focus"): "photo_service_cover_changed",
+        ("POST", f"/api/admin/photography/sessions/{sid}/fee/credit"): "photo_fee_credit_used",
+        ("POST", "/api/admin/photography/catalog"): "photo_session_types_added",
     }
     for (method, path), action in named.items():
         assert server._audit_action_for(method, path) == action, path

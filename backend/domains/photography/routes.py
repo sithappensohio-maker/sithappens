@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from domains.photography import (
     catalog, change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
-    questionnaire, report, sessions, studio_settings,
+    questionnaire, report, session_credit, sessions, studio_settings,
 )
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
@@ -139,6 +139,9 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def _fee_view(booking_id: str, *, staff: bool) -> dict:
         bookings, session_fee = await fee.load(g, booking_id)
         out = fee.view(session_fee, bookings, staff=staff)
+        if out.get("applies"):
+            # A photo session credit the payer could put on it right now (None when there is none to offer).
+            out["use_credit"] = await session_credit.offer(g, bookings, session_fee)
         if staff and session_fee and sessions.live_of(bookings):
             # What cancelling it right now would do to the fee (the cancel box offers both ways).
             tz = g["BUSINESS_TZ"]
@@ -244,6 +247,13 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         await fee.waive(g, booking_id, user, body.reason)
         return await _fee_view(booking_id, staff=True)
 
+    @api.post("/admin/photography/sessions/{booking_id}/fee/credit")
+    async def admin_photo_fee_credit(booking_id: str, user: dict = Depends(staff_only)):
+        """Pay the session with one of the client's photo session credits (extra pets still pay their fee)."""
+        _need(user, "take_payments")
+        await session_credit.use(g, booking_id, user)
+        return await _fee_view(booking_id, staff=True)
+
     @api.post("/admin/photography/sessions/{booking_id}/fee/money-given-back")
     async def admin_photo_fee_given_back(booking_id: str, body: PhotoFeePayIn, user: dict = Depends(staff_only)):
         """Staff handed back what the app could not send back itself, for a cancelled session."""
@@ -268,7 +278,21 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         bookings, session_fee = await fee.load(g, booking_id)
         if user["client_id"] not in [b.get("client_id") for b in bookings] + [b.get("bill_to_client_id") for b in bookings]:
             raise HTTPException(status_code=404, detail="Photography session not found.")
-        return fee.view(session_fee, bookings, staff=False)
+        mine = fee.payer_of(bookings)["client_id"] == user["client_id"]   # only the payer's own credits are offered
+        return {**fee.view(session_fee, bookings, staff=False),
+                "use_credit": await session_credit.offer(g, bookings, session_fee) if mine else None}
+
+    @api.post("/portal/photography/sessions/{booking_id}/fee/credit")
+    async def portal_photo_fee_credit(booking_id: str, user: dict = Depends(get_current_user)):
+        """Use one of my photo session credits on my own session."""
+        if user.get("role") != "client" or not user.get("client_id"):
+            raise HTTPException(status_code=403, detail="Client account required")
+        bookings = await sessions.session_bookings(g, booking_id)
+        if not bookings or fee.payer_of(bookings)["client_id"] != user["client_id"]:
+            raise HTTPException(status_code=404, detail="Photography session not found.")
+        await session_credit.use(g, booking_id, user)
+        bookings, session_fee = await fee.load(g, booking_id)
+        return {**fee.view(session_fee, bookings, staff=False), "use_credit": None}
 
     # A client changing their own booked session (change_rules.py says when they may).
 
@@ -457,6 +481,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "public_photography_page": public_photography_page, "admin_photo_cover_save": admin_photo_cover_save,
         "admin_photo_cover_remove": admin_photo_cover_remove, "admin_photo_cover_focus": admin_photo_cover_focus,
         "admin_photo_catalog": admin_photo_catalog, "admin_photo_catalog_add": admin_photo_catalog_add,
+        "admin_photo_fee_credit": admin_photo_fee_credit, "portal_photo_fee_credit": portal_photo_fee_credit,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,

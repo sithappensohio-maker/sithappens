@@ -126,6 +126,10 @@ def describe(service: Optional[dict]) -> Optional[dict]:
         # Who may book it online: "" for anyone, or the sentence for a training-graduates session type.
         "eligibility": service_fields.GRADUATES if service_fields.graduates_only(service) else service_fields.ANYONE,
         "eligibility_note": service_fields.GRADUATES_NOTE if service_fields.graduates_only(service) else "",
+        # Whether one photo session credit pays for it, and how much of the fee that is
+        # (the session with the pets its price covers; extra pets still pay their fee).
+        "accepts_credit": service_fields.accepts_credit(service),
+        "credit_covers": service_fields.credit_cover(service) if service_fields.accepts_credit(service) else 0.0,
         # The same shape as domains/payment_timing.describe, so a screen that reads `payment` needs no new case.
         "payment": ({"timing": "pay_online", "short": "Pay online to book",
                      "detail": "The session fee is paid online when you book. Your time is held for a few minutes while you pay.",
@@ -139,6 +143,18 @@ def describe(service: Optional[dict]) -> Optional[dict]:
 
 def settled(fee: Optional[dict]) -> bool:
     return bool((fee or {}).get("paid") or (fee or {}).get("waived"))
+
+
+def credit_of(fee: Optional[dict]) -> dict:
+    """The photo session credit standing against this fee ({} when there is none,
+    or it was given back). session_credit.py puts it there and takes it off."""
+    credit = (fee or {}).get("credit")
+    return credit if isinstance(credit, dict) and not credit.get("returned_at") else {}
+
+
+def credit_value(fee: Optional[dict]) -> float:
+    """How much of the fee that credit pays. `fee.price` is always what is left to pay in money."""
+    return round(float(credit_of(fee).get("value") or 0), 2)
 
 
 def stamp_new_booking(doc: dict, service: Optional[dict], *, is_staff: bool) -> None:
@@ -206,13 +222,19 @@ async def ensure(g: dict, bookings: List[dict]) -> dict:
         return fee
     service = await _service(g, bookings)
     pets = max(1, len(live))
-    price = service_fields.fee_for(service, pets)
+    # A photo session credit on the fee pays its share; the price is what is left to pay in money.
+    covered = credit_value(fee)
+    price = round(max(0.0, service_fields.fee_for(service, pets) - covered), 2)
     if fee and abs(float(fee.get("price") or 0) - price) < 0.005 and fee.get("pets") == pets:
         return fee
     now = g["now_iso"]()
     changes: Dict[str, Any] = {"fee.price": price, "fee.pets": pets, "fee.service_id": (service or {}).get("id"),
                                "fee.pay_when": service_fields.pay_when(service), "updated_at": now}
-    if price <= 0.005:
+    by_credit = price <= 0.005 and covered > 0.005
+    if by_credit:
+        # A pet left the session and the credit now covers all of it: it is paid, by the credit.
+        changes.update({"fee.paid": True, "fee.paid_at": now, "fee.paid_amount": 0.0, "fee.paid_how": "credit"})
+    elif price <= 0.005:
         changes.update({"fee.waived": True, "fee.waived_reason": "No charge", "fee.waived_at": now})
     if not fee:
         # First opened: the session keeps the change terms it was booked under (change_rules.py).
@@ -227,6 +249,8 @@ async def ensure(g: dict, bookings: List[dict]) -> dict:
             upsert=True)
     except DuplicateKeyError:
         pass   # settled, or opened, by another request in the same moment: read what is there
+    if by_credit:   # settled, so it stops being an unpaid hold (release_lapsed deletes those)
+        await db.bookings.update_many({"id": {"$in": [b["id"] for b in bookings]}}, {"$unset": {HOLD: ""}})
     return await _fee_row(g, key)
 
 
@@ -261,7 +285,11 @@ def view(fee: dict, bookings: List[dict], *, staff: bool) -> dict:
         "applies": True, "state": state_of(fee), "price": round(float(fee.get("price") or 0), 2),
         "pets": int(fee.get("pets") or 1), "pay_when": fee.get("pay_when") or service_fields.PAY_ONLINE,
         "paid_at": fee.get("paid_at"), "paid_amount": round(float(fee.get("paid_amount") or 0), 2),
-        "paid_how": stamp.get("method") or ("online" if fee.get("paid") else ""),
+        "paid_how": stamp.get("method") or ("credit" if fee.get("paid_how") == "credit" else "online" if fee.get("paid") else ""),
+        # A photo session credit used on it: what it pays, and the whole fee before it
+        # (`price` is what is left to pay in money). `returned` once the session was cancelled.
+        "credit_value": credit_value(fee), "full_price": round(float(fee.get("price") or 0) + credit_value(fee), 2),
+        "credit_returned": bool(isinstance(fee.get("credit"), dict) and fee["credit"].get("returned_at")),
         "hold_until": hold if not settled(fee) else None,
         "refund_state": "sent" if fee.get("refunded") else str((fee.get("refund") or {}).get("state") or ""),
         "refund_amount": round(float((fee.get("refund") or {}).get("amount") or 0), 2),
@@ -369,6 +397,22 @@ async def release_lapsed(g: dict) -> int:
     if not lapsed:
         return 0
     keys = list({sessions.key_of(b) for b in lapsed})
+    # A photo session credit was put on one of them, but the rest of its fee was never paid:
+    # the credit goes back BEFORE the session is deleted. One that could not be given back
+    # this time is left alone and tried again on the next pass, so a credit is never lost.
+    from domains.photography import session_credit   # late: it imports this module
+    stuck = set()
+    async for row in db.photo_sessions.find({"session_key": {"$in": keys}, "fee.credit": {"$exists": True}},
+                                            {"_id": 0, "session_key": 1, "fee": 1}):
+        fee_row = row.get("fee") if isinstance(row.get("fee"), dict) else {}
+        if credit_of(fee_row) and not await session_credit.give_back(
+                g, row["session_key"], fee_row, None, "Its time was not kept: the rest of the fee was not paid in time"):
+            stuck.add(row["session_key"])
+    if stuck:
+        lapsed = [b for b in lapsed if sessions.key_of(b) not in stuck]
+        keys = [k for k in keys if k not in stuck]
+        if not lapsed:
+            return 0
     # Through the deletion log, like every hard delete of a backed-up row.
     gone = await deletion_log.delete_many(db, "bookings", {**UNPAID_HOLD, HOLD: {"$type": "string", "$lte": now},
                                                            "id": {"$in": [b["id"] for b in lapsed]}})
@@ -723,6 +767,8 @@ async def money_back(g: dict, bookings: List[dict], fee: dict, user: Optional[di
     db = g["db"]
     if not fee.get("paid"):
         return {"state": "none"}
+    if fee.get("paid_how") == "credit" and change_rules.paid_of(fee) <= 0.005:
+        return {"state": "none"}   # a photo session credit paid all of it: no money was taken, so none goes back
     kept = kept_of(fee)
     if kept > 0.005 and _due_back(fee, fee.get("paid_amount")) <= 0.005 and not fee.get("refunded"):
         # All of it is kept: no money moves, and nothing is owed back.
@@ -802,12 +848,18 @@ async def after_closed(g: dict, booking_id: str, user: Optional[dict], late: Opt
         bookings = await sessions.session_bookings(g, booking_id)
         if not any(is_fee_session(b) for b in bookings) or sessions.live_of(bookings):
             return None
-        fee = await _fee_row(g, sessions.key_of(bookings[0]))
-        if not fee.get("paid"):
-            return None
+        key = sessions.key_of(bookings[0])
+        fee = await _fee_row(g, key)
+        # A photo session credit used on it always goes back whole, late or not, paid up or not.
+        from domains.photography import session_credit   # late: it imports this module
+        credit_back = await session_credit.give_back(g, key, fee, user, "The session was cancelled")
+        credit_note = {"credits_returned": 1} if credit_back else {}
+        if not fee.get("paid") or (credit_back and change_rules.paid_of(fee) <= 0.005):
+            # No money was paid (unpaid, or the credit paid all of it): nothing else to give back.
+            return {"state": "credit", "amount": 0.0, **credit_note} if credit_back else None
         if late and late.get("late"):
             fee = await keep_late_share(g, bookings, fee, late, user)
-        return await money_back(g, bookings, fee, user)
+        return {**(await money_back(g, bookings, fee, user)), **credit_note}
     except Exception as exc:
         _log.error("photography session of booking %s: refund after cancel not completed: %s", booking_id, exc)
         return {"state": "manual"}

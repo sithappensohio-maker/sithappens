@@ -88,6 +88,10 @@ class PhotoServiceIn(BaseModel):
     # completed a training program (photography/eligibility.py). Staff can
     # always book it for anyone.
     eligibility: Literal["anyone", "training_graduates"] = "anyone"
+    # Whether one photo session credit (from a prepaid photography pack) pays
+    # for a session of this type (photography/session_credit.py). Off unless
+    # the owner says so: a credit bought for a $50 session must not buy a $100 one.
+    accepts_credit: bool = False
 
 
 def clean(photo: Optional[dict], service_type: Optional[str]) -> Optional[dict]:
@@ -140,6 +144,22 @@ def is_private(service: Optional[dict]) -> bool:
 
 # Mongo: services a client may be offered (everything that is not a private session type).
 NOT_PRIVATE = {"photo.visibility": {"$ne": "private"}}
+
+
+def accepts_credit(service: Optional[dict]) -> bool:
+    """A photo session credit pays for a session of this type."""
+    return bool(of(service).get("accepts_credit"))
+
+
+def credit_cover(service: Optional[dict]) -> float:
+    """What one photo session credit pays of a session's fee: the session for the
+    pets its price covers. Each pet past that still pays the extra-pet fee."""
+    photo = of(service)
+    try:
+        included = max(1, int(photo.get("included_pets") or 1))
+    except (TypeError, ValueError):
+        included = 1
+    return fee_for(service, included)
 
 
 def graduates_only(service: Optional[dict]) -> bool:
