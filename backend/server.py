@@ -62011,7 +62011,7 @@ globals().update(register_video_session_routes(api=api, server_globals=globals()
 # production status, customers' gallery links, Pixieset sales (domains/photography).
 from domains.photography.routes import (  # noqa: E402,F401
     PhotoChecklistIn, PhotoClientCancelIn, PhotoDeadlineIn, PhotoExternalSaleIn, PhotoGalleryEditIn, PhotoGalleryIn, PhotoMoveIn,
-    PhotoNotesIn, PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoShootProofBrandIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
+    PhotoNotesIn, PhotoFeePayIn, PhotoFeeWaiveIn, PhotoQuestionnaireIn, PhotoShootProofBrandIn, PhotoShootProofGalleryIn, PhotoShootProofPriceSheetIn, PhotoStageIn, PhotoStudioSettingsIn, register_photography_routes,
 )
 globals().update(register_photography_routes(api=api, server_globals=globals()))
 

@@ -20,6 +20,7 @@ ACTIONS = (
     "photo_settings_changed", "photo_service_cover_changed", "photo_service_cover_removed",
     "photo_session_types_added",
     "photo_shootproof_connect_started", "photo_shootproof_disconnected", "photo_shootproof_studio_chosen",
+    "photo_shootproof_prices_chosen", "photo_gallery_made_in_shootproof",
 )
 
 
@@ -53,6 +54,8 @@ def action_for(method: str, path: str) -> Optional[str]:
             return "photo_gallery_deadline_changed"
         if tail.endswith("/galleries"):
             return "photo_gallery_attached"
+        if tail.endswith("/galleries/shootproof"):
+            return "photo_gallery_made_in_shootproof"
     if tail.startswith("galleries/"):
         if tail.endswith("/publish"):
             return "photo_gallery_published"
@@ -73,7 +76,7 @@ def action_for(method: str, path: str) -> Optional[str]:
     if tail.startswith("shootproof"):
         # (Pressing Connect only opens ShootProof's page. Whether it ended up connected is on the Settings screen.)
         return {"shootproof/connect": "photo_shootproof_connect_started", "shootproof/disconnect": "photo_shootproof_disconnected",
-                "shootproof/brand": "photo_shootproof_studio_chosen"}.get(tail)
+                "shootproof/brand": "photo_shootproof_studio_chosen", "shootproof/price-sheet": "photo_shootproof_prices_chosen"}.get(tail)
     if tail.startswith("settings"):
         return "photo_settings_changed"
     return None

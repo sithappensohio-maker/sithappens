@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from domains.photography import (
     catalog, change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
-    questionnaire, report, session_credit, sessions, shootproof, studio_settings,
+    questionnaire, report, session_credit, sessions, shootproof, shootproof_galleries, studio_settings,
 )
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
@@ -104,6 +104,17 @@ class PhotoShootProofBrandIn(BaseModel):
     brand_id: str = Field(min_length=1, max_length=64)
 
 
+class PhotoShootProofPriceSheetIn(BaseModel):
+    price_sheet_id: Optional[str] = Field(default=None, max_length=64)   # empty = new galleries are for viewing only
+
+
+class PhotoShootProofGalleryIn(BaseModel):
+    """A gallery the app makes in ShootProof. No link: ShootProof gives it."""
+    client_id: Optional[str] = Field(default=None, max_length=64)
+    title: str = Field(default="", max_length=160)
+    expires_on: Optional[str] = Field(default=None, max_length=10)
+
+
 class PhotoStudioSettingsIn(BaseModel):
     dashboard_url: str = Field(default="", max_length=500)
     gallery_domains: List[str] = Field(default_factory=list, max_length=studio_settings.MAX_DOMAINS)
@@ -163,6 +174,10 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def _session_view(booking_id: str, user: dict) -> dict:
         out = await sessions.detail(g, booking_id)
         out["galleries"] = await galleries.for_session(g, booking_id, with_link=_sees_links(user))
+        # Whether "Create ShootProof gallery" can be offered here (connected, and a studio is chosen).
+        ready = await shootproof_galleries.status(g)
+        out["shootproof"] = {"ready": ready["ready"], "for_sale": bool(ready["price_sheet"]),
+                             "price_sheet_name": (ready["price_sheet"] or {}).get("name") or ""}
         out["questionnaire"] = await questionnaire.read(g, booking_id, user)
         out["fee"] = await _fee_view(booking_id, staff=True)   # payment status, apart from the production status
         return out
@@ -355,6 +370,11 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_gallery_attach(booking_id: str, body: PhotoGalleryIn, user: dict = Depends(gallery_staff)):
         return await galleries.attach(g, booking_id, body.model_dump(), user)
 
+    @api.post("/admin/photography/sessions/{booking_id}/galleries/shootproof")
+    async def admin_photo_gallery_make(booking_id: str, body: PhotoShootProofGalleryIn, user: dict = Depends(gallery_staff)):
+        """Make this session's gallery in ShootProof (switched off until it is delivered) and add it here as a draft."""
+        return await shootproof_galleries.create_for_session(g, booking_id, body.model_dump(), user)
+
     @api.put("/admin/photography/galleries/{gallery_id}")
     async def admin_photo_gallery_edit(gallery_id: str, body: PhotoGalleryEditIn, user: dict = Depends(gallery_staff)):
         return await galleries.update(g, gallery_id, body.model_dump(exclude_unset=True), user)
@@ -446,8 +466,20 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     @api.get("/admin/photography/shootproof")
     async def admin_photo_shootproof(user: dict = Depends(settings_staff)):
-        """Whether ShootProof is connected, as which account, and for which studio. Never a key."""
-        return await shootproof.status(g)
+        """Whether ShootProof is connected, as which account, for which studio, and what new galleries sell from. Never a key."""
+        return await shootproof_galleries.status(g)
+
+    @api.get("/admin/photography/shootproof/price-sheets")
+    async def admin_photo_shootproof_price_sheets(user: dict = Depends(settings_staff)):
+        """The studio's ShootProof price sheets, read from ShootProof now."""
+        _owner_only(user)
+        return {"price_sheets": await shootproof_galleries.price_sheets(g)}
+
+    @api.put("/admin/photography/shootproof/price-sheet")
+    async def admin_photo_shootproof_price_sheet(body: PhotoShootProofPriceSheetIn, user: dict = Depends(settings_staff)):
+        """Which price sheet a new gallery is for sale with (none = for viewing only)."""
+        _owner_only(user)
+        return await shootproof_galleries.choose_price_sheet(g, body.price_sheet_id)
 
     @api.post("/admin/photography/shootproof/connect")
     async def admin_photo_shootproof_connect(user: dict = Depends(settings_staff)):
@@ -460,22 +492,24 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         """Ask ShootProof whose account this is and which studios it can use: the test that the connection works."""
         _owner_only(user)
         try:
-            return await shootproof.check(g)
+            await shootproof.check(g)
         except shootproof.ShootProofError as exc:
             if not exc.reconnect:   # a reconnect error already wrote its own note
                 await shootproof._note_error(g, str(exc), broken=False)
-            return await shootproof.status(g)
+        return await shootproof_galleries.status(g)
 
     @api.put("/admin/photography/shootproof/brand")
     async def admin_photo_shootproof_brand(body: PhotoShootProofBrandIn, user: dict = Depends(settings_staff)):
         """Which of the account's studios this app works with (only asked when there is more than one)."""
         _owner_only(user)
-        return await shootproof.choose_brand(g, body.brand_id)
+        await shootproof.choose_brand(g, body.brand_id)
+        return await shootproof_galleries.status(g)
 
     @api.post("/admin/photography/shootproof/disconnect")
     async def admin_photo_shootproof_disconnect(user: dict = Depends(settings_staff)):
         _owner_only(user)
-        return await shootproof.disconnect(g)
+        await shootproof.disconnect(g)
+        return await shootproof_galleries.status(g)
 
     @api.get("/photography/shootproof/callback")
     async def photo_shootproof_callback(code: str = Query(default=""), state: str = Query(default=""),
@@ -552,6 +586,8 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_shootproof": admin_photo_shootproof, "admin_photo_shootproof_connect": admin_photo_shootproof_connect,
         "admin_photo_shootproof_check": admin_photo_shootproof_check, "admin_photo_shootproof_brand": admin_photo_shootproof_brand,
         "admin_photo_shootproof_disconnect": admin_photo_shootproof_disconnect, "photo_shootproof_callback": photo_shootproof_callback,
+        "admin_photo_shootproof_price_sheets": admin_photo_shootproof_price_sheets,
+        "admin_photo_shootproof_price_sheet": admin_photo_shootproof_price_sheet, "admin_photo_gallery_make": admin_photo_gallery_make,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,
