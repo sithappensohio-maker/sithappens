@@ -84,6 +84,15 @@ services:
       # <APP_PUBLIC_URL>/api/video-sessions/meet/callback.
       GOOGLE_MEET_CLIENT_ID: "${GOOGLE_MEET_CLIENT_ID:-}"
       GOOGLE_MEET_CLIENT_SECRET: "${GOOGLE_MEET_CLIENT_SECRET:-}"
+      # The studio's ShootProof account (domains/photography/shootproof.py).
+      # Same optional convention: a safe no-op until this is set AND the owner
+      # presses "Connect ShootProof" in Photography Studio → Settings. It is
+      # the App ID ShootProof issued for this app (there is no secret). The
+      # return address ShootProof sends the owner back to is
+      # <APP_PUBLIC_URL>/api/photography/shootproof/callback, which must be one
+      # of the addresses registered with ShootProof, so APP_PUBLIC_URL above
+      # must be set too.
+      SHOOTPROOF_CLIENT_ID: "${SHOOTPROOF_CLIENT_ID:-}"
     volumes:
       # Persistent host bind mount for in-app JSON backups and pre-restore snapshots.
       # NOTE: ./backups is deliberately UNLABELLED - it is shared with the mongo

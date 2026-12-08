@@ -93,8 +93,8 @@ export default function ShootProofConnect() {
     <p className="text-[14px] mt-2 rounded-md border p-2" style={{ color: `rgb(${orange})`, borderColor: `rgba(${orange},0.5)` }} data-testid="shootproof-wrong-return">
       <i className="fas fa-triangle-exclamation mr-2" />
       After you sign in, ShootProof would send you to <code className="break-all">{sp.redirect_uri}</code>, which is not this site. The server
-      has not been told its own address: add <code className="break-all">APP_PUBLIC_URL={window.location.origin}</code> to the backend&apos;s <code>.env</code> file
-      and restart the app before connecting.
+      has not been told its own address: add <code className="break-all">APP_PUBLIC_URL={window.location.origin}</code> to the same <code>.env</code> file
+      and start the app again before connecting.
     </p>
   );
 
@@ -156,8 +156,8 @@ export default function ShootProofConnect() {
           <summary className="text-[14px] font-bold text-shText cursor-pointer">Not set up on the server yet: how to set it up (once)</summary>
           <ol className="list-decimal pl-5 mt-2 space-y-1.5 text-[14px] text-shText">
             <li>Find the App ID in ShootProof&apos;s email (&quot;Your new App ID is…&quot;).</li>
-            <li>On the server, add this line to the backend&apos;s <code>.env</code> file, with your App ID after the equals sign: <code className="break-all">SHOOTPROOF_CLIENT_ID=</code></li>
-            <li>Restart the app, then come back here and press Connect ShootProof.</li>
+            <li>On the server, add this line to the <code>.env</code> file that sits beside <code>docker-compose.yml</code>, with your App ID after the equals sign: <code className="break-all">SHOOTPROOF_CLIENT_ID=</code></li>
+            <li>Start the app again the way you do after an update (a new setting is only read when the app is started again), then come back here and press Connect ShootProof.</li>
           </ol>
           {returnNote}
           <p className="text-[13px] text-shTextMuted mt-2">
