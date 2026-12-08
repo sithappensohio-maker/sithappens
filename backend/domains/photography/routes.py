@@ -439,6 +439,11 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_gallery_edit(gallery_id: str, body: PhotoGalleryEditIn, user: dict = Depends(gallery_staff)):
         return await galleries.update(g, gallery_id, body.model_dump(exclude_unset=True), user)
 
+    @api.post("/admin/photography/galleries/{gallery_id}/cover/shootproof")
+    async def admin_photo_gallery_cover_from_shootproof(gallery_id: str, user: dict = Depends(gallery_staff)):
+        """Use the gallery's cover photo in ShootProof (or its first photo) as its cover here."""
+        return await shootproof_galleries.use_cover(g, gallery_id, user)
+
     @api.post("/admin/photography/galleries/{gallery_id}/publish")
     async def admin_photo_gallery_publish(gallery_id: str, user: dict = Depends(gallery_staff)):
         return await galleries.publish(g, gallery_id, user)
@@ -648,6 +653,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_shootproof_disconnect": admin_photo_shootproof_disconnect, "photo_shootproof_callback": photo_shootproof_callback,
         "admin_photo_shootproof_price_sheets": admin_photo_shootproof_price_sheets,
         "admin_photo_shootproof_price_sheet": admin_photo_shootproof_price_sheet, "admin_photo_gallery_make": admin_photo_gallery_make,
+        "admin_photo_gallery_cover_from_shootproof": admin_photo_gallery_cover_from_shootproof,
         "admin_photo_client_galleries": admin_photo_client_galleries, "admin_photo_client_gallery_add": admin_photo_client_gallery_add,
         "admin_photo_client_gallery_make": admin_photo_client_gallery_make, "admin_photo_client_search": admin_photo_client_search,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,

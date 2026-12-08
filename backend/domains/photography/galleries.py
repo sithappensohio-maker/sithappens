@@ -337,6 +337,7 @@ async def update(g: dict, gallery_id: str, body: dict, user: dict) -> dict:
         changes["gallery_pin"] = str(body.get("gallery_pin") or "").strip()[:60]
     if "cover_image" in body:
         changes["cover_image"] = _clean_cover(body.get("cover_image"))
+        changes["cover_source"] = "staff" if changes["cover_image"] else None   # staff's own choice: delivery won't replace it
     if "expires_on" in body:
         changes["expires_on"] = _clean_expiry(body.get("expires_on"))
     if "client_id" in body and standalone(gallery) and str(body.get("client_id") or "").strip() != gallery.get("client_id"):
