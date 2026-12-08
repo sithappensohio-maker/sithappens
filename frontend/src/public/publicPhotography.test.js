@@ -94,6 +94,18 @@ test("a visitor sees each session type with its price, how it is paid and what t
   expect(q("site-photo-service-notice-s9")).toBeNull();
 });
 
+test("a cover is cut around the part the owner chose, and around the middle when none was chosen", async () => {
+  await mount();
+  expect(q("site-photo-service-cover-s1").style.objectPosition).toBe("");
+  act(() => root.unmount());
+  container.remove();
+  container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  _resetPublicSiteCacheForTests();
+  page = { session_types: [{ ...TYPE, cover_focus: { x: 20, y: 80 } }, OLDER], photos: PHOTOS, studio: STUDIO };
+  await mount();
+  expect(q("site-photo-service-cover-s1").style.objectPosition).toBe("20% 80%");
+});
+
 test("Book sends a visitor to sign in and then into that session type; staff go to the studio", async () => {
   await mount();
   expect(q("site-photo-book").getAttribute("href")).toBe("/portal?view=photography");

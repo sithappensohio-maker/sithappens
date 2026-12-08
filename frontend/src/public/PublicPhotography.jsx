@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, API_BASE } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { shortDate } from "../lib/bookingBlocks";
+import CoverPicture from "../components/photography/CoverPicture";
 import { photoFaqItems } from "../lib/photoFaq";
 import { feeSummary, money } from "../lib/photoSessionFee";
 import PublicSiteShell from "./PublicSiteShell";
@@ -151,7 +152,7 @@ export default function PublicPhotography() {
               const cover = coverUrl(s);
               return (
                 <article key={s.id} className="sh-site-card flex flex-col" style={{ "--card-accent": "var(--sh-orange)" }} data-testid={`site-photo-service-${s.id}`}>
-                  {cover && <img src={cover} alt="" loading="lazy" className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`site-photo-service-cover-${s.id}`} />}
+                  {cover && <CoverPicture src={cover} focus={s.cover_focus} loading="lazy" className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`site-photo-service-cover-${s.id}`} />}
                   {s.kind_label && <p className="text-[10px] font-black uppercase tracking-[0.25em] text-shOrange mb-1"><i className="fas fa-camera mr-1.5" />{s.kind_label}</p>}
                   <h3 className="text-[19px] font-black uppercase italic tracking-tight text-white leading-tight">{s.name}</h3>
                   {s.description && <p className="text-[14px] text-gray-300 leading-relaxed mt-2">{s.description}</p>}

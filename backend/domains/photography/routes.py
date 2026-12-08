@@ -110,6 +110,14 @@ class PhotoGalleryNotifyIn(BaseModel):
 class PhotoCoverIn(BaseModel):
     """`data` is a base64 data URL (`data:image/jpeg;base64,...`), like every other picture upload."""
     data: str = Field(min_length=10)
+    # The part of the picture the cards keep in view, 0-100 across and down. Left out = the middle.
+    focus_x: Optional[float] = Field(default=None, ge=0, le=100)
+    focus_y: Optional[float] = Field(default=None, ge=0, le=100)
+
+
+class PhotoCoverFocusIn(BaseModel):
+    x: float = Field(ge=0, le=100)
+    y: float = Field(ge=0, le=100)
 
 
 def register_photography_routes(*, api, server_globals: dict) -> dict:
@@ -383,7 +391,12 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     @api.post("/admin/photography/services/{service_id}/cover")
     async def admin_photo_cover_save(service_id: str, body: PhotoCoverIn, user: dict = Depends(settings_staff)):
-        return await public_page.save_cover(g, service_id, body.data, user)
+        return await public_page.save_cover(g, service_id, body.data, user, body.focus_x, body.focus_y)
+
+    @api.put("/admin/photography/services/{service_id}/cover/focus")
+    async def admin_photo_cover_focus(service_id: str, body: PhotoCoverFocusIn, user: dict = Depends(settings_staff)):
+        """Which part of the cover the cards keep in view."""
+        return await public_page.set_cover_focus(g, service_id, body.x, body.y)
 
     @api.delete("/admin/photography/services/{service_id}/cover")
     async def admin_photo_cover_remove(service_id: str, user: dict = Depends(settings_staff)):
@@ -429,7 +442,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_fee": admin_photo_fee, "admin_photo_fee_pay": admin_photo_fee_pay,
         "admin_photo_fee_waive": admin_photo_fee_waive, "admin_photo_fee_given_back": admin_photo_fee_given_back,
         "public_photography_page": public_photography_page, "admin_photo_cover_save": admin_photo_cover_save,
-        "admin_photo_cover_remove": admin_photo_cover_remove,
+        "admin_photo_cover_remove": admin_photo_cover_remove, "admin_photo_cover_focus": admin_photo_cover_focus,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,

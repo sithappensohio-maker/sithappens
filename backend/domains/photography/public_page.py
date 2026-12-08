@@ -19,6 +19,12 @@ A session type's cover picture is one small web-sized image kept in
 `photo_service_covers` (one row per service); the service only holds its id
 (`photo_cover_id`), outside the `photo` block so saving the service from any
 screen never drops it.
+
+The cards show that cover in a fixed wide shape, so part of a picture is
+cut off. `photo_cover_focus` (beside `photo_cover_id`, for the same reason)
+is the spot the owner wants kept in view: `{"x", "y"}`, each 0-100 across
+and down the picture. Not set = the middle. It belongs to one picture: a new
+cover starts from the middle again unless a spot is sent with it.
 """
 from __future__ import annotations
 
@@ -63,6 +69,24 @@ def cover_version(service: Optional[dict]) -> Optional[str]:
     return str((service or {}).get("photo_cover_id") or "")[:8] or None
 
 
+def _focus(x, y) -> Optional[dict]:
+    """A spot as stored: whole numbers 0-100. None = the middle (nothing to store)."""
+    try:
+        spot = {"x": min(100, max(0, int(round(float(x))))), "y": min(100, max(0, int(round(float(y)))))}
+    except (TypeError, ValueError):
+        return None
+    return None if spot == {"x": 50, "y": 50} else spot
+
+
+def cover_focus(service: Optional[dict]) -> Optional[dict]:
+    """The spot of its cover a session type's card keeps in view, or None for the middle."""
+    s = service or {}
+    raw = s.get("photo_cover_focus")
+    if not s.get("photo_cover_id") or not isinstance(raw, dict):
+        return None
+    return _focus(raw.get("x"), raw.get("y"))
+
+
 # ───────────────────────────────────────────── the page
 
 async def page(g: dict) -> dict:
@@ -82,6 +106,7 @@ async def page(g: dict) -> dict:
             # None for an older session type with no fee of its own: it is priced and paid at check-out.
             "session_fee": described,
             "cover_version": cover_version(s),
+            "cover_focus": cover_focus(s),
         })
     photos = await db.photography_gallery.find(
         {"active": True}, {"_id": 0, "id": 1, "title": 1, "caption": 1, "featured": 1, "sort_order": 1}).to_list(500)
@@ -131,8 +156,13 @@ async def _service(g: dict, service_id: str) -> dict:
     return service
 
 
-async def save_cover(g: dict, service_id: str, data_url: str, user: Optional[dict]) -> dict:
-    """Give a session type its cover picture (replacing the one it had)."""
+async def save_cover(g: dict, service_id: str, data_url: str, user: Optional[dict],
+                     focus_x: Optional[float] = None, focus_y: Optional[float] = None) -> dict:
+    """Give a session type its cover picture (replacing the one it had).
+
+    The spot kept in view was chosen on the old picture, so it never carries
+    over: the new one gets the spot sent with it, or the middle.
+    """
     db = g["db"]
     await _service(g, service_id)
     _mime, blob = image_pipeline.decode_data_url(data_url)
@@ -141,14 +171,34 @@ async def save_cover(g: dict, service_id: str, data_url: str, user: Optional[dic
     await db.photo_service_covers.insert_one({
         "id": cover_id, "service_id": service_id, "mime": mime, "b64": base64.b64encode(data).decode("ascii"),
         "w": w, "h": h, "size_bytes": len(data), "created_at": now, "created_by": _who(user)})
-    await db.services.update_one({"id": service_id}, {"$set": {"photo_cover_id": cover_id}})
+    spot = _focus(focus_x, focus_y) if focus_x is not None and focus_y is not None else None
+    change = {"$set": {"photo_cover_id": cover_id, **({"photo_cover_focus": spot} if spot else {})}}
+    if not spot:
+        change["$unset"] = {"photo_cover_focus": ""}
+    await db.services.update_one({"id": service_id}, change)
     await deletion_log.delete_many(db, "photo_service_covers", {"service_id": service_id, "id": {"$ne": cover_id}})
-    return {"ok": True, "cover_version": cover_id[:8]}
+    return {"ok": True, "cover_version": cover_id[:8], "cover_focus": spot}
+
+
+async def set_cover_focus(g: dict, service_id: str, x: float, y: float) -> dict:
+    """Choose which part of the cover the cards keep in view. The middle clears it."""
+    db = g["db"]
+    service = await _service(g, service_id)
+    cover_id = service.get("photo_cover_id")
+    if not cover_id:
+        raise HTTPException(status_code=409, detail="Add a cover picture first, then choose the part to keep in view.")
+    spot = _focus(x, y)
+    change = {"$set": {"photo_cover_focus": spot}} if spot else {"$unset": {"photo_cover_focus": ""}}
+    # Only for the picture the spot was chosen on: one swapped in meanwhile keeps its own.
+    done = await db.services.update_one({"id": service_id, "photo_cover_id": cover_id}, change)
+    if not done.matched_count:
+        raise HTTPException(status_code=409, detail="The cover picture was changed a moment ago. Open the session type again and choose the spot on the new picture.")
+    return {"ok": True, "cover_version": cover_id[:8], "cover_focus": spot}
 
 
 async def remove_cover(g: dict, service_id: str) -> dict:
     db = g["db"]
-    await db.services.update_one({"id": service_id}, {"$unset": {"photo_cover_id": ""}})
+    await db.services.update_one({"id": service_id}, {"$unset": {"photo_cover_id": "", "photo_cover_focus": ""}})
     await deletion_log.delete_many(db, "photo_service_covers", {"service_id": service_id})
     return {"ok": True, "cover_version": None}
 

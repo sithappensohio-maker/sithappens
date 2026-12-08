@@ -293,6 +293,87 @@ test("a session type's cover picture is sent after the type itself, and a failed
   close();
 });
 
+// A press on the whole-picture picker, as if the picture were 200 x 100 on screen.
+const pressCover = async (clientX, clientY) => {
+  const el = q("photo-type-cover-focus");
+  el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 });
+  await act(async () => { el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX, clientY })); });
+  await flush();
+};
+const dotAt = () => [q("photo-type-cover-focus-dot").style.left, q("photo-type-cover-focus-dot").style.top];
+
+test("the part of a new cover to keep in view is chosen on the picture and sent with it", async () => {
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-edit-s1");
+  expect(q("photo-type-cover-focus")).toBeNull();   // no picture, nothing to choose on
+  await pickFile("photo-type-cover");
+
+  // A new picture starts from the middle, and the card preview shows that.
+  expect(dotAt()).toEqual(["50%", "50%"]);
+  expect(q("photo-type-cover-preview").style.objectPosition).toBe("");
+  expect(q("photo-type-cover-focus-reset")).toBeNull();
+
+  await pressCover(40, 80);
+  expect(dotAt()).toEqual(["20%", "80%"]);
+  expect(q("photo-type-cover-preview").style.objectPosition).toBe("20% 80%");
+
+  // Back to the middle, then a spot again: what is sent is what is showing at Save.
+  await click("photo-type-cover-focus-reset");
+  expect(dotAt()).toEqual(["50%", "50%"]);
+  await pressCover(150, 10);
+  await click("photo-type-save");
+  expect(calls(api.post, "/admin/photography/services/s1/cover")).toEqual([
+    ["/admin/photography/services/s1/cover", { data: "data:image/jpeg;base64,COVER", focus_x: 75, focus_y: 10 }]]);
+  expect(calls(api.put, "/admin/photography/services/s1/cover/focus")).toHaveLength(0);   // one call, not two
+  close();
+});
+
+test("the spot on a cover already saved is changed on its own, and only when it really changed", async () => {
+  const made = URL.createObjectURL, freed = URL.revokeObjectURL;
+  URL.createObjectURL = jest.fn(() => "blob:saved-cover");
+  URL.revokeObjectURL = jest.fn();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...rest) => {
+    if (url === "/services") return Promise.resolve({ data: [{ id: "s1", name: "Standard Studio Portrait", service_type: "photography", base_price: 50,
+      duration_minutes: 30, active: true, photo: { max_pets: 2 }, photo_cover_id: "c0ffee00-1", photo_cover_focus: { x: 30, y: 60 } }] });
+    if (url === "/admin/photography/services/s1/cover") return Promise.resolve({ data: new Blob(["x"]) });
+    return base(url, ...rest);
+  });
+  try {
+    const { close } = await open(ALL);
+    await click("photo-studio-tab-types");
+
+    // Opens on the saved spot. Saving without touching it sends nothing about the picture.
+    await click("photo-type-edit-s1");
+    expect(q("photo-type-cover-preview").getAttribute("src")).toBe("blob:saved-cover");
+    expect(dotAt()).toEqual(["30%", "60%"]);
+    await click("photo-type-save");
+    expect(calls(api.put, "/services/s1")).toHaveLength(1);
+    expect(calls(api.put, "/admin/photography/services/s1/cover/focus")).toHaveLength(0);
+    expect(calls(api.post, "/admin/photography/services/s1/cover")).toHaveLength(0);
+
+    // A new spot on the same picture: the spot alone is sent, the picture is not uploaded again.
+    await click("photo-type-edit-s1");
+    await pressCover(100, 25);
+    await click("photo-type-save");
+    expect(calls(api.put, "/admin/photography/services/s1/cover/focus")).toEqual([["/admin/photography/services/s1/cover/focus", { x: 50, y: 25 }]]);
+    expect(calls(api.post, "/admin/photography/services/s1/cover")).toHaveLength(0);
+
+    // A new picture forgets the old picture's spot.
+    await click("photo-type-edit-s1");
+    expect(dotAt()).toEqual(["30%", "60%"]);
+    await pickFile("photo-type-cover");
+    expect(dotAt()).toEqual(["50%", "50%"]);
+    await click("photo-type-save");
+    expect(calls(api.post, "/admin/photography/services/s1/cover")).toEqual([["/admin/photography/services/s1/cover", { data: "data:image/jpeg;base64,COVER" }]]);
+    close();
+  } finally {
+    URL.createObjectURL = made;
+    URL.revokeObjectURL = freed;
+  }
+});
+
 test("the shapes sent for a session type and the sums shown for an order", () => {
   const form = blankSessionType();
   form.name = "  Studio  "; form.photo.included_pets = 5; form.photo.max_pets = 2; form.photo.gallery_delivery_days = "10";

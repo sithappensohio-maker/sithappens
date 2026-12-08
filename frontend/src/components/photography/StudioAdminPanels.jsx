@@ -3,12 +3,14 @@ import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { todayISO } from "../../lib/date";
 import { compressImage } from "../../lib/imageCompress";
+import { CENTRE, coverFocus, isCentre, sameSpot } from "../../lib/photoCover";
 import { feeSummary } from "../../lib/photoSessionFee";
 import { SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
 import AdminSection from "../admin/AdminSection";
 import AdminTable from "../admin/AdminTable";
 import AdminMobileCard from "../admin/AdminMobileCard";
+import CoverFocusPicker from "./CoverFocusPicker";
 import ModalSurface from "../premium/ModalSurface";
 import PremiumButton from "../premium/PremiumButton";
 import StatusBadge from "../premium/StatusBadge";
@@ -49,6 +51,10 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
   const [savedCover, setSavedCover] = useState("");
   const [cover, setCover] = useState({ picked: "", removed: false });
   const [reading, setReading] = useState(false);
+  // The part of the cover the cards keep in view. It belongs to one picture,
+  // so choosing a new picture starts from the middle again.
+  const savedFocus = coverFocus(service?.photo_cover_id ? service.photo_cover_focus : null);
+  const [focus, setFocus] = useState(savedFocus);
   useEffect(() => {
     if (!service?.photo_cover_id) return undefined;
     let url = "";
@@ -64,7 +70,10 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
     if (!file) return;
     if (!file.type.startsWith("image/")) { toast.error("Choose a picture (JPEG, PNG or WEBP)."); return; }
     setReading(true);
-    try { setCover({ picked: await compressImage(file, { maxWidth: 1600, maxHeight: 1600, quality: 0.82 }), removed: false }); }
+    try {
+      setCover({ picked: await compressImage(file, { maxWidth: 1600, maxHeight: 1600, quality: 0.82 }), removed: false });
+      setFocus(CENTRE);
+    }
     catch { toast.error("We couldn't read that picture. Try another one."); }
     setReading(false);
   };
@@ -81,8 +90,9 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
     } catch (e) { toast.error(said(e, "That didn't save. Please try again.")); setSaving(false); return; }
     // The session type is saved; its picture is a second step with its own answer.
     try {
-      if (cover.picked && id) await api.post(`/admin/photography/services/${id}/cover`, { data: cover.picked });
+      if (cover.picked && id) await api.post(`/admin/photography/services/${id}/cover`, isCentre(focus) ? { data: cover.picked } : { data: cover.picked, focus_x: focus.x, focus_y: focus.y });
       else if (cover.removed && service?.photo_cover_id) await api.delete(`/admin/photography/services/${id}/cover`);
+      else if (service?.photo_cover_id && !sameSpot(focus, savedFocus)) await api.put(`/admin/photography/services/${id}/cover/focus`, { x: focus.x, y: focus.y });
       toast.success(service ? "Session type saved." : "Session type added.");
     } catch (e) { toast.error(`The session type was saved, but its cover picture was not: ${said(e, "please try the picture again.")}`); }
     setSaving(false);
@@ -105,15 +115,15 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <Field label="Description" hint="Shown to clients when they choose a session."><textarea className={FIELD} rows={2} maxLength={500} value={form.description} onChange={(e) => set("description", e.target.value)} data-testid="photo-type-description" /></Field>
         <div data-testid="photo-type-cover-block">
           <p className={LABEL}>Cover picture</p>
+          {showing && <CoverFocusPicker src={showing} focus={focus} onChange={setFocus} />}
           <div className="flex flex-wrap items-center gap-3 mt-1">
-            {showing && <img src={showing} alt="Cover" className="w-28 h-20 rounded-md object-cover border border-shBorder" data-testid="photo-type-cover-preview" />}
             <label className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-md border border-shBorder text-[14px] font-bold text-shText cursor-pointer">
               <i className={`fas ${reading ? "fa-spinner fa-spin" : "fa-image"}`} /> {showing ? "Change picture" : "Add a cover picture"}
               <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={pickCover} data-testid="photo-type-cover" />
             </label>
             {showing && <button type="button" className="text-[13px] underline text-shTextMuted min-h-[44px]" onClick={() => setCover({ picked: "", removed: true })} data-testid="photo-type-cover-remove">Remove picture</button>}
           </div>
-          <span className="block text-[12px] text-shTextMuted mt-1">Shown on this session type&apos;s card on your public Photography page and in the client portal. A wide picture works best.</span>
+          <span className="block text-[12px] text-shTextMuted mt-1">Shown on this session type&apos;s card on your public Photography page and in the client portal. The card is a wide shape, so part of a taller picture is cut off: press the part that matters (the dog&apos;s face) and the card keeps it in view.</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Kind"><select className={FIELD} value={form.photo.session_kind} onChange={(e) => setPhoto("session_kind", e.target.value)} data-testid="photo-type-kind">

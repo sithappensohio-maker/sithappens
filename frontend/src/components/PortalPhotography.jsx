@@ -6,6 +6,7 @@ import SectionCard from "./premium/SectionCard";
 import PremiumButton from "./premium/PremiumButton";
 import EmptyState from "./premium/EmptyState";
 import { accentRgb } from "./premium/tokens";
+import CoverPicture from "./photography/CoverPicture";
 import { feeSummary, forgetSessionBeingPaid, money, rememberSessionBeingPaid, sessionBeingPaid } from "../lib/photoSessionFee";
 import { payForVideoSession as payAtShopCheckout } from "./video/VideoBookModal";
 import MyPhotoGalleries from "./photography/MyPhotoGalleries";
@@ -325,8 +326,8 @@ export default function PortalPhotography({ pubSettings, client, services = [], 
             {services.map((svc) => (
               <SectionCard key={svc.id} accent="orange" intensity="standard" className="flex flex-col" data-testid={`photography-package-${svc.id}`}>
                 {svc.photo_cover_id && (
-                  <img src={`${API_BASE}/public/photography/covers/${svc.id}?v=${String(svc.photo_cover_id).slice(0, 8)}`} alt="" loading="lazy"
-                       className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`photography-package-cover-${svc.id}`} />
+                  <CoverPicture src={`${API_BASE}/public/photography/covers/${svc.id}?v=${String(svc.photo_cover_id).slice(0, 8)}`} focus={svc.photo_cover_focus} loading="lazy"
+                                className="w-full aspect-[3/2] object-cover rounded-lg mb-3" data-testid={`photography-package-cover-${svc.id}`} />
                 )}
                 <p className="text-shText font-bold text-[15px] tracking-tight">{svc.name}</p>
                 {svc.description && <p className="text-shTextMuted text-[13px] mt-1.5 leading-relaxed flex-1">{svc.description}</p>}
