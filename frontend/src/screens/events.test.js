@@ -280,6 +280,8 @@ describe("photo booth", () => {
     expect(editor).toMatch(/<PhotoPackagesEditor packages=\{f\.photo_packages\}.*testid="event-editor"/);
     const pkgEditor = read("..", "components", "PhotoPackagesEditor.jsx");
     expect(pkgEditor).toContain("data-testid={`${testid}-add-package`}");
-    expect(editor).toMatch(/photo_packages: \(f\.photo_packages \|\| \[\]\)\.filter/);
+    // Saved through the editor's own helpers (blank names dropped, the tax tick carried), not a second copy of them.
+    expect(editor).toMatch(/photo_packages: fromPackageRows\(f\.photo_packages\)/);
+    expect(pkgEditor).toMatch(/fromPackageRows = \(rows\) => \(rows \|\| \[\]\)\.filter/);
   });
 });

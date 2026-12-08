@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { toast } from "sonner";
 import { eventImageUrl } from "../public/publicEvents";
-import PhotoPackagesEditor from "./PhotoPackagesEditor";
+import PhotoPackagesEditor, { fromPackageRows, toPackageRows } from "./PhotoPackagesEditor";
 
 export const ICON_PRESETS = [
   ["fa-car-side", "Trunk / car"], ["fa-hat-wizard", "Costume"], ["fa-camera-retro", "Photo booth"], ["fa-bone", "Treat / trick"],
@@ -61,7 +61,7 @@ export function formFromEvent(ev) {
     walk_ins_allowed: ev.walk_ins_allowed !== false, confirmation_prefix: ev.confirmation_prefix || "SH-EV",
     notify_on_registration: ev.notify_on_registration !== false,
     photos_enabled: ev.photos_enabled !== false, photos_title: ev.photos_title || "",
-    photo_packages: (ev.photo_packages || []).map((pk) => ({ key: pk.key || "", name: pk.name || "", price: String(pk.price ?? ""), digitals: String(pk.digitals ?? 0), print: pk.print || "", popular: !!pk.popular, product_id: pk.product_id || null })),
+    photo_packages: toPackageRows(ev.photo_packages),
     costume_contest: (ev.features || {}).costume_contest !== false,
     highlights: (ev.highlights || []).map((h) => ({ icon: h.icon || "fa-paw", color: h.color || "#8cc63f", title: h.title || "", body: h.body || "" })),
     rules: [...(ev.rules || [])], rules_acknowledgment: ev.rules_acknowledgment || DEFAULT_RULES_ACK, hero_image_url: ev.hero_image_url || "",
@@ -80,7 +80,7 @@ export function payloadFromForm(f) {
     confirmation_prefix: f.confirmation_prefix.trim().toUpperCase(), costume_contest: !!f.costume_contest,
     notify_on_registration: !!f.notify_on_registration,
     photos_enabled: !!f.photos_enabled, photos_title: (f.photos_title || "").trim(),
-    photo_packages: (f.photo_packages || []).filter((pk) => pk.name.trim()).map((pk) => ({ key: pk.key || null, name: pk.name.trim(), price: Number(pk.price) || 0, digitals: Number(pk.digitals) || 0, print: (pk.print || "").trim(), popular: !!pk.popular })),
+    photo_packages: fromPackageRows(f.photo_packages),
     highlights: f.highlights.filter((h) => h.title.trim()).map((h) => ({ ...h, title: h.title.trim(), body: h.body.trim() })),
     rules: f.rules.map((r) => r.trim()).filter(Boolean),
     rules_acknowledgment: f.rules_acknowledgment.trim(), hero_image_url: f.hero_image_url.trim(),
