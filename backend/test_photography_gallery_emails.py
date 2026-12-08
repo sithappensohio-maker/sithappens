@@ -241,7 +241,7 @@ def test_a_send_that_can_neither_go_nor_wait_is_reported_not_hidden():
     try:
         with _mail(boom=True):
             run(galleries.publish(G, gal["id"], OWNER))
-            assert "could not be sent" in _refused(502, galleries.notify(G, gal["id"], OWNER))
+            assert "could not be sent" in _refused(424, galleries.notify(G, gal["id"], OWNER))
     finally:
         email_service._queue_email = saved
     after = run(galleries.for_session(G, gal["booking_id"], with_link=False))[0]

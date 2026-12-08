@@ -54,9 +54,16 @@ MAX_PRICE_SHEETS = 100
 _making: Dict[str, asyncio.Lock] = {}  # one at a time per session, in this process
 
 
+# The status a ShootProof refusal is answered with. NOT 502 or 504: the live site sits behind
+# Cloudflare, which throws away the body of a 502/504 from the server and shows its own "the
+# origin web server returned an invalid or incomplete response" instead, so the one sentence
+# that says what ShootProof refused never reached the screen (found on the first real try).
+UPSTREAM_REFUSED = 424
+
+
 def _refuse(exc: shootproof.ShootProofError, doing: str) -> HTTPException:
     """ShootProof's refusal, as a sentence for the person who pressed the button."""
-    return HTTPException(status_code=409 if exc.reconnect else 502, detail=f"{doing} {exc}")
+    return HTTPException(status_code=409 if exc.reconnect else UPSTREAM_REFUSED, detail=f"{doing} {exc}")
 
 
 def _href(resource: Any, relation: str) -> str:
