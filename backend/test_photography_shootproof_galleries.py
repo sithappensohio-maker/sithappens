@@ -22,6 +22,7 @@ import datetime as dt
 import io
 import uuid
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -65,6 +66,8 @@ class _Studio(_FakeShootProof):
         self.cover_status = "active"
         self.first_photo = "first-photo"   # the gallery's first photo (None = ShootProof lists none)
         self.fetched = []           # picture addresses asked of ShootProof's picture servers
+        self.rules = {}             # gallery id -> its free-download rules
+        self.starting_rules = []    # the rules ShootProof gives a brand-new gallery by itself
         self.attach_reply = _Reply(409, {"status": 409, "title": "Conflict", "detail": "Event already has a contact."})
 
     def _event_view(self, ev, *, full):
@@ -124,6 +127,7 @@ class _Studio(_FakeShootProof):
                                     "info": {"errors": {k: {"isEmpty": "Value is required and can't be empty"} for k in missing}}})
             self.next_id += 1
             self.events[self.next_id] = {**body, "id": self.next_id}
+            self.rules[self.next_id] = [dict(r) for r in self.starting_rules]
             return _Reply(201, self._event_view(self.events[self.next_id], full=False))
         if tail.startswith("/event/"):
             parts = tail.split("/")
@@ -138,6 +142,15 @@ class _Studio(_FakeShootProof):
             if len(parts) == 3 and method == "DELETE":
                 del self.events[int(parts[2])]
                 return _Reply(204)
+            if len(parts) == 4 and parts[3] == "digital-rule" and method == "GET":
+                return _Reply(200, {"items": self.rules.get(int(parts[2]), [])})
+            if len(parts) == 4 and parts[3] == "digital-rule" and method == "POST":
+                if not body.get("name") or "resolution" not in body or "downloadAll" not in body:
+                    return _Reply(400, {"status": 400, "title": "Bad Request", "detail": "There was a problem with your request.",
+                                        "info": {"errors": {"name": {"isEmpty": "Value is required and can't be empty"}}}})
+                self.next_id += 1
+                self.rules.setdefault(int(parts[2]), []).append({**body, "id": self.next_id})
+                return _Reply(201, {**body, "id": self.next_id})
             if len(parts) == 4 and parts[3] == "photo" and method == "GET":
                 listed = [] if not self.first_photo or not self.photos else [
                     {"id": 1, "name": "IMG_0001.jpg", "displayUrl": {"medium": f"https://img.shootproof.example/{self.first_photo}/medium.jpg", "original": None}}]
@@ -175,6 +188,8 @@ def sp(monkeypatch):
     run(server.db.notification_log.delete_many({"gallery_id": {"$in": alone}}))
     run(server.db.email_outbox.delete_many({"on_success.meta.gallery_id": {"$in": alone}}))
     run(server.db.dogs.delete_many({"tag": TAG}))
+    run(server.db.photo_specials.delete_many({"tag": TAG}))
+    run(server.db.photo_special_orders.delete_many({"tag": TAG}))
     run(server.db.photo_galleries.delete_many({"$or": [{"tag": TAG}, {"session_key": {"$in": keys}}, {"client_id": {"$in": people}}]}))
     run(server.db.photo_sessions.delete_many({"session_key": {"$in": keys}}))
     for coll in ("services", "bookings", "clients"):
@@ -673,3 +688,150 @@ def test_a_cover_that_cant_be_fetched_never_stops_a_delivery_and_the_button_says
     # Only a real web address on a named server is ever fetched.
     for bad in ("http://img.shootproof.example/a.jpg", "https://127.0.0.1/a.jpg", "https://localhost/a.jpg", "", None):
         assert shootproof_galleries._picture_url({"displayUrl": {"large": bad}}) == ""
+
+
+# ───────────────────────────── a photo ORDER's own gallery (Photo Specials and events)
+
+_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test")
+
+
+def _auth(user):
+    return {"Authorization": f"Bearer {server.create_access_token(user['id'], user['email'], user['role'], server._token_version(user))}"}
+
+
+def _order(status="paid", **over):
+    """A Photo Special with one photo order on it, as the register leaves a paid one (no client record: a walk-up)."""
+    special = run(server.db.photo_specials.find_one({"tag": TAG}, {"_id": 0}))
+    if not special:
+        special = {"id": str(uuid.uuid4()), "name": f"{TAG} Santa Paws", "photos_title": "Santa Paws 2026", "photos_enabled": True, "tag": TAG,
+                   "photo_packages": [{"key": "three", "name": "3 Edited Digitals", "price": 30.0, "digitals": 3, "print": ""}]}
+        run(server.db.photo_specials.insert_one(dict(special)))
+    n = run(server.db.photo_special_orders.count_documents({"tag": TAG})) + 1
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    order = {"id": str(uuid.uuid4()), "photo_special_id": special["id"], "order_number": f"SH-PS-P{n:04d}", "client_id": None,
+             "primary_contact": "Sarah Jones", "email": f"{uuid.uuid4().hex[:10]}@example.test", "phone": "", "dogs": ["Bella"],
+             "shot_ref": "0412-0414", "notes": "", "package_key": "three", "package_name": "3 Edited Digitals", "package_price": 30.0,
+             "package": {"digitals": 3, "print": "", "product_id": None}, "qty": 1, "status": status, "print_status": "none",
+             "pos_sale_id": None, "total": 32.03, "paid_at": now if status != "ordered" else None, "delivery_link": "", "sent_at": None,
+             "created_at": now, "updated_at": now, "tag": TAG, **over}
+    run(server.db.photo_special_orders.insert_one(dict(order)))
+    return order
+
+
+def _press(sp, order, tail="shootproof-gallery", json=None):
+    return run(_http.post(f"/api/admin/photo-specials/{order['photo_special_id']}/photo-orders/{order['id']}/{tail}", headers=_auth(sp.owner), json=json))
+
+
+def _saved(order):
+    return run(server.db.photo_special_orders.find_one({"id": order["id"]}, {"_id": 0}))
+
+
+def test_a_paid_photo_order_gets_its_own_gallery_of_free_downloads_and_send_switches_it_on(sp, monkeypatch):
+    import email_service
+    mailed = []
+
+    async def capture(*, to_email, event, order, link, message=""):
+        mailed.append({"to": to_email, "link": link})
+        return True
+    monkeypatch.setattr(email_service, "send_event_photos_ready", capture)
+    run(server.admin_photo_shootproof_price_sheet(server.PhotoShootProofPriceSheetIn(price_sheet_id="71"), sp.owner))
+    order = _order()
+    sp.calls.clear()
+
+    r = _press(sp, order)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    # In ShootProof: the order's own customer (a walk-up, so no id of ours is sent), a gallery named for the
+    # order, switched off, with free downloads ON and prints for sale from the price sheet chosen in Settings.
+    contact = next(c[2] for c in sp.calls if (c[0], c[1]) == ("POST", f"/brand/{BRAND}/contact"))
+    assert contact == {"type": "contact", "email": order["email"], "name": "Sarah Jones", "firstName": "Sarah", "lastName": "Jones"}
+    sent = next(c[2] for c in sp.calls if (c[0], c[1]) == ("POST", f"/brand/{BRAND}/event"))
+    assert sent["name"] == f"Bella - Sarah Jones - Santa Paws 2026 ({order['order_number']})" and len(sent["name"]) <= 100
+    assert (sent["allowFreeDigitals"], sent["allowFreeDigitalsDownloadAll"], sent["eventStatus"], sent["eventAccessLevel"]) == \
+        (True, True, "inactive", "private-no-password")
+    assert (sent["priceSheetId"], sent["enableStore"], sent["brandThemeId"]) == (71, True, 4411)
+    event_id = max(sp.events)
+    # ...and a rule that makes those downloads every photo, full size, with no PIN.
+    assert [{k: v for k, v in rule.items() if k != "id"} for rule in sp.rules[event_id]] == \
+        [{"type": "digital-rule", "name": "Purchased photos (full size)", "resolution": None, "downloadAll": True}]
+
+    # Here: the gallery is on the order, and its link is what Send will email.
+    link = f"https://sithappens.shootproof.com/gallery/{event_id}/"
+    assert out["made"] == {"again": False, "for_sale": True, "price_sheet": "Studio Portraits"}
+    kept = out["order"]["shootproof"]
+    assert (kept["event_id"], kept["status"], kept["client_url"], kept["free_downloads"]) == (str(event_id), "inactive", link, True)
+    assert kept["admin_url"] == f"https://studio.shootproof.com/v2/{BRAND}/gallery/{event_id}"
+    assert out["order"]["delivery_link"] == link and out["order"]["status"] == "paid"
+    listed = run(_http.get(f"/api/admin/photo-specials/{order['photo_special_id']}/photo-orders", headers=_auth(sp.owner))).json()
+    assert listed["shootproof"] == {"ready": True, "for_sale": True, "price_sheet_name": "Studio Portraits"}
+
+    # One gallery per order: a second press gets the first.
+    assert _press(sp, order).json()["made"]["again"] is True and len(sp.events) == 1
+
+    # Send while it is still empty: refused, nobody emailed, the order is not marked sent.
+    sp.photos = 0
+    r = _press(sp, order, "send", {"delivery_link": link})
+    assert r.status_code == 409 and "no photos in ShootProof yet. Upload them there first, then send it" in r.json()["detail"]
+    assert mailed == [] and _saved(order)["status"] == "paid" and sp.events[event_id]["eventStatus"] == "inactive"
+    # ShootProof unreachable: the same.
+    sp.photos, sp.offline = 12, True
+    r = _press(sp, order, "send", {"delivery_link": link})
+    assert r.status_code == 424 and "so the photos were not sent" in r.json()["detail"] and mailed == []
+    sp.offline = False
+
+    # Photos uploaded: Send switches the gallery on, THEN emails its link and marks the order sent.
+    r = _press(sp, order, "send", {"delivery_link": link})
+    assert r.status_code == 200, r.text
+    assert sp.events[event_id]["eventStatus"] == "active" and mailed == [{"to": order["email"], "link": link}]
+    after = _saved(order)
+    assert (after["status"], after["shootproof"]["status"], after["delivery_link"]) == ("sent", "active", link)
+
+
+def test_a_photo_orders_gallery_is_all_or_nothing_and_any_other_link_is_left_alone(sp, monkeypatch):
+    import email_service
+
+    async def sent_ok(**kw):
+        return True
+    monkeypatch.setattr(email_service, "send_event_photos_ready", sent_ok)
+
+    # Not paid, or refunded: no gallery of free downloads, and ShootProof is asked for nothing.
+    assert "Take payment first" in _press(sp, _order("ordered")).json()["detail"]
+    assert "refunded at the register" in _press(sp, _order("refunded")).json()["detail"]
+    assert sp.events == {} and sp.contacts == {}
+
+    # ShootProof refuses the free-download rule: the gallery it just made is removed again and the order has none.
+    order = _order()
+    sp.fail_api[("POST", f"/brand/{BRAND}/event/9002/digital-rule")] = _Reply(
+        400, {"status": 400, "title": "Bad Request", "detail": "There was a problem with your request.", "info": {"errors": {"resolution": {"notInt": "x"}}}})
+    r = _press(sp, order)
+    assert r.status_code == 424 and r.json()["detail"].startswith("The gallery wasn't made.") and "resolution" in r.json()["detail"]
+    assert sp.events == {} and "shootproof" not in _saved(order) and _saved(order)["delivery_link"] == ""
+    sp.fail_api.clear()
+
+    # A new gallery that already comes with a full-size, download-everything rule is not given a second one.
+    sp.starting_rules = [{"id": 5, "type": "digital-rule", "name": "Studio default", "resolution": None, "downloadAll": True}]
+    assert _press(sp, order).status_code == 200
+    event_id = max(sp.events)
+    assert [rule["name"] for rule in sp.rules[event_id]] == ["Studio default"]
+    # ...but a small or PIN-locked one is not what was paid for, so the full-size rule is added.
+    sp.starting_rules = [{"id": 6, "type": "digital-rule", "name": "Web size", "resolution": 2048, "downloadAll": True},
+                         {"id": 7, "type": "digital-rule", "name": "Locked", "resolution": None, "downloadAll": True, "requireDownloadPin": True}]
+    other = _order()
+    assert _press(sp, other).status_code == 200
+    assert [rule["name"] for rule in sp.rules[max(sp.events)]] == ["Web size", "Locked", "Purchased photos (full size)"]
+
+    # A link staff typed themselves (Drive, Dropbox) is still theirs: it is kept, and sending it asks ShootProof nothing.
+    mine = _order(delivery_link="https://drive.example/folder/abc")
+    assert _press(sp, mine).json()["order"]["delivery_link"] == "https://drive.example/folder/abc"
+    sp.calls.clear()
+    sp.photos = 0   # would refuse a ShootProof send
+    r = _press(sp, mine, "send", {"delivery_link": "https://drive.example/folder/abc"})
+    assert r.status_code == 200 and sp.calls == [] and _saved(mine)["status"] == "sent"
+    assert _saved(mine)["shootproof"]["status"] == "inactive", "its ShootProof gallery was not the thing sent"
+
+    # Not connected: said plainly; the orders list says the button can't be offered.
+    run(server.admin_photo_shootproof_disconnect(sp.owner))
+    r = _press(sp, _order())
+    assert r.status_code == 409 and "ShootProof isn't connected" in r.json()["detail"]
+    listed = run(_http.get(f"/api/admin/photo-specials/{order['photo_special_id']}/photo-orders", headers=_auth(sp.owner))).json()
+    assert listed["shootproof"]["ready"] is False
