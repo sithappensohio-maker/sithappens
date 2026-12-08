@@ -25,6 +25,15 @@ customer's portal card shows it. Staff can fetch it again (`use_cover`). A
 cover staff uploaded themselves is never replaced at delivery, and a cover
 that can't be fetched never stops a delivery.
 
+A photo ORDER (a Photo Special or an event, domains/photo_orders) gets a
+gallery of its own the same way (`create_for_order`), with two differences.
+Its customer has already paid for the photos in it, so free downloads are
+switched on: every photo, full size, no PIN. And it is tied to the order, not
+to a gallery row here: its link becomes the order's download link, and
+pressing Send on the order is what switches it on (`switch_on_for_order`).
+Staff upload only the photos that customer bought. With a price sheet chosen
+in Settings the customer can also order prints of them.
+
 What this does NOT do: upload photos, delete anything in ShootProof (removing
 a gallery here only removes the link, as it always has), or read orders.
 
@@ -73,6 +82,7 @@ _making: Dict[str, asyncio.Lock] = {}  # one at a time per session, in this proc
 COVER_SIZES = ("mediumLarge", "large", "medium", "extraLarge", "small", "thumb", "original")
 COVER_FETCH_LIMIT = 25 * 1024 * 1024
 COVER_FROM_SHOOTPROOF = "shootproof"   # `cover_source` on a gallery whose cover was fetched, not uploaded by staff
+FREE_RULE_NAME = "Purchased photos (full size)"   # the download rule on a photo order's gallery
 
 # What ShootProof refuses a new gallery without (besides its name, date, status and access level).
 REQUIRED_SETTINGS = ("brandThemeId", "viewType", "landingLayoutType", "languageCode")
@@ -187,9 +197,10 @@ async def _contact_id(g: dict, brand: str, client: dict) -> str:
             return str(item["id"])
     name = str(client.get("name") or "").strip() or email
     first, _, last = name.partition(" ")
-    made = await shootproof.call(g, "POST", f"/brand/{brand}/contact", body={
-        "type": "contact", "email": email, "name": name, "firstName": first, "lastName": last.strip(),
-        "thirdPartyId": str(client.get("id") or "")})   # this app's own id for the customer, where ShootProof has a place for it
+    body: Dict[str, Any] = {"type": "contact", "email": email, "name": name, "firstName": first, "lastName": last.strip()}
+    if client.get("id"):   # this app's own id for the customer, where ShootProof has a place for it (a walk-up has none)
+        body["thirdPartyId"] = str(client["id"])
+    made = await shootproof.call(g, "POST", f"/brand/{brand}/contact", body=body)
     if made.get("id") in (None, ""):
         raise shootproof.ShootProofError("ShootProof didn't say who the new contact is.")
     return str(made["id"])
@@ -258,9 +269,23 @@ def _with_email(client: Optional[dict]) -> dict:
     return client
 
 
-async def _make_event(g: dict, state: dict, client: dict, *, name: str, event_date: Optional[str], expires: Optional[str]) -> dict:
+async def _free_downloads(g: dict, brand: str, event_id: str) -> None:
+    """Make sure the gallery has a rule letting its customer download every
+    photo in it, full size, with no PIN. Free downloads being switched on is
+    not enough by itself: ShootProof serves them according to a rule."""
+    path = f"/brand/{brand}/event/{event_id}/digital-rule"
+    rules = [r for r in (await shootproof.call(g, "GET", path)).get("items") or [] if isinstance(r, dict)]
+    if any(r.get("downloadAll") and not r.get("resolution") and not r.get("requireDownloadPin") and not r.get("downloadPin") for r in rules):
+        return
+    # resolution None = the original, full-size file.
+    await shootproof.call(g, "POST", path, body={"type": "digital-rule", "name": FREE_RULE_NAME, "resolution": None, "downloadAll": True})
+
+
+async def _make_event(g: dict, state: dict, client: dict, *, name: str, event_date: Optional[str], expires: Optional[str],
+                      free_downloads: bool = False) -> dict:
     """Make the gallery in ShootProof for `client`: switched off, private, no password. Returns what
-    the app keeps about it. If it can't be finished, whatever was made is removed again and the reason is raised."""
+    the app keeps about it. If it can't be finished, whatever was made is removed again and the reason is raised.
+    `free_downloads`: the customer has already paid for what is in it (a photo order)."""
     brand, sheet = state["brand"]["id"], state["price_sheet"]
     event: Dict[str, Any] = {}
     try:
@@ -275,6 +300,8 @@ async def _make_event(g: dict, state: dict, client: dict, *, name: str, event_da
             "priceSheetId": _sp_id(sheet["id"]) if sheet else None, "enableStore": bool(sheet)}
         if expires:
             wanted["expirationDate"] = f"{expires}T23:59:59{datetime.now(g['BUSINESS_TZ']).strftime('%z')[:3]}:00"
+        if free_downloads:   # this app's decision, whatever the studio's defaults say
+            wanted.update({"allowFreeDigitals": True, "allowFreeDigitalsDownloadAll": True})
         event = await shootproof.call(g, "POST", f"/brand/{brand}/event", body=wanted)
         if event.get("id") in (None, ""):
             raise shootproof.ShootProofError("ShootProof didn't say which gallery it made.")
@@ -285,11 +312,13 @@ async def _make_event(g: dict, state: dict, client: dict, *, name: str, event_da
             raise shootproof.ShootProofError("ShootProof made the gallery but didn't say where customers open it.")
         if str(event.get("contactId") or (event.get("contact") or {}).get("id") or "") != contact:
             await _attach(g, brand, str(event["id"]), contact)
+        if free_downloads:   # a gallery that can't be downloaded from is not the one that was asked for: all or nothing
+            await _free_downloads(g, brand, str(event["id"]))
     except shootproof.ShootProofError as exc:
         await _undo(g, brand, event)
         raise _refuse(exc, "The gallery wasn't made.")
     return {"event": event, "brand": brand, "link": link, "sheet": sheet,
-            "keep": {"event_id": str(event["id"]), "brand_id": brand, "contact_id": contact, "status": OFF,
+            "keep": {"event_id": str(event["id"]), "brand_id": brand, "contact_id": contact, "status": OFF, "free_downloads": bool(free_downloads),
                      "admin_url": _href(event, "client-admin"), "price_sheet_id": (sheet or {}).get("id"),
                      "price_sheet_name": (sheet or {}).get("name") or ""}}
 
@@ -393,21 +422,93 @@ async def switch_on(g: dict, gallery: dict) -> None:
     sp = gallery.get("shootproof") if isinstance(gallery.get("shootproof"), dict) else None
     if not sp or not sp.get("event_id"):
         return
+    event = await _switch_on_event(g, sp, then="deliver it", so="it was not delivered")
+    await _cover_at_delivery(g, gallery, event)
+    await g["db"].photo_galleries.update_one({"id": gallery["id"]}, {"$set": {"shootproof.status": ON, "shootproof.switched_on_at": g["now_iso"]()}})
+
+
+async def _switch_on_event(g: dict, sp: dict, *, then: str, so: str) -> dict:
+    """Switch the gallery on in ShootProof if it isn't, and return it as ShootProof has it.
+    Refused (HTTPException) for one that is archived or has no photos, and when ShootProof can't do it."""
     path = f"/brand/{sp.get('brand_id')}/event/{sp['event_id']}"
     try:
         event = await shootproof.call(g, "GET", path)
         if event.get("eventStatus") == "archived":
-            raise HTTPException(status_code=409, detail="This gallery is archived in ShootProof, so customers can't open it. Un-archive it there, then deliver it.")
+            raise HTTPException(status_code=409, detail=f"This gallery is archived in ShootProof, so customers can't open it. Un-archive it there, then {then}.")
         if photos_in(event) == 0:
-            raise HTTPException(status_code=409, detail="This gallery has no photos in ShootProof yet. Upload them there first, then deliver it.")
+            raise HTTPException(status_code=409, detail=f"This gallery has no photos in ShootProof yet. Upload them there first, then {then}.")
         if event.get("eventStatus") != ON:
             # Its own name and date go back with the new status, so nothing changed in ShootProof is undone.
             await shootproof.call(g, "PATCH", path, body={"type": "event", "name": event.get("name"), "eventDate": event.get("eventDate"),
                                                           "eventStatus": ON})
     except shootproof.ShootProofError as exc:
-        raise _refuse(exc, "The gallery couldn't be switched on in ShootProof, so it was not delivered.")
-    await _cover_at_delivery(g, gallery, event)
-    await g["db"].photo_galleries.update_one({"id": gallery["id"]}, {"$set": {"shootproof.status": ON, "shootproof.switched_on_at": g["now_iso"]()}})
+        raise _refuse(exc, f"The gallery couldn't be switched on in ShootProof, so {so}.")
+    return event
+
+
+# ───────────────────────────────────────────── a photo order's gallery
+
+async def ready_words(g: dict) -> dict:
+    """What a screen needs to offer "Create ShootProof gallery": whether it can, and what the gallery will sell from."""
+    state = await status(g)
+    return {"ready": state["ready"], "for_sale": bool(state["price_sheet"]), "price_sheet_name": (state["price_sheet"] or {}).get("name") or ""}
+
+
+def _day_or_none(g: dict, raw: Any) -> Optional[str]:
+    try:
+        return datetime.fromisoformat(f"{str(raw)[:10]}T12:00:00").replace(tzinfo=g["BUSINESS_TZ"]).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+async def create_for_order(g: dict, orders: Any, where: dict, owner: dict) -> dict:
+    """Make the gallery for one paid photo order: its customer's own, holding
+    the photos they bought, free to download, and (with a price sheet chosen)
+    with prints for sale. `orders` is the order's collection and `where`
+    finds it. One gallery per order: a second press gets the first one.
+    Returns {"again": bool, "for_sale": bool, "price_sheet": str}."""
+    state = await _ready(g)
+    async with _making.setdefault(f"order:{where.get('id')}", asyncio.Lock()):
+        order = await orders.find_one(where, {"_id": 0})
+        if not order:
+            raise HTTPException(status_code=404, detail="Photo order not found")
+        have = order.get("shootproof") if isinstance(order.get("shootproof"), dict) else None
+        if have and have.get("event_id"):
+            return {"again": True, "for_sale": bool(have.get("price_sheet_id")), "price_sheet": have.get("price_sheet_name") or ""}
+        if order.get("status") == "ordered":
+            raise HTTPException(status_code=409, detail="Take payment first. A gallery of free downloads is for photos that are paid for.")
+        if order.get("status") == "refunded":
+            raise HTTPException(status_code=409, detail="This order was refunded at the register, so it gets no gallery.")
+        customer = _with_email({"id": order.get("client_id") or "", "name": order.get("primary_contact") or "", "email": order.get("email") or ""})
+        dogs = [d for d in order.get("dogs") or [] if d]
+        pets = dogs[0] if len(dogs) == 1 else (", ".join(dogs[:-1]) + " and " + dogs[-1] if dogs else "")
+        what = str(owner.get("photos_title") or owner.get("name") or "Photos")
+        name = " - ".join(x for x in (pets, customer["name"], what) if x)[:100 - len(str(order.get("order_number") or "")) - 3]
+        name = f"{name} ({order['order_number']})" if order.get("order_number") else name
+        when = _day_or_none(g, order.get("reservation_date")) or _day_or_none(g, owner.get("date")) or _day_or_none(g, owner.get("event_date"))
+        made = await _make_event(g, state, customer, name=name, event_date=when, expires=None, free_downloads=True)
+        try:
+            changes: Dict[str, Any] = {"shootproof": {**made["keep"], "client_url": made["link"]}, "updated_at": g["now_iso"]()}
+            if not str(order.get("delivery_link") or "").strip():
+                changes["delivery_link"] = made["link"]   # what Send will email, unless staff type something else
+            await orders.update_one(where, {"$set": changes})
+        except Exception:
+            await _undo(g, made["brand"], made["event"])   # nothing here points at it, so it would be lost in ShootProof
+            raise
+    sheet = made["sheet"]
+    return {"again": False, "for_sale": bool(sheet), "price_sheet": (sheet or {}).get("name") or ""}
+
+
+async def switch_on_for_order(g: dict, orders: Any, where: dict, order: dict, link: str) -> None:
+    """Before a photo order's link is emailed: if it is the order's own
+    ShootProof gallery, switch that on, so the customer is never sent a
+    gallery they can't open. Any other link (Drive, Dropbox, another gallery)
+    is none of ShootProof's business. Raises HTTPException to stop the send."""
+    sp = order.get("shootproof") if isinstance(order.get("shootproof"), dict) else None
+    if not sp or not sp.get("event_id") or str(link or "").strip() != sp.get("client_url"):
+        return
+    await _switch_on_event(g, sp, then="send it", so="the photos were not sent")
+    await orders.update_one(where, {"$set": {"shootproof.status": ON, "shootproof.switched_on_at": g["now_iso"]()}})
 
 
 # ───────────────────────────────────────────── its cover picture

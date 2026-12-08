@@ -358,6 +358,11 @@ function SendSheet({ base, order, onClose, onSent }) {
       <p className="text-[14px] text-shText">Emails <span className="font-black text-white">{order.email}</span> a "your photos are ready" note with the link below, and marks the order Sent.</p>
       <label className={`${labelCls} block mt-3`} htmlFor="po-link">Download link</label>
       <input id="po-link" value={link} onChange={(e) => setLink(e.target.value)} className={inputCls} placeholder="https://… (Drive, Dropbox, gallery)" data-testid="photo-order-link" />
+      {order.shootproof?.client_url && link.trim() === order.shootproof.client_url && (
+        <p className="mt-1 text-[12px] text-shTextMuted" data-testid="photo-order-link-shootproof">
+          <i className="fas fa-wand-magic-sparkles mr-1.5" />This is the order&apos;s own ShootProof gallery. Sending switches it on there first; an empty gallery is not sent.
+        </p>
+      )}
       <label className={`${labelCls} block mt-3`} htmlFor="po-msg">Personal note <span className="normal-case font-normal">(optional)</span></label>
       <textarea id="po-msg" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} className={inputCls} data-testid="photo-order-message" />
       {err && <div className="mt-3 text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="photo-order-send-error">{err}</div>}
@@ -417,6 +422,8 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
   const [numbering, setNumbering] = useState(null);
   const [busy, setBusy] = useState("");
   const [lastChange, setLastChange] = useState(0);
+  const [sp, setSp] = useState({});   // whether the app can make a ShootProof gallery for an order, and what it would sell from
+  const making = useRef(false);       // a second press while the first is still going does nothing
   const loadSeq = useRef(0);   // an answer that was asked for before a save must not put the old list back
   const canPay = !!can?.("take_payments");
   // Opened with a customer already in hand (a reservation): go straight to a
@@ -436,7 +443,7 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
         api.get(`${base}/photo-orders/summary`),
       ]);
       if (mine !== loadSeq.current) return;
-      setOrders(o.data.orders || []); setSummary(s.data); setErr("");
+      setOrders(o.data.orders || []); setSummary(s.data); setSp(o.data.shootproof || {}); setErr("");
     } catch (e) {
       if (mine !== loadSeq.current) return;
       if (!quiet) setErr(formatErr(e.response?.data?.detail) || "Couldn't load photo orders.");
@@ -468,6 +475,27 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
     setBusy(order.id);
     try { const { data } = await api.patch(`${base}/photo-orders/${order.id}`, body); apply(data); if (msg) toast.success(msg); }
     catch (e) { toast.error(formatErr(e.response?.data?.detail) || "That didn't save."); }
+    setBusy("");
+  };
+  /* The order's own ShootProof gallery: this customer's photos, free to download. Made switched
+     off; staff upload what was bought, and Send switches it on and emails its link. */
+  const makeGallery = async (order) => {
+    if (making.current) return;
+    const prints = sp.for_sale ? `They can also order prints from your "${sp.price_sheet_name}" price sheet.`
+      : "No price sheet is chosen in Photography settings, so it is downloads only.";
+    if (!window.confirm(`Make a ShootProof gallery for ${order.primary_contact} (${order.order_number})?
+
+It is private, with free downloads of every photo you put in it, so upload only the photos they bought. ${prints}
+
+It stays switched off, and they are told nothing, until you press Send photos.`)) return;
+    making.current = true;
+    setBusy(order.id);
+    try {
+      const { data } = await api.post(`${base}/photo-orders/${order.id}/shootproof-gallery`);
+      apply(data);
+      toast.success(data.made?.again ? "This order already has its gallery." : "Gallery made in ShootProof. Upload their photos there, then Send photos.");
+    } catch (e) { toast.error(formatErr(e.response?.data?.detail) || "The gallery wasn't made. Please try again."); }
+    making.current = false;
     setBusy("");
   };
   const remove = async (order) => {
@@ -534,6 +562,12 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
                   <p className="text-[13px] text-shText mt-0.5">{o.package_name}{o.qty > 1 ? ` × ${o.qty}` : ""} · <span className="tabular-nums">{money(o.total ?? o.list_total)}</span>{o.receipt_number ? <span className="text-shTextMuted"> · receipt {o.receipt_number}</span> : null}{o.refunded_amount > 0 ? <span className="text-red-300" data-testid={`photo-order-given-back-${o.id}`}> · {money(o.refunded_amount)} given back</span> : null}</p>
                   <p className="text-[12px] text-shTextMuted mt-0.5 truncate">{o.email}{o.phone ? ` · ${o.phone}` : ""}{o.dogs?.length ? ` · ${o.dogs.join(", ")}` : ""}</p>
                   {o.shot_ref && <p className="text-[13px] font-black text-shGreen mt-0.5 break-words" data-testid={`photo-order-shot-${o.id}`}><i className="fas fa-camera mr-1.5" />Photos {o.shot_ref}</p>}
+                  {o.shootproof?.event_id && (
+                    <p className="text-[13px] text-shText mt-0.5" data-testid={`photo-order-gallery-${o.id}`}>
+                      <i className="fas fa-wand-magic-sparkles mr-1.5" />ShootProof gallery · {o.shootproof.status === "active" ? "switched on" : "switched off until you send"}
+                      {o.shootproof.admin_url && <> · <a href={o.shootproof.admin_url} target="_blank" rel="noopener noreferrer" className="underline font-black" data-testid={`photo-order-gallery-upload-${o.id}`}>Upload photos in ShootProof</a></>}
+                    </p>
+                  )}
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     <Pill tone={st.tone} testid={`photo-order-status-${o.id}`}>{st.label}</Pill>
                     {o.waiting_for_photos && <Pill tone="orange" testid={`photo-order-waiting-${o.id}`}><i className="fas fa-camera" />Waiting for photos</Pill>}
@@ -546,6 +580,12 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
                   {o.status === "ordered" && canPay && <button type="button" onClick={() => setPaying(o)} data-testid={`photo-order-pay-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shGreen text-bgHeader font-black text-[12px] uppercase tracking-widest">Take payment</button>}
                   {o.status !== "refunded" && <button type="button" onClick={() => setNumbering(o)} disabled={busy === o.id} data-testid={`photo-order-numbers-${o.id}`}
                                                       className={`min-h-[44px] px-3 rounded-xl font-black text-[12px] uppercase tracking-widest ${o.waiting_for_photos ? "bg-shGreen text-bgHeader" : "bg-shSurfaceRaised text-shText border border-bgHover"}`}>{o.shot_ref ? "Change photo numbers" : "Add photo numbers"}</button>}
+                  {(o.status === "paid" || o.status === "ready") && sp.ready && !o.shootproof?.event_id && (
+                    <button type="button" onClick={() => makeGallery(o)} disabled={busy === o.id} data-testid={`photo-order-gallery-make-${o.id}`}
+                            className="min-h-[44px] px-3 rounded-xl bg-shSurfaceRaised text-shText font-black text-[12px] uppercase tracking-widest border border-bgHover">
+                      {busy === o.id ? "Working…" : "Create ShootProof gallery"}
+                    </button>
+                  )}
                   {o.status === "paid" && <button type="button" onClick={() => patch(o, { status: "ready" }, "Marked ready")} disabled={busy === o.id} data-testid={`photo-order-ready-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shSurfaceRaised text-shText font-black text-[12px] uppercase tracking-widest border border-bgHover">Mark ready</button>}
                   {(o.status === "paid" || o.status === "ready") && <button type="button" onClick={() => setSending(o)} data-testid={`photo-order-send-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shBlue text-white font-black text-[12px] uppercase tracking-widest">Send photos</button>}
                   {o.print && o.status !== "refunded" && (

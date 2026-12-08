@@ -22,6 +22,13 @@ drawer, sales tax and the P&L treat a photo package exactly like merchandise.
 Nothing is handed over on the spot; an order is a delivery promise that ends
 with a download link emailed to the customer (and a framed print, if bought).
 
+With the studio's ShootProof account connected, a paid order can be given a
+gallery of its own there (POST <base>/{owner_id}/photo-orders/{oid}/shootproof-gallery):
+the photos that customer bought, free to download. Its link becomes the
+order's download link, and Send switches the gallery on before emailing it.
+All of that lives in domains/photography/shootproof_galleries.py; pasting any
+other link still works exactly as before.
+
 The next photo event is new configuration, never a new build.
 """
 from __future__ import annotations
@@ -185,6 +192,21 @@ def public_packages(owner: dict) -> List[dict]:
 LinkResolver = Callable[[dict, PhotoOrderIn], Awaitable[Dict[str, Any]]]
 
 
+def _server_globals() -> dict:
+    """The app's own globals, which the ShootProof code is written against. Read late: server imports this module."""
+    import server
+    return vars(server)
+
+
+async def _shootproof_ready() -> dict:
+    """Whether "Create ShootProof gallery" can be offered on these orders. Never fails a list of orders."""
+    try:
+        from domains.photography import shootproof_galleries
+        return await shootproof_galleries.ready_words(_server_globals())
+    except Exception:
+        return {"ready": False, "for_sale": False, "price_sheet_name": ""}
+
+
 def register_photo_order_routes(
     *, api, db, logger, manage, base: str,
     load_owner: Callable[[str], Awaitable[dict]],
@@ -295,6 +317,17 @@ def register_photo_order_routes(
     async def _view(owner_id: str, oid: str) -> dict:
         return {"order": _order_row(await _order(owner_id, oid)), "summary": await _summary(owner_id)}
 
+    @api.post(f"{path}/{{oid}}/shootproof-gallery")
+    async def photo_orders_shootproof_gallery(owner_id: str, oid: str, user: dict = Depends(manage)):
+        """Make this paid order's own gallery in ShootProof: private, switched
+        off until the order is sent, free downloads on. Staff then upload the
+        photos this customer bought. One per order."""
+        from domains.photography import shootproof_galleries
+        owner = await load_owner(owner_id)
+        await _order(owner_id, oid)   # 404 for an order that isn't this owner's, and brings a refund up to date first
+        made = await shootproof_galleries.create_for_order(_server_globals(), orders, {owner_field: owner_id, "id": oid}, owner)
+        return {**(await _view(owner_id, oid)), "made": made}
+
     @api.get(f"{path}/summary")
     async def photo_orders_summary(owner_id: str, user: dict = Depends(manage)):
         await load_owner(owner_id)
@@ -319,7 +352,7 @@ def register_photo_order_routes(
         cursor = orders.find(query, {"_id": 0})
         cursor = cursor.sort([("paid_at", 1), ("created_at", 1)]) if waiting else cursor.sort("created_at", -1)
         rows = await cursor.to_list(2000)
-        return {"orders": [_order_row(r) for r in rows], "count": len(rows)}
+        return {"orders": [_order_row(r) for r in rows], "count": len(rows), "shootproof": await _shootproof_ready()}
 
     @api.post(path)
     async def photo_orders_create(owner_id: str, body: PhotoOrderIn, user: dict = Depends(manage)):
@@ -476,6 +509,11 @@ def register_photo_order_routes(
             raise HTTPException(status_code=422, detail="The download link must start with http:// or https://.")
         if not o.get("email"):
             raise HTTPException(status_code=422, detail="This order has no email address.")
+        if isinstance(o.get("shootproof"), dict):
+            # The order's own ShootProof gallery is switched off until now. Switched on first: if that
+            # can't be done (or it is still empty) nothing is emailed and the order is not marked sent.
+            from domains.photography import shootproof_galleries
+            await shootproof_galleries.switch_on_for_order(_server_globals(), orders, {owner_field: owner_id, "id": oid}, o, link)
         sent_now = False
         try:
             sent_now = await email_service.send_event_photos_ready(to_email=o["email"], event=owner, order=o, link=link, message=body.message.strip())

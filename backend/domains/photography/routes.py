@@ -400,8 +400,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     # ── galleries for a customer with no session here (photos from before the app, or with no booking)
     async def _shootproof_ready() -> dict:
-        ready = await shootproof_galleries.status(g)
-        return {"ready": ready["ready"], "for_sale": bool(ready["price_sheet"]), "price_sheet_name": (ready["price_sheet"] or {}).get("name") or ""}
+        return await shootproof_galleries.ready_words(g)
 
     @api.get("/admin/photography/client-galleries")
     async def admin_photo_client_galleries(user: dict = Depends(gallery_staff)):
