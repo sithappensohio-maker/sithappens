@@ -91,7 +91,8 @@ def cover_focus(service: Optional[dict]) -> Optional[dict]:
 
 async def page(g: dict) -> dict:
     db = g["db"]
-    services = await db.services.find(_SHOWN, {"_id": 0}).sort([("base_price", 1), ("name", 1)]).to_list(100)
+    services = await db.services.find(_SHOWN, {"_id": 0}).to_list(100)
+    services.sort(key=service_fields.listing_key)   # group, then its place in the group, then price, then name
     types, today = [], g["business_today"]().isoformat()
     for s in services:
         if service_fields.season_over(s, today):
@@ -107,6 +108,9 @@ async def page(g: dict) -> dict:
             "session_fee": described,
             "cover_version": cover_version(s),
             "cover_focus": cover_focus(s),
+            # The group the page lists it under, and who may book it ("" = anyone).
+            "category": service_fields.category_of(s),
+            "eligibility_note": service_fields.GRADUATES_NOTE if service_fields.graduates_only(s) else "",
         })
     photos = await db.photography_gallery.find(
         {"active": True}, {"_id": 0, "id": 1, "title": 1, "caption": 1, "featured": 1, "sort_order": 1}).to_list(500)
@@ -114,6 +118,8 @@ async def page(g: dict) -> dict:
     cfg = await studio_settings.live_config(g)
     return {
         "session_types": types,
+        # Every group in the order the page shows them (a group with no session types is simply not drawn).
+        "categories": [{"key": key, "label": label} for key, label in service_fields.CATEGORIES],
         "photos": [{"id": p["id"], "title": p.get("title") or "", "caption": p.get("caption") or ""} for p in photos[:MAX_SHOWCASE]],
         "studio": {"gallery_days": cfg["default_delivery_days"], "fee_notice": session_fee.STANDARD_NOTICE},
     }

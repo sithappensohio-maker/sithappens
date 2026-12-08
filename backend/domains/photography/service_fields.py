@@ -18,13 +18,29 @@ from pydantic import BaseModel, Field
 
 from domains.bookings.blocks import pretty_date
 
-SessionKind = Literal["studio", "seasonal", "puppy", "birthday", "multi_pet", "mini", "outdoor", "event", "custom"]
+SessionKind = Literal["studio", "seasonal", "puppy", "birthday", "multi_pet", "mini", "outdoor", "event", "custom",
+                      "action", "people", "senior", "graduation"]
 PAY_ONLINE, PAY_AT_SESSION = "online", "at_session"
 KIND_LABELS = {
     "studio": "Studio portraits", "seasonal": "Seasonal portraits", "puppy": "Puppy portraits",
     "birthday": "Birthday portraits", "multi_pet": "Multiple-pet portraits", "mini": "Holiday mini session",
     "outdoor": "Outdoor photography", "event": "Special photography event", "custom": "Custom session",
+    "action": "Action portraits", "people": "People & pets", "senior": "Senior pets", "graduation": "Graduation portraits",
 }
+
+# The groups the Photography pages list session types under, in the order
+# they are shown. A session type saved before categories existed (or saved
+# with none) is placed by its kind, so nothing has to be edited to appear in
+# the right group.
+Category = Literal["studio", "outdoor_action", "special_memories"]
+CATEGORIES = (("studio", "Studio Portraits"), ("outdoor_action", "Outdoor & Action"), ("special_memories", "Special Memories"))
+_CATEGORY_KEYS = tuple(key for key, _label in CATEGORIES)
+_CATEGORY_OF_KIND = {"outdoor": "outdoor_action", "action": "outdoor_action", "birthday": "special_memories",
+                     "seasonal": "special_memories", "mini": "special_memories", "event": "special_memories",
+                     "senior": "special_memories", "graduation": "special_memories"}
+
+ANYONE, GRADUATES = "anyone", "training_graduates"
+GRADUATES_NOTE = "For dogs who have completed a Sit Happens training program."
 
 
 class PhotoServiceIn(BaseModel):
@@ -64,6 +80,14 @@ class PhotoServiceIn(BaseModel):
     change_notice_hours: int = Field(default=24, ge=1, le=720)
     late_cancel_refund_pct: int = Field(default=100, ge=0, le=100)
     client_moves_included: int = Field(default=0, ge=0, le=5)
+    # Where the Photography pages list it: the group (None = placed by its
+    # kind) and its place inside the group (lower first; ties go by price).
+    category: Optional[Category] = None
+    display_order: int = Field(default=0, ge=0, le=999)
+    # Who may book it online. "training_graduates" = only for a dog that has
+    # completed a training program (photography/eligibility.py). Staff can
+    # always book it for anyone.
+    eligibility: Literal["anyone", "training_graduates"] = "anyone"
 
 
 def clean(photo: Optional[dict], service_type: Optional[str]) -> Optional[dict]:
@@ -116,6 +140,34 @@ def is_private(service: Optional[dict]) -> bool:
 
 # Mongo: services a client may be offered (everything that is not a private session type).
 NOT_PRIVATE = {"photo.visibility": {"$ne": "private"}}
+
+
+def graduates_only(service: Optional[dict]) -> bool:
+    """Only a dog that has completed a training program can be booked into it online."""
+    return of(service).get("eligibility") == GRADUATES
+
+
+# ───────────────────────────────────────────── where the Photography pages list it
+
+def category_of(service: Optional[dict]) -> str:
+    """The group a session type is listed under: the one it was given, else the one its kind belongs to."""
+    photo = of(service)
+    chosen = photo.get("category")
+    return chosen if chosen in _CATEGORY_KEYS else _CATEGORY_OF_KIND.get(photo.get("session_kind") or "", "studio")
+
+
+def category_label(key: str) -> str:
+    return dict(CATEGORIES).get(key, CATEGORIES[0][1])
+
+
+def display_order(service: Optional[dict]) -> int:
+    return _whole(of(service).get("display_order"), 0, 0, 999)
+
+
+def listing_key(service: Optional[dict]) -> tuple:
+    """Sort key for the Photography pages: group, then its place in the group, then price, then name."""
+    s = service or {}
+    return (_CATEGORY_KEYS.index(category_of(s)), display_order(s), float(s.get("base_price") or 0), str(s.get("name") or "").lower())
 
 
 def _whole(raw, default: int, low: int, high: int) -> int:

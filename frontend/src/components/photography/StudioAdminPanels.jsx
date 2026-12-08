@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, formatErr } from "../../lib/api";
 import { todayISO } from "../../lib/date";
 import { compressImage } from "../../lib/imageCompress";
 import { CENTRE, coverFocus, isCentre, sameSpot } from "../../lib/photoCover";
 import { feeSummary } from "../../lib/photoSessionFee";
-import { SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody } from "../../lib/photoStudio";
+import { PHOTO_CATEGORIES, groupByCategory, inListingOrder } from "../../lib/photoCategories";
+import { SESSION_KINDS, blankSessionType, changeTermsWords, money, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../../lib/photoStudio";
 import { useConfirm } from "../../lib/useConfirm";
 import AdminSection from "../admin/AdminSection";
 import AdminTable from "../admin/AdminTable";
@@ -39,7 +40,9 @@ function Field({ label, hint, children }) {
 function SessionTypeEditor({ service, onClose, onSaved }) {
   const starting = service
     ? { name: service.name, description: service.description || "", base_price: service.base_price, duration_minutes: service.duration_minutes || 30,
-        active: service.active !== false, photo: { ...blankSessionType().photo, ...(service.photo || {}), gallery_delivery_days: service.photo?.gallery_delivery_days ?? "" } }
+        active: service.active !== false, photo: { ...blankSessionType().photo, ...(service.photo || {}), gallery_delivery_days: service.photo?.gallery_delivery_days ?? "",
+          // A type saved before groups existed opens on the group the pages already show it in.
+          category: service.photo?.category || service.photo_category || "studio", display_order: service.photo?.display_order ?? 0 } }
     : blankSessionType();
   const [form, setForm] = useState(starting);
   const [saving, setSaving] = useState(false);
@@ -144,8 +147,15 @@ function SessionTypeEditor({ service, onClose, onSaved }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="When the fee is paid"><select className={FIELD} value={form.photo.pay_when} onChange={(e) => setPhoto("pay_when", e.target.value)} data-testid="photo-type-pay-when">
             <option value="online">Online, to book (confirms straight away)</option><option value="at_session">At the session</option></select></Field>
-          <Field label="Who can book it"><select className={FIELD} value={form.photo.visibility} onChange={(e) => setPhoto("visibility", e.target.value)} data-testid="photo-type-visibility">
-            <option value="public">Clients and staff</option><option value="private">Staff only (private)</option></select></Field>
+          <Field label="Who can book it" hint={whoCanBook(form.photo) === "graduates" ? "A client can book it only for a dog that has completed a training program. Staff can book it for any dog." : ""}>
+            <select className={FIELD} value={whoCanBook(form.photo)} onChange={(e) => setForm((f) => ({ ...f, photo: { ...f.photo, ...whoCanBookFields(e.target.value) } }))} data-testid="photo-type-visibility">
+              <option value="public">Clients and staff</option><option value="graduates">Training graduates only</option><option value="private">Staff only (private)</option></select></Field>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="photo-type-listing">
+          <Field label="Group on the Photography page"><select className={FIELD} value={form.photo.category} onChange={(e) => setPhoto("category", e.target.value)} data-testid="photo-type-category">
+            {PHOTO_CATEGORIES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
+          <Field label="Place in the group" hint="Lower numbers come first. Session types with the same number are listed cheapest first.">
+            <input className={FIELD} type="number" inputMode="numeric" min={0} max={999} value={form.photo.display_order} onChange={(e) => setPhoto("display_order", e.target.value)} data-testid="photo-type-order" /></Field>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="photo-type-season">
           <Field label="Offered from" hint="For a seasonal session: the first day a client can book it on. Empty = no start."><input className={FIELD} type="date" value={form.photo.available_from || ""} max={form.photo.available_until || undefined} onChange={(e) => setPhoto("available_from", e.target.value)} data-testid="photo-type-from" /></Field>
@@ -184,9 +194,34 @@ export function StudioSessionTypes() {
   const load = useCallback(() => api.get("/services", { params: { include_inactive: true } })
     .then(({ data }) => { setRows((data || []).filter((s) => s.service_type === "photography" && !s.photo_special_only && !s.is_addon)); setError(""); })
     .catch((e) => setError(said(e, "We couldn't load the session types."))), []);
-  useEffect(() => { load(); }, [load]);
+  // The studio's standard session types, and which of them it does not have yet (server: photography/catalog.py).
+  const [standard, setStandard] = useState(null);
+  const loadStandard = useCallback(() => api.get("/admin/photography/catalog").then(({ data }) => setStandard(data || null)).catch(() => setStandard(null)), []);
+  useEffect(() => { load(); loadStandard(); }, [load, loadStandard]);
   const confirm = useConfirm();
   const [deleting, setDeleting] = useState("");   // the id being deleted
+  const [adding, setAdding] = useState(false);
+  const addingNow = useRef(false);                 // a second press while the first is still going does nothing
+
+  const missing = (standard?.types || []).filter((t) => !t.have);
+  const addStandard = async () => {
+    if (addingNow.current || missing.length === 0) return;
+    const list = missing.map((t) => `${t.name} (${money(t.base_price)}, ${t.duration_minutes} min)`).join("; ");
+    if (!(await confirm({ title: `Add ${missing.length} session type${missing.length === 1 ? "" : "s"}?`,
+      body: `Clients will be able to book these straight away: ${list}. Session types you already have are not changed. You can edit, switch off or delete any of them afterwards.`,
+      confirmText: "Add them" }))) return;
+    addingNow.current = true;
+    setAdding(true);
+    try {
+      const { data } = await api.post("/admin/photography/catalog");
+      const made = data?.added || [];
+      toast.success(made.length ? `Added: ${made.join(", ")}.` : "Nothing to add: you already have them all.");
+      setStandard(data || null);
+      load();
+    } catch (e) { toast.error(said(e, "Those didn't add. Please try again.")); }
+    addingNow.current = false;
+    setAdding(false);
+  };
 
   // The server decides whether a type can go: it refuses while a session of it
   // is still booked or still owes its fee, and says so in its own words.
@@ -218,8 +253,23 @@ export function StudioSessionTypes() {
       <p className="text-[14px] text-shTextMuted">What clients can book. The standard studio session&apos;s price is set here: change it whenever you like.</p>
       {error && <p className="text-[14px] text-red-300" role="alert">{error}</p>}
       {rows && rows.length === 0 && <p className="text-[14px] text-shTextMuted">No photography session types yet. Add your standard studio session to start.</p>}
+      {missing.length > 0 && (
+        <div className="rounded-xl border border-shAccent/40 bg-shAccent/5 p-4 space-y-2" data-testid="photo-standard-types">
+          <p className="text-[15px] font-black text-shText"><i className="fas fa-wand-magic-sparkles text-shAccent mr-2" />{missing.length} standard session type{missing.length === 1 ? "" : "s"} you don&apos;t have yet</p>
+          <ul className="text-[14px] text-shText space-y-0.5">
+            {missing.map((t) => <li key={t.name} data-testid="photo-standard-missing">{t.name} <span className="text-shTextMuted">· {money(t.base_price)} · {t.duration_minutes} min{t.extra_pet_fee > 0 ? ` · +${money(t.extra_pet_fee)} each extra pet` : ""} · {t.category_label}</span></li>)}
+          </ul>
+          <p className="text-[13px] text-shTextMuted">Adding them makes each one bookable straight away. Nothing you already have is changed, and each one can be edited, given a cover picture, switched off or deleted here afterwards.</p>
+          <PremiumButton variant="orange" type="button" onClick={addStandard} disabled={adding} data-testid="photo-standard-add">
+            <i className={`fas ${adding ? "fa-spinner fa-spin" : "fa-plus"}`} /> {adding ? "Adding…" : `Add ${missing.length === 1 ? "it" : `all ${missing.length}`}`}
+          </PremiumButton>
+        </div>
+      )}
+      {groupByCategory(inListingOrder(rows), (s) => s.photo_category).map((group) => (
+      <div key={group.key} className="space-y-2" data-testid={`photo-type-group-${group.key}`}>
+      <p className={LABEL}>{group.label}</p>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        {(rows || []).map((s) => (
+        {group.items.map((s) => (
           <div key={s.id} className="rounded-xl border border-shBorder p-4 space-y-2" data-testid={`photo-type-${s.id}`}>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <p className="text-[16px] font-black text-shText break-words min-w-[9rem] flex-1">{s.name}</p>
@@ -237,6 +287,7 @@ export function StudioSessionTypes() {
                 ? <StatusBadge tone="success">{s.session_fee.pay_when === "online" ? "Pays online to book" : "Pays at the session"}</StatusBadge>
                 : <StatusBadge tone="warning">Paid at check-out (no session fee yet)</StatusBadge>}
               {s.photo?.visibility === "private" && <StatusBadge tone="special">Staff only</StatusBadge>}
+              {s.photo?.visibility !== "private" && s.photo?.eligibility === "training_graduates" && <StatusBadge tone="special">Training graduates only</StatusBadge>}
               {s.session_fee?.available_words && (s.photo?.available_until && s.photo.available_until < todayISO()
                 ? <StatusBadge tone="error">Season over</StatusBadge>
                 : <StatusBadge tone="info">Offered {s.session_fee.available_words}</StatusBadge>)}
@@ -245,6 +296,8 @@ export function StudioSessionTypes() {
           </div>
         ))}
       </div>
+      </div>
+      ))}
       {editing !== undefined && <SessionTypeEditor service={editing} onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); load(); }} />}
     </AdminSection>
   );

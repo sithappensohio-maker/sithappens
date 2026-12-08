@@ -38,7 +38,16 @@ export const SESSION_KINDS = [
   ["studio", "Studio portraits"], ["seasonal", "Seasonal portraits"], ["puppy", "Puppy portraits"],
   ["birthday", "Birthday portraits"], ["multi_pet", "Multiple-pet portraits"], ["mini", "Holiday mini session"],
   ["outdoor", "Outdoor photography"], ["event", "Special photography event"], ["custom", "Custom session"],
+  ["action", "Action portraits"], ["people", "People & pets"], ["senior", "Senior pets"], ["graduation", "Graduation portraits"],
 ];
+
+// "Who can book it" on the form is one question with three answers; the server keeps it as
+// two fields (visibility, eligibility), because a private type and a graduates type are different rules.
+export const whoCanBook = (photo) => (photo?.visibility === "private" ? "private" : photo?.eligibility === "training_graduates" ? "graduates" : "public");
+export const whoCanBookFields = (answer) => ({
+  visibility: answer === "private" ? "private" : "public",
+  eligibility: answer === "graduates" ? "training_graduates" : "anyone",
+});
 
 // A new session type's starting values (server defaults: service_fields.PhotoServiceIn).
 export const blankSessionType = () => ({
@@ -48,7 +57,9 @@ export const blankSessionType = () => ({
     fee_includes: "", pay_when: "online", visibility: "public", available_from: "", available_until: "",
     // Changing a booked session. These starting values are "as it always was": a full
     // refund whenever it is cancelled, and clients ask the studio to move it.
-    change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0 },
+    change_notice_hours: 24, late_cancel_refund_pct: 100, client_moves_included: 0,
+    // Where the Photography pages list it, and who may book it online.
+    category: "studio", display_order: 0, eligibility: "anyone" },
 });
 
 // What a session type's three change settings mean, in one sentence each, for the form
@@ -107,6 +118,11 @@ export function sessionTypeBody(form, existing = null) {
       change_notice_hours: Math.min(720, Math.max(1, Math.round(num(p.change_notice_hours, 24)))),
       late_cancel_refund_pct: Math.min(100, Math.max(0, Math.round(num(p.late_cancel_refund_pct, 100)))),
       client_moves_included: Math.min(5, Math.max(0, Math.round(num(p.client_moves_included, 0)))),
+      // The group it is listed under (null = the server places it by its kind), its place in the
+      // group, and whether only training graduates may book it online.
+      category: ["studio", "outdoor_action", "special_memories"].includes(p.category) ? p.category : null,
+      display_order: Math.min(999, Math.max(0, Math.round(num(p.display_order, 0)))),
+      eligibility: p.eligibility === "training_graduates" ? "training_graduates" : "anyone",
     },
   };
 }

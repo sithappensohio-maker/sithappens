@@ -1206,7 +1206,8 @@ export default function Portal() {
   const photoBookingOverlay = photoBookingFor && (
     <PhotoSessionBooking
       service={photoBookingFor}
-      dogs={dogs}
+      // A training-graduates session type offers only the dogs the server says have graduated.
+      dogs={Array.isArray(photoBookingFor.photo_eligible_dog_ids) ? dogs.filter(d => photoBookingFor.photo_eligible_dog_ids.includes(d.id)) : dogs}
       onClose={() => setPhotoBookingFor(null)}
       onBooked={loadAll}
       onFixBlock={fixFromPhotoBooking}

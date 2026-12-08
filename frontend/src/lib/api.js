@@ -324,6 +324,8 @@ const _resourcesForMutation = (url) => {
   if (path.startsWith("/pos/")) resources.add("clients");
   if (path === "/dogs" || path.startsWith("/dogs/") || path.startsWith("/portal/dogs") || path.startsWith("/admin/dogs/") || path.startsWith("/admin/duplicates/dogs")) resources.add("dogs");
   if (path === "/services" || path.startsWith("/services/")) resources.add("services");
+  // Adding the standard photography session types, or changing a session type's cover, changes the services list.
+  if (path === "/admin/photography/catalog" || path.startsWith("/admin/photography/services/")) resources.add("services");
   if (path === "/programs" || path.startsWith("/programs/")) resources.add("programs");
   // Deleting a program with its history, or removing Online School, removes programs and enrollments.
   if (path.startsWith("/admin/programs/") || path.startsWith("/admin/online-school/")) { resources.add("programs"); resources.add("dogs"); }

@@ -96,6 +96,7 @@ from domains.photography import audit as photography_audit, service_fields as ph
 from domains.photography import fee as photo_fee, fee_online as photo_fee_online, sessions as photo_sessions_domain   # a session's fee, paid apart from the visit
 from domains.photography import external_sales as photo_external_sales   # Pixieset orders recorded as income
 from domains.photography import type_removal as photo_type_removal   # a session type still in use can't be deleted
+from domains.photography import eligibility as photo_eligibility   # a session type only training graduates can book
 from domains.photography import galleries as photo_galleries   # the daily "gallery closing soon" reminder
 from domains.photography import session_emails as photo_session_emails   # a session is booked, coming up, moved, cancelled
 from domains.bookings import late_day as late_day_checkout
@@ -35440,6 +35441,17 @@ async def list_services(
             it["session_fee"], it["payment"] = session_fee, session_fee["payment"]
             if session_fee["payment"]["enforced"]:
                 it["books_as"] = booking_rules.CONFIRMED
+        if it.get("service_type") == "photography":
+            # Where the Photography pages list it (photography/service_fields.py).
+            it["photo_category"] = photo_service_fields.category_of(it)
+            it["photo_display_order"] = photo_service_fields.display_order(it)
+    # A training-graduates session type tells a client which of THEIR dogs can book it,
+    # so the screen can say so before a time is picked. The booking itself is what enforces it.
+    if user.get("role") == "client" and any(photo_service_fields.graduates_only(it) for it in items):
+        graduates = await photo_eligibility.client_graduate_dog_ids(db, user.get("client_id"))
+        for it in items:
+            if photo_service_fields.graduates_only(it):
+                it["photo_eligible_dog_ids"] = graduates
     return items
 
 

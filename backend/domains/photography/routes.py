@@ -22,7 +22,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from domains.photography import (
-    change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
+    catalog, change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
     questionnaire, report, sessions, studio_settings,
 )
 from domains.photography.questionnaire import PhotoQuestionnaireIn
@@ -402,6 +402,19 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
     async def admin_photo_cover_remove(service_id: str, user: dict = Depends(settings_staff)):
         return await public_page.remove_cover(g, service_id)
 
+    # ------------------------------------------------------ the standard session types
+
+    @api.get("/admin/photography/catalog")
+    async def admin_photo_catalog(user: dict = Depends(settings_staff)):
+        """The studio's standard session types: which it already has, which Add would create."""
+        return await catalog.status(g)
+
+    @api.post("/admin/photography/catalog")
+    async def admin_photo_catalog_add(user: dict = Depends(g["require_admin"])):
+        """Create the standard session types the studio does not have yet (the same
+        permission as making one by hand: POST /services). Ones it has are left alone."""
+        return await catalog.add_missing(g, user)
+
     # ------------------------------------------------------ Pixieset sales
 
     @api.get("/admin/photography/sales")
@@ -443,6 +456,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_fee_waive": admin_photo_fee_waive, "admin_photo_fee_given_back": admin_photo_fee_given_back,
         "public_photography_page": public_photography_page, "admin_photo_cover_save": admin_photo_cover_save,
         "admin_photo_cover_remove": admin_photo_cover_remove, "admin_photo_cover_focus": admin_photo_cover_focus,
+        "admin_photo_catalog": admin_photo_catalog, "admin_photo_catalog_add": admin_photo_catalog_add,
         "portal_photo_fee": portal_photo_fee, "portal_photo_sessions": portal_photo_sessions,
         "portal_photo_session_cancel": portal_photo_session_cancel, "portal_photo_session_move": portal_photo_session_move,
         "photo_questionnaire_questions": photo_questionnaire_questions,

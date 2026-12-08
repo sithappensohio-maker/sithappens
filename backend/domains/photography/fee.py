@@ -88,7 +88,8 @@ def is_fee_session(booking: Optional[dict]) -> bool:
     return bool((booking or {}).get(FLAG))
 
 
-STANDARD_NOTICE = ("The session fee covers your studio session, the photographer's time, editing and a private online "
+# "Your session", not "your studio session": some session types are outdoors.
+STANDARD_NOTICE = ("The session fee covers your session, the photographer's time, editing and a private online "
                    "gallery. Digital images, prints and other products are not included: you choose and buy those "
                    "from your gallery afterwards.")
 
@@ -122,6 +123,9 @@ def describe(service: Optional[dict]) -> Optional[dict]:
         # Changing a booked session (change_rules.py): the notice a free change needs, the share
         # of the fee that comes back when it is cancelled later, and a client's own online moves.
         "change_terms": service_fields.change_terms(service),
+        # Who may book it online: "" for anyone, or the sentence for a training-graduates session type.
+        "eligibility": service_fields.GRADUATES if service_fields.graduates_only(service) else service_fields.ANYONE,
+        "eligibility_note": service_fields.GRADUATES_NOTE if service_fields.graduates_only(service) else "",
         # The same shape as domains/payment_timing.describe, so a screen that reads `payment` needs no new case.
         "payment": ({"timing": "pay_online", "short": "Pay online to book",
                      "detail": "The session fee is paid online when you book. Your time is held for a few minutes while you pay.",

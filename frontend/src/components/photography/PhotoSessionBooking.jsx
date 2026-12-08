@@ -188,8 +188,15 @@ export default function PhotoSessionBooking({ service, dogs = [], onClose, onBoo
               {service.duration_minutes ? ` · ${service.duration_minutes}-minute session` : ""}
               {service.session_fee?.location ? ` · ${service.session_fee.location}` : ""}
             </p>
+            {service.session_fee?.eligibility_note && (
+              <p className="text-[14px] font-bold text-shAccent" data-testid="photo-book-eligibility"><i className="fas fa-graduation-cap mr-2" />{service.session_fee.eligibility_note}</p>
+            )}
             {dogs.length === 0 ? (
-              <p className="text-[14px] text-shTextMuted" data-testid="photo-book-no-dogs">Add your pet to your account first, then come back to book.</p>
+              <p className="text-[14px] text-shTextMuted" data-testid="photo-book-no-dogs">
+                {service.session_fee?.eligibility === "training_graduates"
+                  ? "None of your dogs has graduated from a training program yet. Once one has, you can book this session here."
+                  : "Add your pet to your account first, then come back to book."}
+              </p>
             ) : (
               <div>
                 <p className={LABEL}>{maxPets > 1 ? `Who is coming? (up to ${maxPets})` : "Who is coming?"}</p>

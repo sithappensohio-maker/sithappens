@@ -16,7 +16,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import PhotographyStudio from "./PhotographyStudio";
 import { adminPathForTab, parseAdminLocation } from "../lib/adminRoutes";
-import { blankSessionType, orderTotals, sessionTypeBody } from "../lib/photoStudio";
+import { blankSessionType, orderTotals, sessionTypeBody, whoCanBook, whoCanBookFields } from "../lib/photoStudio";
 
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
@@ -372,6 +372,82 @@ test("the spot on a cover already saved is changed on its own, and only when it 
     URL.createObjectURL = made;
     URL.revokeObjectURL = freed;
   }
+});
+
+test("a session type's group, place and who may book it are set on the form and sent with it", async () => {
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+  await click("photo-type-edit-s1");
+  // A type saved before groups existed opens on Studio Portraits, first place, open to everyone.
+  expect([q("photo-type-category").value, q("photo-type-order").value, q("photo-type-visibility").value]).toEqual(["studio", "0", "public"]);
+  expect([...q("photo-type-category").options].map((o) => o.textContent)).toEqual(["Studio Portraits", "Outdoor & Action", "Special Memories"]);
+  await type("photo-type-category", "special_memories");
+  await type("photo-type-order", "30");
+  await type("photo-type-visibility", "graduates");
+  expect(q("photo-type-listing").parentElement.textContent).toMatch(/only for a dog that has completed a training program/);
+  await click("photo-type-save");
+  const sent = calls(api.put, "/services/s1")[0][1].photo;
+  expect([sent.category, sent.display_order, sent.visibility, sent.eligibility]).toEqual(["special_memories", 30, "public", "training_graduates"]);
+
+  // "Staff only" and "graduates only" are one question on the form: choosing one un-chooses the other.
+  await click("photo-type-edit-s1");
+  await type("photo-type-visibility", "graduates");
+  await type("photo-type-visibility", "private");
+  await click("photo-type-save");
+  const again = calls(api.put, "/services/s1")[1][1].photo;
+  expect([again.visibility, again.eligibility]).toEqual(["private", "anyone"]);
+  close();
+
+  expect(whoCanBook({ visibility: "private", eligibility: "training_graduates" })).toBe("private");
+  expect(whoCanBook({ eligibility: "training_graduates" })).toBe("graduates");
+  expect(whoCanBook({})).toBe("public");
+  expect(whoCanBookFields("graduates")).toEqual({ visibility: "public", eligibility: "training_graduates" });
+  // A group the server does not have is never sent: it places the type by its kind instead.
+  const odd = blankSessionType(); odd.name = "X"; odd.photo.category = "made_up"; odd.photo.display_order = "5000";
+  expect([sessionTypeBody(odd).photo.category, sessionTypeBody(odd).photo.display_order]).toEqual([null, 999]);
+});
+
+test("session types are listed under their groups, and the standard ones are added only when asked", async () => {
+  const { toast } = require("sonner");
+  toast.success.mockClear();
+  const base = api.get.getMockImplementation();
+  const svc = (id, name, photo_category, photo_display_order, base_price, photo = {}) => ({ id, name, service_type: "photography", base_price, duration_minutes: 30,
+    active: true, photo_category, photo_display_order, photo, session_fee: { base_price, included_pets: 1, max_pets: 1, extra_pet_fee: 0, pay_when: "online" } });
+  let catalog = { missing: 2, types: [
+    { name: "The Top Dog Experience", base_price: 90, duration_minutes: 60, extra_pet_fee: 20, category: "studio", category_label: "Studio Portraits", have: false },
+    { name: "The Graduate", base_price: 25, duration_minutes: 15, extra_pet_fee: 0, category: "special_memories", category_label: "Special Memories", have: false },
+    { name: "Paws in the Wild", base_price: 100, duration_minutes: 60, extra_pet_fee: 20, category: "outdoor_action", category_label: "Outdoor & Action", have: true }] };
+  api.get.mockImplementation((url, ...rest) => {
+    if (url === "/admin/photography/catalog") return Promise.resolve({ data: catalog });
+    if (url === "/services") return Promise.resolve({ data: [
+      svc("g1", "The Graduate", "special_memories", 30, 25, { eligibility: "training_graduates" }), svc("w1", "Paws in the Wild", "outdoor_action", 10, 100),
+      svc("s2", "Second in studio", "studio", 20, 40), svc("s1", "Standard Studio Portrait", "studio", 0, 50)] });
+    return base(url, ...rest);
+  });
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-types");
+
+  const groups = [...document.querySelectorAll('[data-testid^="photo-type-group-"]')];
+  expect(groups.map((g) => g.dataset.testid)).toEqual(["photo-type-group-studio", "photo-type-group-outdoor_action", "photo-type-group-special_memories"]);
+  expect([...groups[0].querySelectorAll('[data-testid^="photo-type-edit-"]')].map((b) => b.dataset.testid)).toEqual(["photo-type-edit-s1", "photo-type-edit-s2"]);
+  expect(q("photo-type-g1").textContent).toMatch(/Training graduates only/);
+  expect(q("photo-type-w1").textContent).not.toMatch(/Training graduates only/);
+
+  // Only the ones the studio does not have are offered, with what each one is.
+  const offered = [...document.querySelectorAll('[data-testid="photo-standard-missing"]')].map((li) => li.textContent);
+  expect(offered).toEqual(["The Top Dog Experience · $90.00 · 60 min · +$20.00 each extra pet · Studio Portraits", "The Graduate · $25.00 · 15 min · Special Memories"]);
+  expect(calls(api.post, "/admin/photography/catalog")).toHaveLength(0);   // nothing is added until asked
+
+  api.post.mockImplementation((url) => {
+    if (url === "/admin/photography/catalog") { catalog = { missing: 0, added: ["The Top Dog Experience", "The Graduate"], types: catalog.types.map((t) => ({ ...t, have: true })) }; return Promise.resolve({ data: catalog }); }
+    return Promise.resolve({ data: {} });
+  });
+  await click("photo-standard-add");
+  expect(calls(api.post, "/admin/photography/catalog")).toHaveLength(1);
+  expect(toast.success).toHaveBeenCalledWith("Added: The Top Dog Experience, The Graduate.");
+  expect(q("photo-standard-types")).toBeNull();            // nothing left to add, so the offer goes away
+  expect(calls(api.get, "/services")).toHaveLength(2);      // and the list is read again
+  close();
 });
 
 test("the shapes sent for a session type and the sums shown for an order", () => {

@@ -120,7 +120,9 @@ def test_only_session_types_a_client_could_book_are_on_the_public_page():
     assert "not included" in fee["notice"] and fee["payment"]["short"] == "Pay online to book"
     # An older session type has no fee of its own: priced and paid at check-out, as before.
     assert _types()[f"{TAG} Older"]["session_fee"] is None
-    assert set(card) == {"id", "name", "description", "base_price", "duration_minutes", "kind_label", "session_fee", "cover_version", "cover_focus"}
+    assert set(card) == {"id", "name", "description", "base_price", "duration_minutes", "kind_label", "session_fee", "cover_version", "cover_focus",
+                         "category", "eligibility_note"}
+    assert (card["category"], card["eligibility_note"]) == ("studio", "")
     studio = res.json()["studio"]
     assert studio["gallery_days"] >= 1 and "not included" in studio["fee_notice"]
 
