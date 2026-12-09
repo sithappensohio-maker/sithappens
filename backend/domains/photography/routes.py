@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from domains.photography import (
     catalog, change_rules, client_changes, client_sessions, external_sales, fee, fee_online, galleries, moving, overview, public_page,
-    questionnaire, report, session_credit, sessions, shootproof, shootproof_galleries, studio_settings,
+    questionnaire, report, session_credit, sessions, shootproof, shootproof_galleries, shootproof_orders, studio_settings,
 )
 from domains.photography.questionnaire import PhotoQuestionnaireIn
 from domains.video_sessions.routes import VideoPayIn as PhotoFeePayIn   # one shape for money taken at the desk
@@ -608,7 +608,15 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
 
     @api.get("/admin/photography/sales")
     async def admin_photo_external_sales(start: str = Query(...), end: str = Query(...), user: dict = Depends(finance_staff)):
-        return await external_sales.listing(g, start, end)
+        out = await external_sales.listing(g, start, end)
+        # Orders placed on ShootProof come in by themselves while it is connected: when they last did.
+        out["shootproof_sync"] = {"connected": await shootproof.connected(g), **(await shootproof_orders.status(g))}
+        return out
+
+    @api.post("/admin/photography/sales/shootproof")
+    async def admin_photo_external_sales_bring_in(user: dict = Depends(finance_staff)):
+        """Bring ShootProof's paid orders into Gallery Sales now (they also come in by themselves every few hours)."""
+        return await shootproof_orders.bring_in(g)
 
     @api.post("/admin/photography/sales")
     async def admin_photo_external_sale_create(body: PhotoExternalSaleIn, user: dict = Depends(finance_staff)):
@@ -652,6 +660,7 @@ def register_photography_routes(*, api, server_globals: dict) -> dict:
         "admin_photo_shootproof_disconnect": admin_photo_shootproof_disconnect, "photo_shootproof_callback": photo_shootproof_callback,
         "admin_photo_shootproof_price_sheets": admin_photo_shootproof_price_sheets,
         "admin_photo_shootproof_price_sheet": admin_photo_shootproof_price_sheet, "admin_photo_gallery_make": admin_photo_gallery_make,
+        "admin_photo_external_sales_bring_in": admin_photo_external_sales_bring_in,
         "admin_photo_gallery_cover_from_shootproof": admin_photo_gallery_cover_from_shootproof,
         "admin_photo_client_galleries": admin_photo_client_galleries, "admin_photo_client_gallery_add": admin_photo_client_gallery_add,
         "admin_photo_client_gallery_make": admin_photo_client_gallery_make, "admin_photo_client_search": admin_photo_client_search,

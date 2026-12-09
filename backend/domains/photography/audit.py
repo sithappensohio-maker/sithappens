@@ -20,7 +20,7 @@ ACTIONS = (
     "photo_settings_changed", "photo_service_cover_changed", "photo_service_cover_removed",
     "photo_session_types_added",
     "photo_shootproof_connect_started", "photo_shootproof_disconnected", "photo_shootproof_studio_chosen",
-    "photo_shootproof_prices_chosen", "photo_gallery_made_in_shootproof",
+    "photo_shootproof_prices_chosen", "photo_gallery_made_in_shootproof", "photo_shootproof_orders_brought_in",
 )
 
 
@@ -68,6 +68,8 @@ def action_for(method: str, path: str) -> Optional[str]:
         if tail.endswith("/notify"):
             return "photo_gallery_customer_emailed"
         return "photo_gallery_removed" if method == "DELETE" else "photo_gallery_edited"
+    if tail == "sales/shootproof":
+        return "photo_shootproof_orders_brought_in"
     if tail.startswith("sales"):
         return {"POST": "photo_external_sale_recorded", "DELETE": "photo_external_sale_deleted"}.get(
             method, "photo_external_sale_edited")

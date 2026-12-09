@@ -1,4 +1,5 @@
-"""Pixieset orders, recorded by hand.
+"""Gallery-site orders (ShootProof; older ones Pixieset), recorded by hand
+or, for ShootProof, brought in by themselves (shootproof_orders.py).
 
 Customers buy downloads, prints and products on Pixieset, which takes the
 payment. This app never sees those orders happen: nothing here is synced,
@@ -110,6 +111,10 @@ def view(sale: dict, cutoff_day: str, client_names: Optional[Dict[str, str]] = N
     out["provider"] = sale.get("provider") or providers.LEGACY
     out["provider_label"] = providers.label(sale.get("provider"))
     out["counts_as_income"] = counts_as_income(sale, cutoff_day)
+    out["source"] = sale.get("source") or "manual"
+    # Who sends the order's sales tax to the state. Only ShootProof's own orders say (True = ShootProof did).
+    remits = sale.get("site_remits_tax")
+    out["tax_owed_by_you"] = round(float(sale.get("sales_tax") or 0), 2) if remits is False else 0.0
     out["not_counted_reason"] = "" if out["counts_as_income"] else (
         f"Dated before {cutoff_day}, the day you started using the app. Income before then was entered "
         "from your bank statements, which already include your gallery site's payouts.")
@@ -286,6 +291,8 @@ async def update(g: dict, sale_id: str, body: dict, user: dict) -> dict:
         raise HTTPException(status_code=404, detail="That order is not recorded.")
     doc = await _clean(g, body, existing)
     await _refuse_duplicate(g, doc, except_id=sale_id)
+    if existing.get("source") == "shootproof" and (doc.get("client_id"), doc.get("booking_id")) != (existing.get("client_id"), existing.get("booking_id")):
+        doc["client_set_by_owner"] = True   # who it is for is the owner's now: bringing orders in again won't change it
     doc.update({"updated_at": g["now_iso"](), "updated_by": _who(user)})
     try:
         await db.photo_external_sales.update_one({"id": sale_id}, {"$set": doc})
@@ -311,7 +318,7 @@ def summarize(sales: List[dict], cutoff_day: str) -> dict:
     """The totals of a set of orders. `income` counts only the orders that
     count as income; the rest are reported beside it, never added in."""
     out = {k: 0.0 for k in AMOUNTS + ("income", "customer_paid", "net_proceeds", "paid_out", "awaiting_payout",
-                                      "income_not_counted")}
+                                      "income_not_counted", "tax_owed_by_you")}
     out["count"] = len(sales)
     out["not_counted_count"] = 0
     for sale in sales:
@@ -321,6 +328,8 @@ def summarize(sales: List[dict], cutoff_day: str) -> dict:
         out["customer_paid"] += t["customer_paid"]
         out["net_proceeds"] += t["net_proceeds"]
         out["paid_out" if sale.get("paid_out_on") else "awaiting_payout"] += t["net_proceeds"]
+        if sale.get("site_remits_tax") is False:   # ShootProof says it did NOT send this order's tax to the state
+            out["tax_owed_by_you"] += float(sale.get("sales_tax") or 0)
         if counts_as_income(sale, cutoff_day):
             out["income"] += t["income"]
         else:

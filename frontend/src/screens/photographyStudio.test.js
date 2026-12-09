@@ -592,3 +592,40 @@ test("a Pixieset order is recorded with its parts as numbers", async () => {
   expect(calls(api.post, "/admin/photography/sales")[0][1]).toMatchObject({ order_ref: "PX-1001", gross: 120, discounts: 20, sales_tax: 0, refunds: 0, paid_out_on: null });
   close();
 });
+
+test("ShootProof orders: brought in by a button, said when they last came in, tagged, and tax ShootProof didn't send is flagged", async () => {
+  const { toast } = require("sonner");
+  const SALE = { id: "s1", order_ref: "90001", order_date: "2031-05-03", customer_name: "Sarah Jones", client_name: "", gross: 55, income: 50, net_proceeds: 53.5,
+    counts_as_income: true, source: "shootproof", tax_owed_by_you: 1.35 };
+  const TOTALS = { count: 1, gross: 55, income: 50, net_proceeds: 53.5, paid_out: 0, awaiting_payout: 53.5, costs: 0, fees: 0, refunds: 0, not_counted_count: 0, tax_owed_by_you: 1.35 };
+  let sync = { connected: true, ran_at: "2031-05-05T14:00:00Z", ok: true, added: 1 };
+  api.get.mockImplementation((url) => (url === "/admin/photography/sales"
+    ? Promise.resolve({ data: { sales: [SALE], counted_from: "", totals: TOTALS, shootproof_sync: sync } })
+    : Promise.resolve({ data: OVERVIEW })));
+  api.post.mockResolvedValue({ data: { ok: true, added: 2, updated: 1, cancelled: 0, unchanged: 4 } });
+  const { close } = await open(ALL);
+  await click("photo-studio-tab-sales");
+  expect(q("photo-sales-shootproof").textContent).toMatch(/come in by themselves every few hours/);
+  expect(q("photo-sales-shootproof-last").textContent).toMatch(/Last brought in/);
+  expect(q("photo-sales-shootproof").textContent).toMatch(/Lab costs and fees aren't in ShootProof's orders: add them with Edit/);
+  expect(q("photo-order-from-shootproof-s1")).not.toBeNull();
+  expect(q("photo-sales-tax-owed").textContent).toMatch(/did not send \$1\.35 of sales tax/);
+
+  await click("photo-sales-bring-in");
+  expect(calls(api.post, "/admin/photography/sales/shootproof")).toHaveLength(1);
+  expect(toast.success).toHaveBeenCalledWith("2 new orders from ShootProof, 1 brought up to date.");
+  expect(calls(api.get, "/admin/photography/sales").length).toBeGreaterThanOrEqual(2);   // the list is read again
+
+  // A run that failed says so; not connected, there is no button at all.
+  sync = { connected: true, ran_at: "2031-05-05T14:00:00Z", ok: false, error: "ShootProof couldn't be reached (ConnectError)." };
+  close();
+  const second = await open(ALL);
+  await click("photo-studio-tab-sales");
+  expect(q("photo-sales-shootproof-error").textContent).toMatch(/couldn't be reached/);
+  second.close();
+  sync = { connected: false };
+  const third = await open(ALL);
+  await click("photo-studio-tab-sales");
+  expect(q("photo-sales-bring-in")).toBeNull();
+  third.close();
+});
