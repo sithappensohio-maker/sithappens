@@ -24,6 +24,38 @@ export function rootDestination({ user, search = "", hash = "" } = {}) {
   return "public";
 }
 
+/** Where the sign-in screen may send someone afterwards (`/login?next=...`).
+ *  Only a page of the client portal: anything else (another site, `//host`,
+ *  a backslash trick, a staff page) is "" and they land where they always did. */
+export function safePortalNext(raw) {
+  const next = String(raw || "").trim();
+  if (!next.startsWith("/portal") || next.startsWith("//") || /[\\\s]/.test(next)) return "";   // no backslash, no space
+  if (!/^\/portal(?:[/?#]|$)/.test(next)) return "";   // not "/portalfoo"
+  return next.slice(0, 500);
+}
+
+/** A link into the client portal (the "your gallery is ready" email opens
+ *  /portal?view=photography), and who followed it:
+ *  - null:            not a portal link, or a client: nothing special happens
+ *  - { login: path }: a guest. The old landing page used to show here and looked
+ *                     like the home page with the sign-in far down it; send them
+ *                     to the sign-in screen, which brings them back to `path`
+ *  - { staff: true }: staff following a customer's link (the owner testing with
+ *                     their own email). The customer's portal isn't theirs: the
+ *                     photo link opens the Photography Studio instead. */
+export function portalLinkDestination({ user, pathname = "", search = "" } = {}) {
+  if (!/^\/portal(?:[/?#]|$)/.test(pathname || "")) return null;
+  if (user === null || user === undefined) return null;   // still loading
+  if (!user) {
+    const back = safePortalNext(`${pathname}${search || ""}`);
+    return back ? { login: back } : null;
+  }
+  let params;
+  try { params = new URLSearchParams(search || ""); } catch { params = new URLSearchParams(); }
+  if (user.role === "admin" && params.get("view") === "photography") return { staff: true };
+  return null;
+}
+
 /** Public navigation — mirrors the live site's menu, minus the parts the app
  *  already owns (Account → Client login, Cart → the app's Shop). */
 export const PUBLIC_NAV = [
