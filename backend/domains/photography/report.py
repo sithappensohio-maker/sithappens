@@ -85,6 +85,22 @@ async def _first_delivery(g: dict, keys: List[str]) -> Dict[str, str]:
     return out
 
 
+async def _added_directly(g: dict, start: str, end: str) -> Dict[str, int]:
+    """Galleries added for a customer on the Galleries tab (no session): how many reached
+    their customer in the period, and how many added in the period are still drafts."""
+    db = g["db"]
+    lo = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
+    hi = (date.fromisoformat(end) + timedelta(days=2)).isoformat()
+    delivered = sum(1 for gal in await db.photo_galleries.find(
+        {"standalone": True, "delivered_at": {"$gte": lo, "$lt": hi}}, {"_id": 0, "delivered_at": 1}).to_list(5000)
+        if start <= _local_day(g, gal["delivered_at"]) <= end)
+    drafts = sum(1 for gal in await db.photo_galleries.find(
+        {"standalone": True, "status": {"$ne": "published"}, "delivered_at": {"$in": [None, ""]}, "created_at": {"$gte": lo, "$lt": hi}},
+        {"_id": 0, "created_at": 1}).to_list(5000)
+        if start <= _local_day(g, gal["created_at"]) <= end)
+    return {"delivered": delivered, "drafts": drafts}
+
+
 async def _fee_rows(g: dict, start: str, end: str) -> List[dict]:
     db = g["db"]
     return await db.retail_sales.find(
@@ -221,6 +237,8 @@ async def build(g: dict, start: str, end: str, *, with_money: bool) -> Dict[str,
     }
     events = await event_report.build(g, start, end, months, with_money=with_money, local_day=lambda stamp: _local_day(g, stamp))
     out["event_photos"] = {"counts": events["counts"], "by_event": events["by_event"]}
+    # Galleries are not only studio sessions': event photo orders' and the Galleries tab's are counted beside them.
+    out["galleries"]["added_directly"] = await _added_directly(g, start, end)
     if not with_money:
         return out
 

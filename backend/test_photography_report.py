@@ -132,7 +132,8 @@ def test_the_report_counts_sessions_galleries_and_money_each_on_its_own_day():
 
     out = _report()
     assert out["sessions"] == {"booked": 7, "upcoming": 0, "unmarked": 1, "photographed": 4, "canceled": 1, "no_show": 1}
-    assert out["galleries"] == {"delivered": 2, "on_time": 1, "late": 1, "waiting": 1, "overdue": 1, "average_days": 18.0}
+    assert out["galleries"] == {"delivered": 2, "on_time": 1, "late": 1, "waiting": 1, "overdue": 1, "average_days": 18.0,
+                                "added_directly": {"delivered": 0, "drafts": 0}}
 
     money = out["money"]
     assert money["fees"] == {"taken": 235.0, "given_back": 50.0, "net": 185.0, "sessions_paid": 5,
@@ -193,8 +194,8 @@ def test_the_two_days_are_checked():
 
 # ------------------------------------------------------------ Photo Special and event photo orders
 
-def _photo_order(coll, field, owner_id, *, paid_at, status="paid", shot_ref="", digitals=3, print_="", print_status="none", sale=None):
-    doc = {"id": str(uuid.uuid4()), field: owner_id, "status": status, "shot_ref": shot_ref, "paid_at": paid_at, "tag": TAG,
+def _photo_order(coll, field, owner_id, *, paid_at, status="paid", shot_ref="", digitals=3, print_="", print_status="none", sale=None, sent_at=None):
+    doc = {"id": str(uuid.uuid4()), field: owner_id, "status": status, "shot_ref": shot_ref, "paid_at": paid_at, "sent_at": sent_at, "tag": TAG,
            "package": {"digitals": digitals, "print": print_}, "print_status": print_status, "pos_sale_id": sale or str(uuid.uuid4())}
     run(server.db[coll].insert_one(dict(doc)))
     return doc
@@ -219,7 +220,7 @@ def test_photo_special_and_event_orders_are_in_the_report_each_on_its_own_day():
     _register(waiting["pos_sale_id"], "2019-03-16", 32.03, 2.03)
     # Sent, with a framed print still to make.
     sent = _photo_order("photo_special_orders", "photo_special_id", special["id"], paid_at="2019-03-17T15:00:00+00:00", status="sent",
-                        shot_ref="0412", print_="8x10", print_status="pending")
+                        shot_ref="0412", print_="8x10", print_status="pending", sent_at="2019-03-21T02:00:00+00:00")   # the 20th, Ohio time
     _register(sent["pos_sale_id"], "2019-03-17", 64.05, 4.05)
     # At the event: paid, photo numbers in, not sent yet; then refunded in full on the 20th.
     ev = _photo_order("event_photo_orders", "event_id", trunk["id"], paid_at="2019-04-13T19:00:00+00:00", status="refunded", shot_ref="22")
@@ -231,7 +232,8 @@ def test_photo_special_and_event_orders_are_in_the_report_each_on_its_own_day():
     _register(old["pos_sale_id"], "2019-04-02", -10.68, -0.68)
 
     r = _report()
-    assert r["event_photos"]["counts"] == {"orders": 3, "waiting_photos": 1, "to_send": 1, "sent": 1, "refunded": 1, "prints_pending": 1}
+    assert r["event_photos"]["counts"] == {"orders": 3, "waiting_photos": 1, "to_send": 1, "sent": 1, "refunded": 1, "prints_pending": 1,
+                                           "average_days_to_send": 3.0}, "paid on the 17th, sent on the 20th (Ohio days)"
     assert r["event_photos"]["by_event"] == [
         {"kind": "Event", "name": f"{TAG} Trunk or Treat", "date": "2019-04-13", "orders": 1, "sent": 0, "income": -10.0},
         {"kind": "Photo Special", "name": f"{TAG} Santa Paws", "date": "2019-03-16", "orders": 2, "sent": 1, "income": 90.0},
@@ -248,3 +250,18 @@ def test_photo_special_and_event_orders_are_in_the_report_each_on_its_own_day():
     plain = run(server.admin_photo_report(START, END, SHOOTER))
     assert plain["event_photos"]["counts"] == r["event_photos"]["counts"]
     assert all("income" not in row for row in plain["event_photos"]["by_event"])
+
+
+def test_galleries_added_on_the_galleries_tab_are_counted_beside_the_sessions():
+    def standalone(**over):
+        run(server.db.photo_galleries.insert_one({"id": str(uuid.uuid4()), "standalone": True, "session_key": "", "booking_id": "",
+                                                  "client_id": f"{TAG}-nobody", "title": f"{TAG} gallery", "tag": TAG, **over}))
+    before = _report()["galleries"]["added_directly"]
+    standalone(status="published", created_at="2019-03-02T15:00:00+00:00", delivered_at="2019-03-03T15:00:00+00:00")
+    standalone(status="published", created_at="2019-02-01T15:00:00+00:00", delivered_at="2019-05-01T03:00:00+00:00")   # Apr 30 in Ohio: in
+    standalone(status="draft", created_at="2019-04-10T15:00:00+00:00", delivered_at=None)
+    standalone(status="draft", created_at="2019-02-10T15:00:00+00:00", delivered_at=None)                              # added before: out
+    after = _report()["galleries"]["added_directly"]
+    assert (after["delivered"] - before["delivered"], after["drafts"] - before["drafts"]) == (2, 1)
+    # They are not studio sessions: the session numbers don't move.
+    assert _report()["galleries"]["delivered"] == run(report.build(G, START, END, with_money=False))["galleries"]["delivered"]

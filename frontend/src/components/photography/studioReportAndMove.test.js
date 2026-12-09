@@ -87,7 +87,8 @@ const EVENTS = {
     { kind: "Photo Special", name: "=Santa Paws", date: "2031-05-03", orders: 2, sent: 1, income: 90 }],
 };
 const WITH_EVENTS = {
-  ...REPORT, event_photos: EVENTS,
+  ...REPORT, event_photos: { ...EVENTS, counts: { ...EVENTS.counts, average_days_to_send: 3 } },
+  galleries: { ...REPORT.galleries, added_directly: { delivered: 2, drafts: 1 } },
   by_month: [{ ...REPORT.by_month[0], event_income: 80, income: 505 }],
   money: { ...REPORT.money, income: 505, events: { taken: 110, given_back: 30, net: 80, sales_tax: 5.4 } },
 };
@@ -288,8 +289,15 @@ test("event photo orders are in the report: their counts, each event, and their 
   expect(q("photo-report-income").textContent).toMatch(/\$505\.00/);
   expect(q("photo-report-event-income").textContent).toMatch(/\$80\.00/);
   expect(q("photo-report-event-rows").textContent).toMatch(/Taken.*\$110\.00Given back/);
+  // The gallery-site block says what it holds, so a desk sale's absence from it isn't a surprise.
+  expect(q("photo-report-pixieset-note").textContent).toMatch(/Photo packages sold at the desk are under Event photos/);
   expect(q("photo-report-event-rows").textContent).toMatch(/Sales tax collected.*Not counted as income\.\$5\.40/);
   expect(q("photo-report-month-table").textContent).toMatch(/\$80\.00\$505\.00/);
+
+  // The Galleries section counts every gallery, not only studio sessions'.
+  expect(q("photo-report-galleries").textContent).toMatch(/studio sessions, event photo orders and the Galleries tab/);
+  expect(q("photo-report-gallery-event-rows").textContent).toMatch(/Photos sent to the customer1Still to send1Average wait.*3 days/);
+  expect(q("photo-report-gallery-direct-rows").textContent).toMatch(/Delivered in this period2Added in this period, still a draft1/);
 
   const text = reportCsv(WITH_EVENTS);
   expect(text).toMatch(/\nOrders paid,3\n/);
