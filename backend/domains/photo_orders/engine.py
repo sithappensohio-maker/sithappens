@@ -48,6 +48,7 @@ from pymongo import ReturnDocument
 import email_service
 from domains.backup import deletion_log
 from domains.pos import given_back
+from domains.photography import photo_use
 
 # "refunded": every dollar of the order's register sale went back (a void, a
 # return, or a refund against its receipt). The order stays as the record and
@@ -128,6 +129,9 @@ class PhotoOrderIn(BaseModel):
     package_key: str = Field(min_length=1, max_length=40)
     qty: int = Field(default=1, ge=1, le=10)
     notes: str = Field(default="", max_length=500)
+    # May we post their photos? None = not asked here: the order takes the
+    # answer from the registration or reservation it is linked to.
+    photo_use: Optional[bool] = None
 
 
 class PhotoOrderPatchIn(BaseModel):
@@ -140,6 +144,7 @@ class PhotoOrderPatchIn(BaseModel):
     status: Optional[Literal["paid", "ready"]] = None  # ready ⇄ paid only; "sent" comes from /send, "paid" from /checkout
     print_status: Optional[Literal["none", "pending", "ready", "picked_up", "mailed"]] = None
     delivery_link: Optional[str] = Field(default=None, max_length=2000)
+    photo_use: Optional[bool] = None   # staff recording a yes or a no
 
 
 class PhotoTenderIn(BaseModel):
@@ -238,6 +243,19 @@ def register_photo_order_routes(
     owners = db[owners_collection]
     orders = db[orders_collection]
     path = f"{base}/{{owner_id}}/photo-orders"
+    use_kind = "event" if owner_field == "event_id" else "special"
+
+    async def _linked_photo_use(link: dict) -> Optional[dict]:
+        """The photo-use answer on the registration or reservation an order
+        is linked to, if it has one."""
+        if link.get("registration_id"):
+            row = await db.event_registrations.find_one({"id": link["registration_id"]}, {"_id": 0, "photo_use": 1})
+        elif link.get("booking_id"):
+            row = await db.bookings.find_one({"id": link["booking_id"]}, {"_id": 0, "photo_use": 1})
+        else:
+            return None
+        got = (row or {}).get("photo_use")
+        return got if isinstance(got, dict) else None
 
     async def _next_seq(owner_id: str) -> int:
         row = await db.event_counters.find_one_and_update(
@@ -271,6 +289,7 @@ def register_photo_order_routes(
         o["digitals"] = int((o.get("package") or {}).get("digitals") or 0)
         o["refunded_amount"] = round(float(o.get("refunded_amount") or 0), 2)
         o["waiting_for_photos"] = waiting_for_photos(o)
+        o["photo_use_ok"] = photo_use.given(o.get("photo_use"))
         return o
 
     async def _refresh(owner_id: str, oid: Optional[str] = None) -> None:
@@ -384,6 +403,16 @@ def register_photo_order_routes(
         seq = await _next_seq(owner["id"])
         now = _now_iso()
         by = {"id": user.get("id"), "name": user.get("name") or user.get("email") or ""}
+        # The customer's own answer carries over as it was given (their words,
+        # their time). Staff only become the ones who answered when the answer
+        # here differs from it, or there was none.
+        linked_use = await _linked_photo_use(link)
+        if body.photo_use is None or (linked_use and body.photo_use == photo_use.given(linked_use)):
+            use = linked_use
+        elif not body.photo_use and not linked_use:
+            use = None   # an unticked box with nothing before it is not an answer
+        else:
+            use = photo_use.record(body.photo_use, kind=use_kind, by_role="staff", by_name=photo_use.staff_name(user), at=now)
         order = {
             "id": str(uuid.uuid4()), owner_field: owner["id"],
             "order_number": f"{order_prefix(owner)}-P{seq:04d}",
@@ -401,6 +430,7 @@ def register_photo_order_routes(
             "pos_sale_id": None, "receipt_number": None, "subtotal": None, "tax_amount": None, "total": None, "paid_at": None, "paid_by": None,
             "delivery_link": "", "sent_at": None, "sent_by": None,
             "created_at": now, "created_by": by, "updated_at": now,
+            **({"photo_use": use} if use else {}),
         }
         await orders.insert_one(dict(order))
         return {"order": _order_row(order), "summary": await _summary(owner_id)}
@@ -435,6 +465,9 @@ def register_photo_order_routes(
             patch["delivery_link"] = body.delivery_link.strip()[:2000]
         if body.print_status is not None:
             patch["print_status"] = body.print_status
+        if body.photo_use is not None and body.photo_use != photo_use.given(o.get("photo_use")):
+            patch["photo_use"] = photo_use.record(body.photo_use, kind=use_kind, by_role="staff",
+                                                  by_name=photo_use.staff_name(user), at=_now_iso())
         if body.status is not None:
             if o.get("status") == "ordered":
                 raise HTTPException(status_code=409, detail="Take payment first.")
@@ -557,13 +590,13 @@ def register_photo_order_routes(
         await _refresh(owner_id)
         rows = await orders.find({owner_field: owner_id}, {"_id": 0}).sort("created_at", 1).to_list(5000)
         header = ["Order #", "Name", "Email", "Phone", "Dogs", "Contestant #s", "Shot reference", "Package", "Qty", "Digitals", "Print",
-                  "Subtotal", "Tax", "Total", "Given back", "Status", "Receipt #", "Paid at", "Print status", "Download link", "Sent at", "Notes",
+                  "Subtotal", "Tax", "Total", "Given back", "Status", "Receipt #", "Paid at", "Print status", "Download link", "Sent at", "Notes", "Photo use OK",
                   *[h for h, _ in csv_link_columns], "Created at"]
         data = [[r.get("order_number"), r.get("primary_contact"), r.get("email"), r.get("phone"), "; ".join(r.get("dogs") or []),
                  "; ".join(f"#{int(n):03d}" for n in (r.get("contestant_numbers") or [])), r.get("shot_ref"), r.get("package_name"), r.get("qty"),
                  (r.get("package") or {}).get("digitals"), (r.get("package") or {}).get("print"), r.get("subtotal"), r.get("tax_amount"), r.get("total"),
                  r.get("refunded_amount"), r.get("status"), r.get("receipt_number"), r.get("paid_at"), r.get("print_status"), r.get("delivery_link"), r.get("sent_at"),
-                 r.get("notes"), *[r.get(f) for _, f in csv_link_columns], r.get("created_at")] for r in rows]
+                 r.get("notes"), "yes" if photo_use.given(r.get("photo_use")) else "no", *[r.get(f) for _, f in csv_link_columns], r.get("created_at")] for r in rows]
         out = io.StringIO()
         w = csv.writer(out)
         w.writerow(header)

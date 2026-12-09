@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, formatErr } from "../lib/api";
+import { PHOTO_USE_TEXT, photoUseKind } from "../lib/photoUse";
 import { toast } from "sonner";
 import SharedEventGallery from "./photography/SharedEventGallery";
 import { afterDeskMoney } from "./video/VideoPayFields";
@@ -86,8 +87,23 @@ function Sheet({ title, icon, onClose, children, testid, wide = false }) {
   );
 }
 
+/* ---------------- Photo use ----------------
+   May we post their photos? Optional: staff ask, and tick only on a yes. A
+   linked registration or reservation brings its own answer in already ticked. */
+function PhotoUseTick({ kind, checked, onChange, testid }) {
+  return (
+    <label className="flex items-start gap-3 min-h-[44px] rounded-xl border border-bgHover bg-bgBase p-3 cursor-pointer" data-testid={testid}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="w-5 h-5 mt-0.5 accent-shGreen shrink-0" data-testid={`${testid}-box`} />
+      <span className="text-[13px] text-shText leading-relaxed">
+        <span className="font-black text-white">OK to post their photos?</span> Ask them, and tick only if they say yes.
+        <span className="block text-shTextMuted text-[12px]">&ldquo;{PHOTO_USE_TEXT[kind]}&rdquo;</span>
+      </span>
+    </label>
+  );
+}
+
 /* ---------------- New order ---------------- */
-const emptyOrder = () => ({ registration_id: null, booking_id: null, client_id: null, primary_contact: "", phone: "", email: "", dogs: "", contestant_numbers: [], shot_ref: "", package_key: "", qty: 1, notes: "" });
+const emptyOrder = () => ({ registration_id: null, booking_id: null, client_id: null, primary_contact: "", phone: "", email: "", dogs: "", contestant_numbers: [], shot_ref: "", package_key: "", qty: 1, notes: "", photo_use: false });
 
 function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, linkedLabel, initial, onClose, onCreated }) {
   const [f, setF] = useState(() => ({ ...emptyOrder(), ...(initial || {}) }));
@@ -179,6 +195,7 @@ function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, li
           <input id="po-qty" type="number" min="1" max="10" inputMode="numeric" value={f.qty} onChange={(e) => set("qty")(e.target.value)} className="w-20 bg-bgBase border border-bgHover rounded-xl px-3 py-3 text-white text-[16px] text-center" data-testid="photo-order-qty" />
           <span className="ml-auto text-[13px] text-shTextMuted">Total <span className="text-white font-black text-[18px] tabular-nums" data-testid="photo-order-total">{money(total)}</span> <span className="text-[11px]">+ tax</span></span>
         </div>
+        <PhotoUseTick kind={photoUseKind(base)} checked={!!f.photo_use} onChange={set("photo_use")} testid="photo-order-photo-use" />
         {err && <div className="text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="photo-order-error">{err}</div>}
         <button type="submit" disabled={busy} data-testid="photo-order-create" className="w-full min-h-[56px] rounded-xl bg-shGreen text-bgHeader font-black text-[15px] uppercase tracking-widest disabled:opacity-50">{busy ? "Saving…" : "Save order & take payment"}</button>
       </form>
@@ -420,12 +437,13 @@ export function orderDetailChanges(order, form) {
   const out = Object.fromEntries(Object.entries(after).filter(([k, v]) => v !== (k === "email" ? before[k].toLowerCase() : before[k])));
   const dogs = dogsList(form.dogs);
   if (dogs.join("|") !== (order.dogs || []).join("|")) out.dogs = dogs;
+  if (typeof form.photo_use === "boolean" && form.photo_use !== !!order.photo_use_ok) out.photo_use = form.photo_use;
   return out;
 }
 
 function EditSheet({ base, order, onClose, onSaved }) {
   const [f, setF] = useState(() => ({ primary_contact: order.primary_contact || "", email: order.email || "", phone: order.phone || "",
-    dogs: dogsText(order.dogs), notes: order.notes || "" }));
+    dogs: dogsText(order.dogs), notes: order.notes || "", photo_use: !!order.photo_use_ok }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -461,6 +479,7 @@ function EditSheet({ base, order, onClose, onSaved }) {
         <input id="po-edit-dogs" value={f.dogs} onChange={set("dogs")} className={inputCls} data-testid="photo-order-edit-dogs" />
         <label className={`${labelCls} block mt-3`} htmlFor="po-edit-notes">Notes</label>
         <textarea id="po-edit-notes" rows={2} maxLength={500} value={f.notes} onChange={set("notes")} className={inputCls} data-testid="photo-order-edit-notes" />
+        <div className="mt-3"><PhotoUseTick kind={photoUseKind(base)} checked={f.photo_use} onChange={(v) => setF((x) => ({ ...x, photo_use: v }))} testid="photo-order-edit-photo-use" /></div>
         {err && <div className="mt-3 text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="photo-order-edit-error">{err}</div>}
         <button type="submit" disabled={busy} data-testid="photo-order-edit-save" className="mt-4 w-full min-h-[52px] rounded-xl bg-shGreen text-bgHeader font-black text-[14px] uppercase tracking-widest disabled:opacity-50">{busy ? "Saving…" : "Save changes"}</button>
       </form>
@@ -637,6 +656,9 @@ It stays switched off, and they are told nothing, until you press Send photos.`)
                     {o.contestant_numbers?.length > 0 && <Pill tone="orange"><i className="fas fa-hat-wizard" />{o.contestant_numbers.map((n) => `#${String(n).padStart(3, "0")}`).join(" ")}</Pill>}
                     {o.print_status && o.print_status !== "none" && !(o.status === "refunded" && ["pending", "ready"].includes(o.print_status)) && <Pill>{PRINT_STATUS.find(([k]) => k === o.print_status)?.[1]}</Pill>}
                     {o.sent_at && <Pill tone="green"><i className="fas fa-check" />Sent {fmtWhen(o.sent_at)}</Pill>}
+                    {o.photo_use_ok
+                      ? <Pill tone="green" testid={`photo-order-photo-use-${o.id}`}><i className="fas fa-share-nodes" />OK to post photos</Pill>
+                      : <Pill testid={`photo-order-photo-use-${o.id}`}><i className="fas fa-ban" />Don&apos;t post photos</Pill>}
                   </div>
                 </div>
                 <div className="flex flex-wrap sm:flex-col gap-1.5 shrink-0 sm:w-[150px]">
@@ -685,7 +707,8 @@ export function EventPhotoOrders({ event, can }) {
     return (data.registrations || []).map((r) => ({
       id: r.id, title: r.primary_contact, tag: r.confirmation_number, sub: r.dog_names,
       fill: { registration_id: r.id, client_id: r.client_id || null, primary_contact: r.primary_contact || "", phone: r.phone || "", email: r.email || "",
-        dogs: (r.dogs || []).map((d) => d.name).join(", "), contestant_numbers: (r.dogs || []).map((d) => d.contestant_number).filter(Boolean) },
+        dogs: (r.dogs || []).map((d) => d.name).join(", "), contestant_numbers: (r.dogs || []).map((d) => d.contestant_number).filter(Boolean),
+        photo_use: !!r.photo_use_ok },
     }));
   }, [event.id]);
   return (

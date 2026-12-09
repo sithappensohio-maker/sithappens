@@ -26,6 +26,7 @@ export function orderFillFromReservation(r) {
     booking_id: r.booking_id, client_id: r.client_id || null, primary_contact: r.client_name || "",
     email: r.client_email || "", phone: r.client_phone || "",
     dogs: [r.dog_name, r.other_dogs].filter(Boolean).join(", "),
+    photo_use: !!r.photo_use_ok,   // what they said when they booked
   };
 }
 
