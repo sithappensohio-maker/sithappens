@@ -211,7 +211,10 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                   ]} />
                 </div>
                 <div className="space-y-2">
-                  <h4 className={LABEL}>Gallery orders you recorded</h4>
+                  <h4 className={LABEL}>Sales on your gallery site (ShootProof)</h4>
+                  <p className="text-[13px] text-shTextMuted" data-testid="photo-report-pixieset-note">
+                    Prints and digitals customers buy in their gallery, as you record them on the Gallery Sales tab. Photo packages sold at the desk are under Event photos.
+                  </p>
                   <Rows testid="photo-report-pixieset-rows" rows={[
                     ["Gross sales", money(m.pixieset.gross)],
                     ["Discounts", money(m.pixieset.discounts)],

@@ -289,6 +289,8 @@ test("event photo orders are in the report: their counts, each event, and their 
   expect(q("photo-report-income").textContent).toMatch(/\$505\.00/);
   expect(q("photo-report-event-income").textContent).toMatch(/\$80\.00/);
   expect(q("photo-report-event-rows").textContent).toMatch(/Taken.*\$110\.00Given back/);
+  // The gallery-site block says what it holds, so a desk sale's absence from it isn't a surprise.
+  expect(q("photo-report-pixieset-note").textContent).toMatch(/Photo packages sold at the desk are under Event photos/);
   expect(q("photo-report-event-rows").textContent).toMatch(/Sales tax collected.*Not counted as income\.\$5\.40/);
   expect(q("photo-report-month-table").textContent).toMatch(/\$80\.00\$505\.00/);
 
