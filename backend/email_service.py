@@ -652,7 +652,7 @@ async def _outbox_row_still_wanted(action: dict | None) -> bool:
         return False
     if action and (action.get("meta") or {}).get("kind") in ("photo_gallery_ready", "photo_gallery_expiring"):
         # A gallery unpublished, removed or expired while its email waited gets none.
-        return await _photo_gallery_still_shown((action.get("meta") or {}).get("gallery_id"))
+        return await _photo_gallery_still_shown((action.get("meta") or {}).get("gallery_id"), (action.get("meta") or {}).get("url"))
     if action and (action.get("meta") or {}).get("kind") == "photo_shared_gallery":
         # Removed, changed or past its last day while the email waited: it never goes.
         return await _photo_shared_gallery_still_true(action.get("meta") or {})
@@ -707,7 +707,7 @@ async def _hold_guard_ok(guard: dict | None) -> bool:
             return b is not None and status not in ("cancelled", "canceled", "rejected", "no_show")
         if kind == "photo_gallery":
             # Published at 10 pm and taken back at 11 pm: nothing goes in the morning.
-            return await _photo_gallery_still_shown(guard.get("gallery_id"))
+            return await _photo_gallery_still_shown(guard.get("gallery_id"), guard.get("url"))
         if kind == "photo_shared_gallery":
             return await _photo_shared_gallery_still_true(guard)
         if kind == "photo_session":
@@ -3262,8 +3262,10 @@ async def notify_admin_event_registration(event: dict, registration: dict, total
     )
 
 
-def _photo_gallery_rows(gallery: dict, session: dict) -> list:
+def _photo_gallery_rows(gallery: dict, session: dict, *, direct: bool = False) -> list:
     rows = [("Gallery", gallery.get("title") or "Your photos")]
+    if direct and gallery.get("gallery_pin"):
+        rows.append(("Gallery PIN", gallery["gallery_pin"]))   # the button opens the gallery itself, which asks for it
     if session.get("service_name"):
         rows.append(("Session", session["service_name"]))
     if session.get("pets"):
@@ -3275,61 +3277,73 @@ def _photo_gallery_rows(gallery: dict, session: dict) -> list:
     return rows
 
 
-def _photo_gallery_cta() -> Optional[str]:
-    # The customer's own portal, where they sign in to open the gallery. The
-    # gallery's private address (and its PIN) are never put in an email: an
-    # email is forwarded, and it is kept in the queue until it has gone.
+def _photo_gallery_cta(gallery: Optional[dict] = None, *, direct: bool = False) -> Optional[str]:
+    # A customer with a portal login: their portal, where they sign in to open
+    # the gallery, so the gallery's own address (and PIN) stay out of an email
+    # that can be forwarded. A customer with NO login (owner's choice,
+    # 2026-12): the gallery itself, as the event emails do, since a sign-in
+    # they don't have would stop them at the door.
+    if direct and (gallery or {}).get("url"):
+        return gallery["url"]
     return f"{APP_PUBLIC_URL}/portal?view=photography" if APP_PUBLIC_URL else None
 
 
-async def send_photo_gallery_ready(client: dict, gallery: dict, session: dict, *, delivery_key: str) -> bool:
+async def send_photo_gallery_ready(client: dict, gallery: dict, session: dict, *, delivery_key: str, direct: bool = False) -> bool:
     """A customer's private photo gallery has been published
     (domains/photography/galleries.py decides when, and that it is sent once).
     Durable: held in Quiet Hours and retried from the outbox; dropped if the
-    gallery is taken back before it goes (`_hold_guard_ok`,
-    `_outbox_row_still_wanted`)."""
+    gallery is taken back before it goes, or (`direct`) its link changes
+    (`_hold_guard_ok`, `_outbox_row_still_wanted`). `direct`: the customer has
+    no portal login, so the button opens the gallery itself."""
     to_email = (client.get("email") or "").strip()
     if not to_email:
         return False
     first = (client.get("name") or "there").split(" ")[0]
     pets = session.get("pets") or "your pet"
-    meta = {"kind": "photo_gallery_ready", "gallery_id": gallery.get("id"), "client_id": client.get("id")}
+    direct = bool(direct and gallery.get("url"))
+    meta = {"kind": "photo_gallery_ready", "gallery_id": gallery.get("id"), "client_id": client.get("id"),
+            **({"url": gallery["url"]} if direct else {})}
+    how = ("Tap the button to open it, pick your favourites and order digital images, prints and other keepsakes."
+           if direct else "Sign in to view them, pick your favourites and order digital images, prints and other keepsakes.")
     return bool(await _dispatch(
         slug="photo_gallery_ready",
         to_email=to_email,
         ctx={"first_name": first, "client_name": client.get("name") or "", "pet_names": pets,
              "gallery_title": gallery.get("title") or "Your photos", "session_name": session.get("service_name") or "",
-             "session_date": session.get("date") or "", "expires_on": gallery.get("expires_on") or ""},
-        rows=_photo_gallery_rows(gallery, session),
-        cta_url=_photo_gallery_cta(),
+             "session_date": session.get("date") or "", "expires_on": gallery.get("expires_on") or "", "how_to_open": how},
+        rows=_photo_gallery_rows(gallery, session, direct=direct),
+        cta_url=_photo_gallery_cta(gallery, direct=direct),
         show_install=False,
         fallback_subject=f"{pets}'s photos are ready",
         fallback_title="📸 Your photos are ready!",
         fallback_intro=(f"Hi {_h(first)}, <strong>{_h(pets)}</strong>'s photographs are edited and waiting in your private "
-                        "gallery. Sign in to view them, pick your favourites and order digital images, prints and other keepsakes."),
+                        f"gallery. {how}"),
         fallback_cta_text="View your gallery",
         outbox_key=delivery_key,
         on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
         queue_on_failure=True,
-        hold_guard={"kind": "photo_gallery", "gallery_id": gallery.get("id")},
+        hold_guard={"kind": "photo_gallery", "gallery_id": gallery.get("id"), **({"url": gallery["url"]} if direct else {})},
     ))
 
 
-async def send_photo_gallery_expiring(client: dict, gallery: dict, session: dict, *, delivery_key: str) -> bool:
-    """A published gallery is about to reach its expiry date: one reminder."""
+async def send_photo_gallery_expiring(client: dict, gallery: dict, session: dict, *, delivery_key: str, direct: bool = False) -> bool:
+    """A published gallery is about to reach its expiry date: one reminder.
+    `direct` as for send_photo_gallery_ready."""
     to_email = (client.get("email") or "").strip()
     if not to_email:
         return False
     first = (client.get("name") or "there").split(" ")[0]
     pets = session.get("pets") or "your pet"
-    meta = {"kind": "photo_gallery_expiring", "gallery_id": gallery.get("id"), "client_id": client.get("id")}
+    direct = bool(direct and gallery.get("url"))
+    meta = {"kind": "photo_gallery_expiring", "gallery_id": gallery.get("id"), "client_id": client.get("id"),
+            **({"url": gallery["url"]} if direct else {})}
     return bool(await _dispatch(
         slug="photo_gallery_expiring",
         to_email=to_email,
         ctx={"first_name": first, "client_name": client.get("name") or "", "pet_names": pets,
              "gallery_title": gallery.get("title") or "Your photos", "expires_on": gallery.get("expires_on") or ""},
-        rows=_photo_gallery_rows(gallery, session),
-        cta_url=_photo_gallery_cta(),
+        rows=_photo_gallery_rows(gallery, session, direct=direct),
+        cta_url=_photo_gallery_cta(gallery, direct=direct),
         show_install=False,
         fallback_subject=f"Last chance: {pets}'s gallery closes {gallery.get('expires_on') or 'soon'}",
         fallback_title="⏳ Your gallery is closing soon",
@@ -3340,14 +3354,17 @@ async def send_photo_gallery_expiring(client: dict, gallery: dict, session: dict
         outbox_key=delivery_key,
         on_success={"type": "notification_log", "key": delivery_key, "meta": meta},
         queue_on_failure=True,
-        hold_guard={"kind": "photo_gallery", "gallery_id": gallery.get("id")},
+        hold_guard={"kind": "photo_gallery", "gallery_id": gallery.get("id"), **({"url": gallery["url"]} if direct else {})},
     ))
 
 
-async def _photo_gallery_still_shown(gallery_id: Optional[str]) -> bool:
-    """Whether a gallery is still with its customer: published and not past its expiry date."""
-    g = await _db.photo_galleries.find_one({"id": gallery_id}, {"_id": 0, "status": 1, "expires_on": 1}) if gallery_id else None
+async def _photo_gallery_still_shown(gallery_id: Optional[str], url: Optional[str] = None) -> bool:
+    """Whether a gallery is still with its customer: published and not past its expiry date.
+    `url`: the email carries the gallery's own link, so it must still be that link."""
+    g = await _db.photo_galleries.find_one({"id": gallery_id}, {"_id": 0, "status": 1, "expires_on": 1, "url": 1}) if gallery_id else None
     if g is None or g.get("status") != "published":
+        return False
+    if url and g.get("url") != url:
         return False
     return not (g.get("expires_on") and str(g["expires_on"]) < _ohio_now().date().isoformat())
 
@@ -3357,7 +3374,8 @@ async def _photo_gallery_still_shown(gallery_id: Optional[str]) -> bool:
 # domains/photo_orders/shared_gallery.py decides who is told and that each
 # person is told once. This is the one email that carries a gallery's link
 # (and PIN): the people at an event mostly have no account to sign in to.
-# A private session gallery's link is never emailed (see _photo_gallery_cta).
+# A private session gallery's link is emailed only to a customer with no portal
+# login (see _photo_gallery_cta).
 
 async def send_photo_shared_gallery(person: dict, owner: dict, gallery: dict, *, delivery_key: str, meta: dict) -> bool:
     to_email = (person.get("email") or "").strip()

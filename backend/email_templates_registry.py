@@ -575,14 +575,14 @@ EMAIL_TEMPLATES = [
     {
         "slug": "photo_gallery_ready",
         "name": "Photo Gallery Ready",
-        "description": "Sent to a customer when their private photo gallery is published. The button opens their portal, where they sign in to view the gallery and order images and prints. The gallery's own link is never in the email.",
+        "description": "Sent to a customer when their private photo gallery is published. For a customer with a portal login the button opens their portal, where they sign in to view the gallery and order images and prints, and the gallery's own link stays out of the email. For a customer with no portal login the button is the gallery's own link (and its PIN, if any, is in the email). {{how_to_open}} says which, in a sentence.",
         "category": "client",
         "audience": "client",
         "default_subject": "{{pet_names}}'s photos are ready",
         "default_title": "📸 Your photos are ready!",
-        "default_intro_html": "Hi {{first_name}}, <strong>{{pet_names}}</strong>'s photographs are edited and waiting in your private gallery. Sign in to view them, pick your favourites and order digital images, prints and other keepsakes.",
+        "default_intro_html": "Hi {{first_name}}, <strong>{{pet_names}}</strong>'s photographs are edited and waiting in your private gallery. {{how_to_open}}",
         "default_cta_text": "View your gallery",
-        "variables": ["first_name", "client_name", "pet_names", "gallery_title", "session_name", "session_date", "expires_on"],
+        "variables": ["first_name", "client_name", "pet_names", "gallery_title", "session_name", "session_date", "expires_on", "how_to_open"],
     },
     {
         "slug": "photo_gallery_expiring",

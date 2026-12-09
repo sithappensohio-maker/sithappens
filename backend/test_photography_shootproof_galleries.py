@@ -482,7 +482,8 @@ def test_a_gallery_for_a_customer_with_no_session_is_made_in_shootproof_and_deli
         assert (out["status"], out["shootproof"]["status"], out["notification"]["state"]) == ("published", "active", "sent")
         assert sp.events[event_id]["eventStatus"] == "active"
         assert len(mail) == 1 and mail[0]["to"] == [sarah["email"]] and "Bella and Arlo" in mail[0]["subject"]
-        assert "shootproof.com" not in mail[0]["html"], "the private link stays out of email"
+        # She has no portal login (most studio customers don't), so the button is the gallery itself.
+        assert f'href="https://sithappens.shootproof.com/gallery/{event_id}/"' in mail[0]["html"]
     seen = run(server.portal_photo_galleries({"role": "client", "client_id": sarah["id"]}))["galleries"]
     assert [(x["id"], x["session_name"], x["session_date"], x["pets"], x["provider_label"]) for x in seen] == \
         [(made["id"], "Photography", "2025-06-14", ["Bella and Arlo"], "ShootProof")]
