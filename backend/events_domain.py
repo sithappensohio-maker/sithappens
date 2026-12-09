@@ -37,6 +37,7 @@ from pymongo import ReturnDocument
 import qrcode
 
 import email_service
+from domains.photography import photo_use
 from domains.photo_orders.engine import (  # noqa: F401 — re-exported for older imports
     PHOTO_ORDER_STATUSES, PRINT_STATUSES, PhotoCheckoutIn, PhotoOrderIn, PhotoOrderPatchIn, PhotoPackageIn,
     PhotoSendIn, PhotoTenderIn, normalize_packages, register_photo_order_routes,
@@ -250,6 +251,7 @@ class EventRegistrationIn(BaseModel):
     heard_from_other: str = Field(default="", max_length=120)
     rules_acknowledged: bool
     marketing_consent: bool = False
+    photo_use: bool = False   # optional: may we post photos of their dogs
     idempotency_key: Optional[str] = Field(default=None, max_length=80)
     website: str = Field(default="", max_length=200)  # honeypot — humans never see it
 
@@ -264,11 +266,13 @@ class WalkInIn(BaseModel):
     costume_contest: bool = False
     notes: str = Field(default="", max_length=300)
     check_in: bool = True  # a walk-in is standing in front of you
+    photo_use: bool = False   # asked at the door; optional
 
 
 class RegistrationPatchIn(BaseModel):
     status: Optional[Literal["registered", "cancelled"]] = None
     admin_notes: Optional[str] = Field(default=None, max_length=500)
+    photo_use: Optional[bool] = None   # staff recording a yes or a no (someone changed their mind)
 
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,79}$")
@@ -477,6 +481,7 @@ def _row(reg: dict) -> dict:
     reg["people"] = int(reg.get("adults") or 0) + int(reg.get("children") or 0)
     reg["costume_entries"] = sum(1 for d in reg.get("dogs") or [] if d.get("costume_entered"))
     reg["heard_from_label"] = HEARD_FROM_LABELS.get(reg.get("heard_from") or "", reg.get("heard_from") or "")
+    reg["photo_use_ok"] = photo_use.given(reg.get("photo_use"))
     return reg
 
 
@@ -694,6 +699,9 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
             "source": "online",
             "rules_acknowledged": True,
             "marketing_consent": bool(body.marketing_consent),  # only ever what they ticked
+            # Only a tick records anything: an unticked box is not an answer.
+            **({"photo_use": photo_use.record(True, kind="event", by_role="customer",
+                                              by_name=_clean(body.primary_contact, 120), at=now)} if body.photo_use else {}),
             "status": "registered",
             "checked_in": False, "checked_in_at": None, "checked_in_by": None,
             "idempotency_key": body.idempotency_key or None,
@@ -871,8 +879,11 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
 
     @api.patch("/admin/events/{event_id}/registrations/{rid}")
     async def admin_patch_registration(event_id: str, rid: str, body: RegistrationPatchIn, user: dict = Depends(manage)):
-        await _reg(event_id, rid)
-        patch = {k: v for k, v in body.model_dump().items() if v is not None}
+        reg = await _reg(event_id, rid)
+        patch = {k: v for k, v in body.model_dump().items() if v is not None and k != "photo_use"}
+        if body.photo_use is not None and body.photo_use != photo_use.given(reg.get("photo_use")):
+            patch["photo_use"] = photo_use.record(body.photo_use, kind="event", by_role="staff",
+                                                  by_name=photo_use.staff_name(user), at=_now_iso())
         patch["updated_at"] = _now_iso()
         await db.event_registrations.update_one({"event_id": event_id, "id": rid}, {"$set": patch})
         return {"registration": _row(await _reg(event_id, rid))}
@@ -937,6 +948,7 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
             "checked_in": bool(body.check_in), "checked_in_at": now if body.check_in else None,
             "checked_in_by": by if body.check_in else None,
             "admin_notes": _clean(body.notes, 300),
+            **({"photo_use": photo_use.record(True, kind="event", by_role="staff", by_name=by["name"], at=now)} if body.photo_use else {}),
             "created_by": by, "idempotency_key": None,
             "created_at": now, "updated_at": now,
         }
@@ -1100,7 +1112,7 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
         rows = await db.event_registrations.find({"event_id": event_id}, {"_id": 0}).sort("created_at", 1).to_list(5000)
         header = ["Confirmation #", "Primary contact", "Email", "Phone", "Adults", "Children", "Dogs", "Dog names",
                   "Costume contest", "Costume entries", "Contestant numbers", "Source", "Heard from", "Marketing consent",
-                  "Status", "Checked in", "Checked in at", "Checked in by", "Registered at"]
+                  "Photo use OK", "Status", "Checked in", "Checked in at", "Checked in by", "Registered at"]
         data = []
         for r in rows:
             dogs = r.get("dogs") or []
@@ -1113,6 +1125,7 @@ def register_events_routes(*, api, db, get_current_user, require_admin_and_permi
                 "; ".join(f"#{_pad_contestant(d.get('contestant_number'))}" for d in entries if d.get("contestant_number")),
                 r.get("source"), HEARD_FROM_LABELS.get(r.get("heard_from") or "", r.get("heard_from") or "") + (f": {r.get('heard_from_other')}" if r.get("heard_from_other") else ""),
                 "yes" if r.get("marketing_consent") else "no",
+                "yes" if photo_use.given(r.get("photo_use")) else "no",
                 r.get("status"), "yes" if r.get("checked_in") else "no", r.get("checked_in_at") or "",
                 (r.get("checked_in_by") or {}).get("name") or "", r.get("created_at"),
             ])

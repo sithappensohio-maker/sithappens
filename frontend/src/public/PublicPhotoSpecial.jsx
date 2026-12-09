@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../lib/api";
+import { PHOTO_USE_TEXT } from "../lib/photoUse";
 import { bookingFailure } from "../lib/bookingBlocks";
 import BookingBlockNotice from "../components/BookingBlockNotice";
 import PublicSiteShell from "./PublicSiteShell";
@@ -64,7 +65,7 @@ export default function PublicPhotoSpecial() {
   const [slots, setSlots] = useState(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsFailed, setSlotsFailed] = useState(false);
-  const [form, setForm] = useState({ first_name: "", last_name: "", email: "", phone: "", dog_name: "", breed: "", dog_notes: "", other_dogs: "" });
+  const [form, setForm] = useState({ first_name: "", last_name: "", email: "", phone: "", dog_name: "", breed: "", dog_notes: "", other_dogs: "", photo_use: false });
   const [busy, setBusy] = useState(false);
   // Why the last attempt failed: { message, block, where } — `where` is the
   // step the customer was sent back to, so the reason shows up right there
@@ -428,6 +429,11 @@ export default function PublicPhotoSpecial() {
                 <p className="text-white/70 text-[14px] mt-3">
                   <i className="fas fa-wallet mr-1.5 text-shGreen"/>Nothing to pay now — you&apos;ll pay at your session.
                 </p>
+                <label className="flex items-start gap-3 min-h-[44px] mt-3 cursor-pointer" data-testid="photo-special-photo-use">
+                  <input type="checkbox" checked={!!form.photo_use} onChange={(e) => setForm({ ...form, photo_use: e.target.checked })}
+                         className="w-5 h-5 mt-0.5 accent-shGreen shrink-0" data-testid="photo-special-photo-use-box"/>
+                  <span className="text-[14px] text-white/80 leading-relaxed">{PHOTO_USE_TEXT.special} <span className="text-white/50">(Optional)</span></span>
+                </label>
                 {err?.where === "review" && <div className="mt-3"><BookingBlockNotice testid="photo-special-error" failure={err}/></div>}
                 <div className="flex flex-wrap gap-2 mt-4">
                   <Cta onClick={reserve} testid="photo-special-reserve" className={busy ? "opacity-60 pointer-events-none" : ""}>

@@ -264,7 +264,7 @@ describe("photo orders on a special", () => {
     expect(adminSrc).toMatch(/setStartOrder\(orderFillFromReservation\(r\)\)/);
     const { orderFillFromReservation } = require("../lib/photoDesk");
     expect(orderFillFromReservation({ booking_id: "b1", client_id: "c1", client_name: "Pat", client_email: "p@example.com", dog_name: "Rex" }))
-      .toEqual({ booking_id: "b1", client_id: "c1", primary_contact: "Pat", email: "p@example.com", phone: "", dogs: "Rex" });
+      .toEqual({ booking_id: "b1", client_id: "c1", primary_contact: "Pat", email: "p@example.com", phone: "", dogs: "Rex", photo_use: false });
     expect(adminSrc).toMatch(/\(r\.photo_orders \|\| \[\]\)\.map/);
   });
 

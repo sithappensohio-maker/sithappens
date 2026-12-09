@@ -51,6 +51,7 @@ from domains.photo_orders.engine import (
     register_photo_order_routes,
 )
 from domains.photo_orders.shared_gallery import register_shared_gallery_routes
+from domains.photography import photo_use
 
 PORTRAIT_SERVICE_SLUG = booking_guards.PHOTO_SPECIAL_ONLY_SLUG
 PORTRAIT_SERVICE_NAME = "Portrait Session"
@@ -183,6 +184,7 @@ class ReserveIn(BaseModel):
     # others here. One reservation, one time slot: the others are a note for
     # the photographer, not more bookings.
     other_dogs: str = Field(default="", max_length=120)
+    photo_use: bool = False   # optional: may we post photos of their dog
     idempotency_key: Optional[str] = Field(default=None, max_length=80)
     website: str = Field(default="", max_length=200)  # honeypot — humans never see it
 
@@ -596,6 +598,7 @@ def register_photo_special_routes(
             # reservation was allowed without it. Informational only.
             "vaccines_on_file": bool(vax),
             "vaccine_exception": b.get("vaccine_booking_exception"),
+            "photo_use_ok": photo_use.given(b.get("photo_use")),
         }
 
     def _public_reservation(b: dict, typed_dog_name: str) -> dict:
@@ -748,6 +751,10 @@ def register_photo_special_routes(
                 "vaccine_booking_exception": VACCINE_EXCEPTION,
                 # Only where this special says a family may bring more than one dog to a portrait.
                 **({OTHER_DOGS: _clean(body.other_dogs, 120)} if sp.get("allow_other_dogs") and _clean(body.other_dogs, 120) else {}),
+                # Only a tick records anything: an unticked box is not an answer.
+                **({"photo_use": photo_use.record(True, kind="special", by_role="customer",
+                                                  by_name=f"{_clean(body.first_name, 60)} {_clean(body.last_name, 60)}", at=now_iso())}
+                   if body.photo_use else {}),
                 # No actual_price. The Register decides what is owed, after the
                 # session, when the customer picks a package.
             }

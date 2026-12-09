@@ -4,6 +4,7 @@
    the costume-contest roster with contestant numbers, and CSV exports. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
+import { photoUseWords } from "../lib/photoUse";
 import { toast } from "sonner";
 import PageHero from "../components/PageHero";
 import EventEditor from "../components/EventEditor";
@@ -211,7 +212,7 @@ function Sheet({ title, icon, onClose, children, testid }) {
   );
 }
 
-function RegistrationDetail({ reg, onClose, onCheckIn, onUndo, onCancel, onReinstate, busy }) {
+function RegistrationDetail({ reg, onClose, onCheckIn, onUndo, onCancel, onReinstate, onPhotoUse, busy }) {
   const Row = ({ label, children }) => (children === null || children === undefined || children === "" ? null : (
     <div className="flex flex-col sm:flex-row sm:gap-3 text-[14px]">
       <span className="sm:w-36 shrink-0 text-[11px] font-black uppercase tracking-widest text-shTextMuted pt-0.5">{label}</span>
@@ -226,6 +227,15 @@ function RegistrationDetail({ reg, onClose, onCheckIn, onUndo, onCancel, onReins
         <Row label="People">{reg.adults} adult{reg.adults === 1 ? "" : "s"}, {reg.children} child{reg.children === 1 ? "" : "ren"}</Row>
         <Row label="Source">{reg.source === "walk_in" ? "Walk-in" : reg.source === "online" ? "Preregistered online" : reg.source}{reg.heard_from_label ? ` · heard via ${reg.heard_from_label}${reg.heard_from_other ? ` (${reg.heard_from_other})` : ""}` : ""}</Row>
         <Row label="Marketing">{reg.marketing_consent ? "Opted in to future events & specials" : "Not opted in"}</Row>
+        <Row label="Post photos?">
+          <span data-testid="event-reg-detail-photo-use" className={reg.photo_use_ok ? "text-shGreen font-black" : ""}>{photoUseWords(reg.photo_use)}</span>
+          {onPhotoUse && (
+            <button type="button" onClick={() => onPhotoUse(reg)} disabled={busy === reg.id} data-testid="event-reg-detail-photo-use-change"
+                    className="block mt-1 min-h-[36px] px-3 rounded-lg border border-bgHover text-[11px] font-black uppercase tracking-widest text-shText">
+              {reg.photo_use_ok ? "They said no" : "They said yes"}
+            </button>
+          )}
+        </Row>
         <Row label="Registered">{fmtWhen(reg.created_at)}</Row>
         <Row label="Check-in">{reg.checked_in ? `${fmtWhen(reg.checked_in_at)}${reg.checked_in_by?.name ? ` by ${reg.checked_in_by.name}` : ""}` : "Not yet"}</Row>
         {reg.admin_notes && <Row label="Notes">{reg.admin_notes}</Row>}
@@ -256,7 +266,7 @@ function RegistrationDetail({ reg, onClose, onCheckIn, onUndo, onCancel, onReins
   );
 }
 
-const emptyWalkIn = () => ({ primary_contact: "", phone: "", email: "", adults: 1, children: 0, dogs: [{ name: "", costume_entered: false, costume_theme: "", dog_and_human: false }], costume_contest: false, notes: "", check_in: true });
+const emptyWalkIn = () => ({ primary_contact: "", phone: "", email: "", adults: 1, children: 0, dogs: [{ name: "", costume_entered: false, costume_theme: "", dog_and_human: false }], costume_contest: false, notes: "", check_in: true, photo_use: false });
 
 function WalkInSheet({ event, onClose, onAdded }) {
   const [f, setF] = useState(emptyWalkIn);
@@ -328,6 +338,7 @@ function WalkInSheet({ event, onClose, onAdded }) {
           <label className="flex items-center gap-3 min-h-[44px] text-[14px] font-black text-white"><input type="checkbox" checked={f.costume_contest} onChange={(e) => set("costume_contest")(e.target.checked)} className="w-5 h-5 accent-shOrange" data-testid="walkin-costume" /><i className="fas fa-hat-wizard text-shOrange" />Entering the costume contest</label>
         )}
         <label className="flex items-center gap-3 min-h-[44px] text-[14px] text-shText"><input type="checkbox" checked={f.check_in} onChange={(e) => set("check_in")(e.target.checked)} className="w-5 h-5 accent-shGreen" data-testid="walkin-checkin" />Check in now (they're here)</label>
+        <label className="flex items-start gap-3 min-h-[44px] text-[14px] text-shText"><input type="checkbox" checked={f.photo_use} onChange={(e) => set("photo_use")(e.target.checked)} className="w-5 h-5 mt-0.5 accent-shGreen shrink-0" data-testid="walkin-photo-use" /><span>Ask them: OK to post photos of their dog? <span className="text-shTextMuted">Tick only if they say yes.</span></span></label>
         <div><label className={labelCls} htmlFor="wi-notes">Notes <span className="normal-case font-normal">(optional)</span></label><input id="wi-notes" value={f.notes} onChange={(e) => set("notes")(e.target.value)} className={inputCls} /></div>
         {err && <div className="text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="walkin-error">{err}</div>}
         <button type="submit" disabled={busy} data-testid="walkin-submit" className="w-full min-h-[56px] rounded-xl bg-shGreen text-bgHeader font-black text-[15px] uppercase tracking-widest disabled:opacity-50">{busy ? "Adding…" : "Add walk-in"}</button>
@@ -417,6 +428,7 @@ export default function Events({ can }) {
   const undo = (reg) => act(reg, "undo-check-in", `Check-in undone for ${reg.primary_contact}`);
   const cancel = (reg) => { if (window.confirm(`Cancel ${reg.primary_contact}'s registration?`)) act(reg, null, "Registration cancelled", { status: "cancelled" }); };
   const reinstate = (reg) => act(reg, null, "Registration reinstated", { status: "registered" });
+  const photoUse = (reg) => act(reg, null, reg.photo_use_ok ? "Saved: don't post their photos" : "Saved: OK to post their photos", { photo_use: !reg.photo_use_ok });
   const toggleEvent = async (patch, msg) => {
     try { const { data } = await api.patch(`/admin/events/${eventId}`, patch); setEvents((evs) => evs.map((e) => (e.id === eventId ? { ...e, ...data.event } : e))); setSummary(data.summary); toast.success(msg); }
     catch (e) { toast.error(formatErr(e.response?.data?.detail) || "Couldn't update the event."); }
@@ -573,7 +585,7 @@ export default function Events({ can }) {
         </>
       )}
 
-      {open && <RegistrationDetail reg={open} busy={busy} onClose={() => setOpen(null)} onCheckIn={checkIn} onUndo={undo} onCancel={cancel} onReinstate={reinstate} />}
+      {open && <RegistrationDetail reg={open} busy={busy} onClose={() => setOpen(null)} onCheckIn={checkIn} onUndo={undo} onCancel={cancel} onReinstate={reinstate} onPhotoUse={photoUse} />}
       {editor && (
         <EventEditor event={editor === "new" ? null : editor} onClose={() => setEditor(null)}
           onChanged={(data) => {

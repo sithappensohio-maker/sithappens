@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, formatErr } from "../lib/api";
+import { PHOTO_USE_TEXT } from "../lib/photoUse";
 import { useAuth } from "../lib/auth";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Cta, ContactStrip } from "./PublicBits";
@@ -74,7 +75,7 @@ export default function PublicEvent() {
   const [ev, setEv] = useState(undefined);
   const [prefill, setPrefill] = useState(null);
   const [key] = useState(newKey);
-  const [f, setF] = useState({ primary_contact: "", email: "", phone: "", adults: 1, children: 0, dogs: [emptyDog()], costume_contest: false, heard_from: "", heard_from_other: "", rules_acknowledged: false, marketing_consent: false, website: "" });
+  const [f, setF] = useState({ primary_contact: "", email: "", phone: "", adults: 1, children: 0, dogs: [emptyDog()], costume_contest: false, heard_from: "", heard_from_other: "", rules_acknowledged: false, marketing_consent: false, photo_use: false, website: "" });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [done, setDone] = useState(null);
@@ -151,7 +152,7 @@ export default function PublicEvent() {
           costume_theme: d.costume_theme, dog_and_human: !!d.dog_and_human, costume_notes: d.costume_notes })),
         costume_contest: !!(f.costume_contest && contestOn),
         heard_from: f.heard_from, heard_from_other: f.heard_from_other,
-        rules_acknowledged: true, marketing_consent: !!f.marketing_consent, website: f.website,
+        rules_acknowledged: true, marketing_consent: !!f.marketing_consent, photo_use: !!f.photo_use, website: f.website,
       });
       // Already on the list: the server never shows that registration (anyone
       // could type a neighbour's email) — it re-sends the confirmation instead.
@@ -405,6 +406,10 @@ export default function PublicEvent() {
                 <label className="flex items-start gap-3 min-h-[44px] border-t border-bgHover pt-3">
                   <input type="checkbox" checked={f.marketing_consent} onChange={(e) => set("marketing_consent")(e.target.checked)} className="w-5 h-5 mt-0.5 accent-shBlue shrink-0" data-testid="ev-marketing" />
                   <span className="text-[14px] text-gray-300 leading-relaxed">I'd like to hear about future Sit Happens events, training programs and specials. <span className="text-gray-500">(Optional)</span></span>
+                </label>
+                <label className="flex items-start gap-3 min-h-[44px] border-t border-bgHover pt-3">
+                  <input type="checkbox" checked={f.photo_use} onChange={(e) => set("photo_use")(e.target.checked)} className="w-5 h-5 mt-0.5 accent-shBlue shrink-0" data-testid="ev-photo-use" />
+                  <span className="text-[14px] text-gray-300 leading-relaxed">{PHOTO_USE_TEXT.event} <span className="text-gray-500">(Optional)</span></span>
                 </label>
               </div>
 

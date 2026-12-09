@@ -246,6 +246,6 @@ test("the reservation search finds a second dog and never offers a cancelled res
   const found = reservationMatches([RES(), RES({ booking_id: "b2", dog_name: "Clover", other_dogs: "", status: "cancelled" })], "max");
   expect(found.map((m) => m.id)).toEqual(["b1"]);
   expect(found[0].fill).toEqual({ booking_id: "b1", client_id: "c1", primary_contact: "Sam Tester", email: "sam@example.com",
-    phone: "3305550101", dogs: "Biscuit, Max" });
+    phone: "3305550101", dogs: "Biscuit, Max", photo_use: false });
   expect(reservationMatches([RES({ status: "cancelled" })], "biscuit")).toEqual([]);
 });

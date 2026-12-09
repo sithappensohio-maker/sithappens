@@ -555,6 +555,8 @@ export default function PhotoSpecials({ can }) {
                             data-testid={`photo-special-vax-${r.booking_id}`}>
                         Vaccine records: {r.vaccines_on_file ? "On file" : "Not on file"}
                       </span>
+                      {r.photo_use_ok && <span className="inline-block mt-0.5 ml-2 text-[10px] font-black uppercase tracking-widest text-shPrimary"
+                                               data-testid={`photo-special-photo-use-${r.booking_id}`}><i className="fas fa-share-nodes mr-1"/>OK to post photos</span>}
                       {/* Who bought what, right on the list. */}
                       {(r.photo_orders || []).map((o) => (
                         <span key={o.id} data-testid={`photo-special-reservation-order-${o.id}`}

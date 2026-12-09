@@ -83,6 +83,7 @@ function SpecialDesk({ place, can }) {
                     {r.dog_name}{r.other_dogs ? <span className="font-bold text-shTextMuted"> + {r.other_dogs}</span> : null}
                   </span>
                   <span className="block text-[12px] text-shTextMuted truncate">{r.client_name}</span>
+                  {r.photo_use_ok && <span className="block text-[11px] font-black text-shPrimary" data-testid={`sell-photos-photo-use-${r.booking_id}`}><i className="fas fa-share-nodes mr-1"/>OK to post photos</span>}
                   {(r.photo_orders || []).map((o) => (
                     <span key={o.id} data-testid={`sell-photos-row-order-${o.id}`} className="block text-[11px] font-black text-shSecondary truncate">
                       <i className="fas fa-camera-retro mr-1"/>{o.order_number} · {o.package_name}{o.qty > 1 ? ` × ${o.qty}` : ""} · {STATUS_META[o.status]?.label || o.status}
