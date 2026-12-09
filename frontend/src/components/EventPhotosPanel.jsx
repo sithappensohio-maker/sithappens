@@ -406,6 +406,68 @@ function ShotSheet({ base, order, onClose, onSaved }) {
   );
 }
 
+/* ---------------- Edit the customer's details ----------------
+   A mistyped email would send the photos to the wrong address, and a paid
+   order can't be deleted and made again. Only what changed is sent: the
+   package, the price and the payment are never touched here. */
+const dogsText = (dogs) => (dogs || []).join(", ");
+const dogsList = (text) => String(text || "").split(",").map((d) => d.trim()).filter(Boolean);
+
+/** The fields that really changed, in the shape the server takes. */
+export function orderDetailChanges(order, form) {
+  const before = { primary_contact: order.primary_contact || "", email: order.email || "", phone: order.phone || "", notes: order.notes || "" };
+  const after = { primary_contact: form.primary_contact.trim(), email: form.email.trim().toLowerCase(), phone: form.phone.trim(), notes: form.notes.trim() };
+  const out = Object.fromEntries(Object.entries(after).filter(([k, v]) => v !== (k === "email" ? before[k].toLowerCase() : before[k])));
+  const dogs = dogsList(form.dogs);
+  if (dogs.join("|") !== (order.dogs || []).join("|")) out.dogs = dogs;
+  return out;
+}
+
+function EditSheet({ base, order, onClose, onSaved }) {
+  const [f, setF] = useState(() => ({ primary_contact: order.primary_contact || "", email: order.email || "", phone: order.phone || "",
+    dogs: dogsText(order.dogs), notes: order.notes || "" }));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const save = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setErr("");
+    if (f.primary_contact.trim().length < 2) { setErr("Who is this for?"); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())) { setErr("An email is needed to deliver the photos."); return; }
+    const changes = orderDetailChanges(order, f);
+    if (!Object.keys(changes).length) { onClose(); return; }
+    setBusy(true);
+    try {
+      const { data } = await api.patch(`${base}/photo-orders/${order.id}`, changes);
+      toast.success(`Saved ${order.order_number}`);
+      onSaved(data);
+    } catch (ex) { setErr(formatErr(ex.response?.data?.detail) || "That didn't save. Try again."); setBusy(false); }
+  };
+  return (
+    <Sheet title={`Edit · ${order.order_number}`} icon="fa-pen" onClose={onClose} testid="photo-order-edit">
+      <p className="text-[13px] text-shTextMuted">{order.package_name}{order.qty > 1 ? ` × ${order.qty}` : ""}. The package and payment don&apos;t change here.</p>
+      <form onSubmit={save} noValidate>   {/* the checks below say what's wrong in our words */}
+        <label className={`${labelCls} block mt-3`} htmlFor="po-edit-name">Name</label>
+        <input id="po-edit-name" value={f.primary_contact} onChange={set("primary_contact")} maxLength={120} className={inputCls} data-testid="photo-order-edit-name" />
+        <label className={`${labelCls} block mt-3`} htmlFor="po-edit-email">Email <span className="normal-case font-normal">(the photos are sent here)</span></label>
+        <input id="po-edit-email" type="email" inputMode="email" autoComplete="off" value={f.email} onChange={set("email")} className={inputCls} data-testid="photo-order-edit-email" />
+        {order.status === "sent" && f.email.trim().toLowerCase() !== (order.email || "").toLowerCase() && (
+          <p className="mt-1 text-[12px] text-shOrange font-black" data-testid="photo-order-edit-resend-note">The photos already went to the old address. After saving, press Send photos again to send them here.</p>
+        )}
+        <label className={`${labelCls} block mt-3`} htmlFor="po-edit-phone">Phone</label>
+        <input id="po-edit-phone" value={f.phone} onChange={set("phone")} maxLength={40} className={inputCls} data-testid="photo-order-edit-phone" />
+        <label className={`${labelCls} block mt-3`} htmlFor="po-edit-dogs">Dogs in the shot <span className="normal-case font-normal">(comma separated)</span></label>
+        <input id="po-edit-dogs" value={f.dogs} onChange={set("dogs")} className={inputCls} data-testid="photo-order-edit-dogs" />
+        <label className={`${labelCls} block mt-3`} htmlFor="po-edit-notes">Notes</label>
+        <textarea id="po-edit-notes" rows={2} maxLength={500} value={f.notes} onChange={set("notes")} className={inputCls} data-testid="photo-order-edit-notes" />
+        {err && <div className="mt-3 text-[14px] text-red-300 bg-red-500/10 rounded-xl p-3 font-black" data-testid="photo-order-edit-error">{err}</div>}
+        <button type="submit" disabled={busy} data-testid="photo-order-edit-save" className="mt-4 w-full min-h-[52px] rounded-xl bg-shGreen text-bgHeader font-black text-[14px] uppercase tracking-widest disabled:opacity-50">{busy ? "Saving…" : "Save changes"}</button>
+      </form>
+    </Sheet>
+  );
+}
+
 /* ---------------- Panel ---------------- */
 export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel = "Find a customer", searchPlaceholder = "Name or dog",
   linkedLabel = "Linked to their booking", subtitle = "Ring up the package, deliver within the week.",
@@ -420,6 +482,7 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
   const [paying, setPaying] = useState(null);
   const [sending, setSending] = useState(null);
   const [numbering, setNumbering] = useState(null);
+  const [editingOrder, setEditingOrder] = useState(null);
   const [busy, setBusy] = useState("");
   const [lastChange, setLastChange] = useState(0);
   const [sp, setSp] = useState({});   // whether the app can make a ShootProof gallery for an order, and what it would sell from
@@ -454,7 +517,7 @@ export function PhotoOrdersPanel({ owner, base, can, search = null, searchLabel 
 
   // The studio's screen and the front desk's are two devices: someone who
   // pays out front must turn up on the waiting list in the studio by itself.
-  const sheetOpen = !!(creating || paying || sending || numbering);
+  const sheetOpen = !!(creating || paying || sending || numbering || editingOrder);
   useEffect(() => {
     if (filter !== WAITING || sheetOpen) return undefined;
     const t = setInterval(() => { if (!document.hidden) load(true); }, WAITING_REFRESH_MS);
@@ -593,6 +656,7 @@ It stays switched off, and they are told nothing, until you press Send photos.`)
                       {PRINT_STATUS.filter(([k]) => k !== "none").map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                     </select>
                   )}
+                  {o.status !== "refunded" && <button type="button" onClick={() => setEditingOrder(o)} disabled={busy === o.id} data-testid={`photo-order-edit-${o.id}`} className="min-h-[40px] px-3 rounded-xl text-shText font-black text-[11px] uppercase tracking-widest border border-bgHover"><i className="fas fa-pen mr-1" />Edit</button>}
                   {o.status === "ordered" && <button type="button" onClick={() => remove(o)} disabled={busy === o.id} data-testid={`photo-order-delete-${o.id}`} className="min-h-[36px] px-3 rounded-xl text-red-300 font-black text-[11px] uppercase tracking-widest">Delete</button>}
                 </div>
               </div>
@@ -607,6 +671,7 @@ It stays switched off, and they are told nothing, until you press Send photos.`)
       {paying && <PaymentSheet base={base} order={paying} onClose={() => setPaying(null)} onPaid={(data, change) => { setPaying(null); apply(data); onOrdersChanged?.(); if (change > 0) setLastChange(change); }} />}
       {sending && <SendSheet base={base} order={sending} onClose={() => setSending(null)} onSent={(data) => { setSending(null); apply(data); }} />}
       {numbering && <ShotSheet base={base} order={numbering} onClose={() => setNumbering(null)} onSaved={(data) => { setNumbering(null); apply(data); }} />}
+      {editingOrder && <EditSheet base={base} order={editingOrder} onClose={() => setEditingOrder(null)} onSaved={(data) => { setEditingOrder(null); apply(data); }} />}
     </div>
   );
 }
