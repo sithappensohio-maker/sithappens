@@ -53,6 +53,7 @@ async def build(g: dict, start: str, end: str, months: Dict[str, Dict[str, Any]]
     lo = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
     hi = (date.fromisoformat(end) + timedelta(days=2)).isoformat()
     counts = {k: 0 for k in ("orders", "waiting_photos", "to_send", "sent", "refunded", "prints_pending")}
+    waits: List[int] = []   # days from paying to the photos being sent, for the Galleries part of the report
     owners: Dict[str, Dict[str, Any]] = {}
     sale_owner: Dict[str, str] = {}
 
@@ -62,7 +63,7 @@ async def build(g: dict, start: str, end: str, months: Dict[str, Dict[str, Any]]
             sale_owner[o["pos_sale_id"]] = f"{kind}:{o.get(field)}"
         paid = [o for o in await db[coll].find(
             {"status": {"$in": list(COUNTED)}, "paid_at": {"$gte": lo, "$lt": hi}},
-            {"_id": 0, field: 1, "status": 1, "shot_ref": 1, "package": 1, "print_status": 1, "paid_at": 1}).to_list(MAX_ORDERS)
+            {"_id": 0, field: 1, "status": 1, "shot_ref": 1, "package": 1, "print_status": 1, "paid_at": 1, "sent_at": 1}).to_list(MAX_ORDERS)
             if start <= local_day(o.get("paid_at")) <= end]
         for o in paid:
             key = f"{kind}:{o.get(field)}"
@@ -78,6 +79,10 @@ async def build(g: dict, start: str, end: str, months: Dict[str, Dict[str, Any]]
             if status == "sent":
                 counts["sent"] += 1
                 row["sent"] += 1
+                try:
+                    waits.append(max(0, (date.fromisoformat(local_day(o.get("sent_at"))) - date.fromisoformat(local_day(o.get("paid_at")))).days))
+                except (TypeError, ValueError):
+                    pass
             if status == "refunded":
                 counts["refunded"] += 1
             if pkg.get("print") and status in PAID_STATUSES and (o.get("print_status") or "pending") in ("pending", "ready"):
@@ -120,6 +125,7 @@ async def build(g: dict, start: str, end: str, months: Dict[str, Dict[str, Any]]
             out["income"] = round(row["income"], 2)
         rows.append(out)
     rows.sort(key=lambda x: (x["date"], x["name"].lower()), reverse=True)   # newest event first
+    counts["average_days_to_send"] = round(sum(waits) / len(waits), 1) if waits else None
     result: Dict[str, Any] = {"counts": counts, "by_event": rows}
     if with_money:
         result["money"] = money

@@ -30,6 +30,8 @@ const LABEL = "text-[12px] font-black uppercase tracking-widest text-shTextMuted
 const TH = "px-3 py-2 text-left text-[12px] font-black uppercase tracking-widest text-shTextMuted whitespace-nowrap";
 const TD = "px-3 py-2.5 text-[14px] text-shText whitespace-nowrap";
 
+const days = (n) => (n === null || n === undefined ? "—" : `${n} day${n === 1 ? "" : "s"}`);
+
 function Rows({ rows, testid }) {
   return (
     <dl className="rounded-lg border border-shBorder divide-y divide-shBorder text-[15px]" data-testid={testid}>
@@ -129,13 +131,39 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
           </AdminSection>
 
           <AdminSection title="Galleries" icon="fa-images" accent="purple" testid="photo-report-galleries"
-                        description="For the sessions photographed in this period.">
-            <Rows testid="photo-report-gallery-rows" rows={[
-              ["Delivered to the customer", r.galleries.delivered],
-              ["On time", r.galleries.on_time], ["Late", r.galleries.late],
-              ["Still waiting for a gallery", r.galleries.waiting, r.galleries.overdue ? `${r.galleries.overdue} past the due date` : ""],
-              ["Average wait", r.galleries.average_days === null ? "—" : `${r.galleries.average_days} day${r.galleries.average_days === 1 ? "" : "s"}`, "From the session to the gallery reaching the customer."],
-            ]} />
+                        description="Every gallery that reached a customer: studio sessions, event photo orders and the Galleries tab.">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <h4 className={LABEL}>Studio sessions photographed in this period</h4>
+                <Rows testid="photo-report-gallery-rows" rows={[
+                  ["Delivered to the customer", r.galleries.delivered],
+                  ["On time", r.galleries.on_time], ["Late", r.galleries.late],
+                  ["Still waiting for a gallery", r.galleries.waiting, r.galleries.overdue ? `${r.galleries.overdue} past the due date` : ""],
+                  ["Average wait", days(r.galleries.average_days), "From the session to the gallery reaching the customer."],
+                ]} />
+              </div>
+              <div className="space-y-4">
+                {ev && (
+                  <div className="space-y-2">
+                    <h4 className={LABEL}>Event photo orders paid in this period</h4>
+                    <Rows testid="photo-report-gallery-event-rows" rows={[
+                      ["Photos sent to the customer", ev.counts.sent],
+                      ["Still to send", ev.counts.to_send],
+                      ["Average wait", days(ev.counts.average_days_to_send), "From paying to the photos being sent."],
+                    ]} />
+                  </div>
+                )}
+                {r.galleries.added_directly && (
+                  <div className="space-y-2">
+                    <h4 className={LABEL}>Added on the Galleries tab</h4>
+                    <Rows testid="photo-report-gallery-direct-rows" rows={[
+                      ["Delivered in this period", r.galleries.added_directly.delivered],
+                      ["Added in this period, still a draft", r.galleries.added_directly.drafts],
+                    ]} />
+                  </div>
+                )}
+              </div>
+            </div>
           </AdminSection>
 
           {ev && (

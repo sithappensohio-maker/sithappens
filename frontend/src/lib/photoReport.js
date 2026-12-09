@@ -43,13 +43,16 @@ export function reportCsv(report) {
     line("Cancelled", s.canceled), line("No-shows", s.no_show), line("Day passed, never marked", s.unmarked), "",
     line("Galleries"),
     line("Delivered", g.delivered), line("On time", g.on_time), line("Late", g.late), line("Still waiting", g.waiting),
-    line("Overdue", g.overdue), line("Average days from session to gallery", g.average_days ?? ""), ""];
+    line("Overdue", g.overdue), line("Average days from session to gallery", g.average_days ?? ""),
+    ...(g.added_directly ? [line("Galleries added on the Galleries tab, delivered", g.added_directly.delivered),
+      line("Galleries added on the Galleries tab, still drafts", g.added_directly.drafts)] : []), ""];
   const ev = report.event_photos;
   if (ev) {
     const c = ev.counts;
     out.push(line("Event photos (Photo Specials and events; orders paid in this period)"),
       line("Orders paid", c.orders), line("Waiting for photos", c.waiting_photos), line("Photos not sent yet", c.to_send),
-      line("Photos sent", c.sent), line("Prints to finish", c.prints_pending), line("Refunded", c.refunded),
+      line("Photos sent", c.sent), line("Average days from paying to photos sent", c.average_days_to_send ?? ""),
+      line("Prints to finish", c.prints_pending), line("Refunded", c.refunded),
       line("Event", "Kind", "Date", "Orders", "Sent", ...(m ? ["Income"] : [])),
       ...ev.by_event.map((x) => line(x.name, x.kind, x.date, x.orders, x.sent, ...(m ? [amount(x.income)] : []))), "");
   }
