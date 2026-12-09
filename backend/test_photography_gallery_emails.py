@@ -79,10 +79,15 @@ def _day(offset=0):
     return (TODAY + dt.timedelta(days=offset)).isoformat()
 
 
-def _customer(name="Sarah Jones", email=True):
+def _customer(name="Sarah Jones", email=True, login=True):
+    """A customer on file. `login`: they have a portal login (the email then sends them to the portal,
+    never the gallery's own link); without one the email carries the gallery link itself."""
     doc = {"id": str(uuid.uuid4()), "name": name, "tag": TAG,
            "email": f"{uuid.uuid4().hex[:10]}@example.invalid" if email else ""}
     run(server.db.clients.insert_one(dict(doc)))
+    if login:
+        run(server.db.users.insert_one({"id": str(uuid.uuid4()), "role": "client", "client_id": doc["id"], "name": f"{TAG} {name}",
+                                        "email": doc["email"] or f"{uuid.uuid4().hex[:10]}@example.invalid", "password_hash": "x", "active": True}))
     return doc
 
 
@@ -348,3 +353,51 @@ def test_only_gallery_staff_can_publish_and_email():
         assert sent == []
         res = _call("POST", f"/admin/photography/galleries/{gal['id']}/deliver", _login("admin"))
         assert res.status_code == 200 and res.json()["notification"]["state"] == "sent" and len(sent) == 1
+
+
+# ------------------------------------------------------------ a customer with no portal login
+
+def test_a_customer_with_no_portal_login_gets_the_gallery_link_itself_and_its_pin():
+    """Owner's choice (2026-12): most people photographed at the studio have no account, and a
+    sign-in they don't have would stop them at the door. Their email's button is the gallery itself."""
+    walk_in = _customer("Walk In", login=False)
+    gal = _gallery(_session(walk_in), expires_on=_day(30))
+    with _mail() as sent:
+        out = run(server.admin_photo_gallery_deliver(gal["id"], OWNER))
+        assert out["notification"]["state"] == "sent" and len(sent) == 1
+        mail = sent[0]["html"]
+        assert f'href="{LINK}"' in mail, "the button opens the gallery itself"
+        assert PIN in mail and "Gallery PIN" in mail, "the gallery asks for its PIN, so the email says it"
+        assert "/portal?view=photography" not in mail and "Sign in to view" not in mail
+        assert "Tap the button to open it" in mail
+
+    # Their closing-soon reminder links the gallery too.
+    run(server.db.photo_galleries.update_one({"id": gal["id"]}, {"$set": {"expires_on": _day(5)}}))
+    _backdate(gal["id"])
+    with _mail() as sent:
+        run(galleries.run_expiry_reminders(G))
+        mine = [m for m in sent if m["to"] == [walk_in["email"]]]
+        assert len(mine) == 1 and f'href="{LINK}"' in mine[0]["html"] and PIN in mine[0]["html"]
+
+    # Once they make a portal login, the next email goes back to the portal and keeps the link out.
+    run(server.db.users.insert_one({"id": str(uuid.uuid4()), "role": "client", "client_id": walk_in["id"], "name": f"{TAG} Walk In",
+                                    "email": walk_in["email"], "password_hash": "x", "active": True}))
+    with _mail() as sent:
+        run(galleries.notify(G, gal["id"], OWNER, resend=True))
+        assert LINK not in sent[0]["html"] and PIN not in sent[0]["html"]
+
+
+def test_a_waiting_email_with_the_gallery_link_is_dropped_if_the_link_changes_before_it_goes():
+    walk_in = _customer("Night Owl", login=False)
+    gal = _gallery(_session(walk_in))
+    with _mail(quiet=True):
+        out = run(server.admin_photo_gallery_deliver(gal["id"], OWNER))
+    assert out["notification"]["state"] == "queued"
+    row = _waiting(gal["id"])[0]
+    assert row["on_success"]["meta"]["url"] == LINK
+    assert run(email_service._outbox_row_still_wanted(row["on_success"])) is True
+    assert run(email_service._hold_guard_ok(row["guard"])) is True
+    # Staff correct the link overnight: the email carrying the old one must not go in the morning.
+    run(galleries.update(G, gal["id"], {"gallery_link": "https://sithappens.pixieset.com/bella-corrected/"}, OWNER))
+    assert run(email_service._outbox_row_still_wanted(row["on_success"])) is False
+    assert run(email_service._hold_guard_ok(row["guard"])) is False, "held for Quiet Hours: dropped by the same rule"

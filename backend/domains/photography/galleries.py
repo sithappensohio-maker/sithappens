@@ -19,8 +19,12 @@ Rules:
   - Publishing moves the session to "Gallery delivered"; adding a link moves
     it to "Gallery uploaded". Taking a gallery away steps the session back.
   - The "your gallery is ready" email goes once per gallery (`notify`), only
-    for a published gallery, and never carries the gallery's link or PIN: its
-    button opens the customer's portal, where they sign in. Whether it went is
+    for a published gallery. For a customer with a portal login its button
+    opens their portal, where they sign in, and the gallery's link and PIN
+    stay out of the email. For a customer with NO portal login (most people
+    photographed at the studio without an account, owner's choice 2026-12)
+    the button is the gallery's own link and the email carries its PIN, as
+    the event emails do: a sign-in they don't have would stop them. Whether it went is
     read from the email log and the email queue (`notifications`), never
     assumed. Staff can send it again on purpose (`resend`).
   - One reminder goes before a published gallery's expiry date
@@ -414,6 +418,14 @@ async def _session_words(g: dict, bookings: List[dict], owner_id: str, gallery: 
             "date": lead.get("date") or "", "pets": pets}
 
 
+async def has_portal_login(g: dict, client_id: Optional[str]) -> bool:
+    """Whether the customer can sign in to the portal: a client login linked to them
+    (the same link "View as client" uses)."""
+    if not client_id:
+        return False
+    return await g["db"].users.find_one({"client_id": client_id, "role": "client", "active": {"$ne": False}}, {"_id": 1}) is not None
+
+
 async def _customer(g: dict, gallery: dict) -> Optional[dict]:
     """The gallery's customer, when they are still on file and have an email address."""
     db = g["db"]
@@ -450,7 +462,8 @@ async def notify(g: dict, gallery_id: str, user: Optional[dict], *, resend: bool
             {"status": "pending", "on_success.meta.kind": READY, "on_success.meta.gallery_id": gallery_id})
         key = f"{key}:resend:{uuid.uuid4().hex[:12]}"
     bookings = await _session_of(g, gallery)
-    await mail.send_photo_gallery_ready(customer, gallery, await _session_words(g, bookings, customer["id"], gallery), delivery_key=key)
+    await mail.send_photo_gallery_ready(customer, gallery, await _session_words(g, bookings, customer["id"], gallery), delivery_key=key,
+                                        direct=not await has_portal_login(g, customer["id"]))
     after = (await notifications(g, [gallery]))[gallery_id]
     went = await db.notification_log.find_one({"key": key}, {"_id": 1}) is not None
     if not went and after["state"] != "queued":
@@ -504,7 +517,8 @@ async def run_expiry_reminders(g: dict) -> dict:
                 continue
             by_key = await sessions.bookings_by_key(g, [gallery["session_key"]])
             words = await _session_words(g, by_key.get(gallery["session_key"]) or [], customer["id"], gallery)
-            await mail.send_photo_gallery_expiring(customer, gallery, words, delivery_key=key)
+            await mail.send_photo_gallery_expiring(customer, gallery, words, delivery_key=key,
+                                                   direct=not await has_portal_login(g, customer["id"]))
             done += 1
         except Exception as exc:   # one bad row never stops the rest
             g["logger"].warning("photo gallery expiry reminder failed for %s: %s", gallery.get("id"), exc)

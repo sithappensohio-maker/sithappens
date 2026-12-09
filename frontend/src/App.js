@@ -52,7 +52,7 @@ import { PublicAbout, PublicContact } from "./public/PublicPages";
 import PublicPhotography from "./public/PublicPhotography";
 import PublicEvent from "./public/PublicEvent";
 import PublicEvents from "./public/PublicEventBits";
-import { rootDestination } from "./public/publicSite";
+import { portalLinkDestination, rootDestination, safePortalNext } from "./public/publicSite";
 import GlobalSearch from "./components/GlobalSearch";
 import AdminBookingModal from "./components/AdminBookingModal";
 import TakePaymentModal from "./components/TakePaymentModal";
@@ -808,8 +808,23 @@ function AdminShell() {
   );
 }
 
+/* Staff who follow a customer's "your photos are ready" link: the customer's
+   portal isn't theirs, so say so and open the Photography Studio instead. */
+function StaffOnCustomerPhotoLink() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    toast.info("That link opens a customer's photo galleries in their portal. You're signed in as staff, so here is the Photography Studio. To see what the customer sees, open the link in a private window and sign in as them.", { id: "staff-on-customer-photo-link", duration: 10000 });   // one message, however often this runs
+    navigate("/admin/photography", { replace: true });
+  }, [navigate]);
+  return null;
+}
+
 function Gate() {
   const { user } = useAuth();
+  const { pathname, search } = useLocation();
+  const portalLink = portalLinkDestination({ user, pathname, search });
+  if (portalLink?.login) return <Navigate to={`/login?next=${encodeURIComponent(portalLink.login)}`} replace />;
+  if (portalLink?.staff) return <StaffOnCustomerPhotoLink />;
   if (user === null) return <div className="h-screen w-screen flex items-center justify-center text-shTextMuted text-sm font-bold uppercase tracking-widest" style={{ background: "var(--sh-card-base)" }}>Loading…</div>;
   if (!user) return <Login />;
   if (user.must_change_password) return <ForcedPasswordChange />;
@@ -851,10 +866,12 @@ function RootGate() {
 // screen (same auth hooks, MFA, forgot-password, referral handling).
 function LoginRoute() {
   const { user } = useAuth();
+  const [params] = useSearchParams();
   if (user === null) {
     return <div className="h-screen w-screen flex items-center justify-center text-shTextMuted text-sm font-bold uppercase tracking-widest" style={{ background: "var(--sh-card-base)" }}>Loading…</div>;
   }
-  if (user) return <Navigate to="/" replace />;
+  // Signed in (or just signed in here): back to the portal page a link was opening, else the app.
+  if (user) return <Navigate to={safePortalNext(params.get("next")) || "/"} replace />;
   return <Login focus />;
 }
 

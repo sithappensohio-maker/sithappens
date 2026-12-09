@@ -118,6 +118,10 @@ export default function Login({ focus = false }) {
   // Set when sign-up found this email already on file: a link was emailed
   // there instead of logging anyone in ({ email, message } from the server).
   const [checkEmail, setCheckEmail] = useState(null);
+  // Sent here by a "your photos are ready" email (/login?next=/portal?view=photography).
+  const [forPhotos] = useState(() => {
+    try { return /[?&]view=photography(?:&|$)/.test(new URLSearchParams(window.location.search).get("next") || ""); } catch { return false; }
+  });
 
   useEffect(() => {
     try {
@@ -295,6 +299,11 @@ export default function Login({ focus = false }) {
             <h1 className="sh-display text-4xl sm:text-5xl text-white leading-[0.95] mb-6" data-testid="login-heading">
               {mode === "register" ? "Let's get started." : "Welcome back."}
             </h1>
+            {forPhotos && (
+              <p className="text-[15px] text-shText -mt-3 mb-5" data-testid="login-for-photos">
+                <i className="fas fa-camera mr-2 text-shGreen" />Sign in to open your photo gallery. It opens as soon as you're in.
+              </p>
+            )}
             {authCard}
             <div className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-[12px] uppercase tracking-widest font-black text-gray-500">
               <button type="button" onClick={() => setMeetGreetOpen(true)} className="hover:text-white" data-testid="login-meet-greet">Book a free Meet &amp; Greet</button>

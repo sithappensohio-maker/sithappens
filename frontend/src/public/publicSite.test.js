@@ -5,6 +5,7 @@
 // share, and the wiring that keeps the site on the app's existing doors.
 import fs from "fs";
 import path from "path";
+import { portalLinkDestination, safePortalNext } from "./publicSite";
 import { rootDestination, hoursRows, fmtTime, money, formatLabel, bookingHref, PUBLIC_NAV, ONLINE_SCHOOL_HREF } from "./publicSite";
 
 // Line endings are not what these tests are about: on Windows, git checks files out with CRLF,
@@ -83,7 +84,8 @@ describe("wiring", () => {
     expect(app).toMatch(/if \(dest === "login"\) return <Navigate to=\{`\/login\$\{search \|\| ""\}`\} replace \/>;/);
     expect(app).toMatch(/if \(dest === "public"\) return <PublicHome \/>;/);
     expect(app).toMatch(/return <Gate \/>;\n\}\n\n\/\/ \/login/);
-    expect(app).toMatch(/if \(user\) return <Navigate to="\/" replace \/>;\s*return <Login focus \/>;/);
+    // Signed in: back to the portal page a link was opening (only ever a portal page), else the app.
+    expect(app).toMatch(/if \(user\) return <Navigate to=\{safePortalNext\(params\.get\("next"\)\) \|\| "\/"\} replace \/>;\s*return <Login focus \/>;/);
     // Gate itself is unchanged: guest → Login, roles → their shells
     expect(app).toMatch(/if \(!user\) return <Login \/>;\s*if \(user\.must_change_password\) return <ForcedPasswordChange \/>;\s*if \(user\.role === "admin"\) return <AdminShell \/>;\s*if \(user\.role === "employee"\) return <EmployeePortal \/>;\s*return <Portal \/>;/);
   });
@@ -142,4 +144,39 @@ test("Settings → Public Website edits the same facts the website reads", () =>
   for (const k of ["phone", "email", "address_line", "city", "state", "zip", "service_area", "hero_headline", "hero_subheadline", "gallery_url"]) {
     expect(panel).toContain(`key: "${k}"`);
   }
+});
+
+
+/* The "your gallery is ready" email opens /portal?view=photography. A guest used to get the old
+   landing page there, which looks like the home page with the sign-in far down it; staff got their
+   own Today screen. */
+describe("a link into the client portal", () => {
+  const LINK = { pathname: "/portal", search: "?view=photography" };
+
+  test("a guest is sent to sign in, and brought back to the same page", () => {
+    expect(portalLinkDestination({ user: false, ...LINK })).toEqual({ login: "/portal?view=photography" });
+    expect(portalLinkDestination({ user: false, pathname: "/portal", search: "" })).toEqual({ login: "/portal" });
+    expect(safePortalNext("/portal?view=photography")).toBe("/portal?view=photography");
+  });
+
+  test("staff following a customer's photo link get the Photography Studio, not the customer's portal", () => {
+    expect(portalLinkDestination({ user: { role: "admin" }, ...LINK })).toEqual({ staff: true });
+    expect(portalLinkDestination({ user: { role: "admin" }, pathname: "/portal", search: "" })).toBeNull();
+  });
+
+  test("a client, a page that is not the portal, and a session still loading are left alone", () => {
+    expect(portalLinkDestination({ user: { role: "client" }, ...LINK })).toBeNull();
+    expect(portalLinkDestination({ user: false, pathname: "/admin/today", search: "" })).toBeNull();
+    expect(portalLinkDestination({ user: false, pathname: "/portalish", search: "" })).toBeNull();
+    expect(portalLinkDestination({ user: null, ...LINK })).toBeNull();
+    expect(portalLinkDestination({ user: undefined, ...LINK })).toBeNull();
+  });
+
+  test("after signing in, only a page of the portal is ever gone back to", () => {
+    for (const bad of ["https://evil.example/portal", "//evil.example/portal", "/\evil.example", "/admin/today", "/portalfoo",
+      "/portal\..", "javascript:alert(1)", "", null, undefined]) {
+      expect(safePortalNext(bad)).toBe("");
+    }
+    expect(safePortalNext("/portal/school")).toBe("/portal/school");
+  });
 });
