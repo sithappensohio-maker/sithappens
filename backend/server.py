@@ -100,6 +100,7 @@ from domains.photography import eligibility as photo_eligibility   # a session t
 from domains.photography import session_credit as photo_session_credit   # a prepaid photo session credit pays a session's fee
 from domains.photography import galleries as photo_galleries   # the daily "gallery closing soon" reminder
 from domains.photography import session_emails as photo_session_emails   # a session is booked, coming up, moved, cancelled
+from domains.photography import shootproof_orders as photo_shootproof_orders   # ShootProof's paid orders into Gallery Sales
 from domains.bookings import late_day as late_day_checkout
 from domains.bookings import late_stay as late_stay_checkout
 from domains.bookings import care as care_domain
@@ -31134,6 +31135,8 @@ def _scheduler_jobs() -> List[job_scheduler.Job]:
         ("photo_gallery_expiry", lambda: _run_once_per_business_day("photo_gallery_expiry", lambda: photo_galleries.run_expiry_reminders(globals()))),
         # One reminder per photography session (not one per dog), with how to get ready.
         ("photo_session_reminders", lambda: _run_once_per_business_day("photo_session_reminders", lambda: photo_session_emails.run_reminders(globals()))),
+        # ShootProof's paid orders into Gallery Sales, every few hours while it is connected (it keeps its own clock).
+        ("photo_shootproof_orders", lambda: photo_shootproof_orders.run_scheduled(globals())),
     ]
 
 

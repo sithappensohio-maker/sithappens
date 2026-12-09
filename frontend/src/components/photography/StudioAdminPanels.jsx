@@ -388,8 +388,26 @@ export function StudioSales() {
     .catch((e) => setError(said(e, "We couldn't load the orders."))), [range]);
   useEffect(() => { load(); }, [load]);
 
+  // ShootProof's paid orders come in by themselves every few hours while it is connected; this brings them in now.
+  const [bringing, setBringing] = useState(false);
+  const bringIn = async () => {
+    if (bringing) return;
+    setBringing(true);
+    try {
+      const { data: r } = await api.post("/admin/photography/sales/shootproof");
+      const changed = (r.updated || 0) + (r.cancelled || 0);
+      toast.success(r.added || changed
+        ? `${r.added} new order${r.added === 1 ? "" : "s"} from ShootProof${changed ? `, ${changed} brought up to date` : ""}.`
+        : "No new orders on ShootProof.");
+      await load();
+    } catch (e) { toast.error(said(e, "ShootProof's orders couldn't be brought in. Please try again.")); }
+    setBringing(false);
+  };
+  const sync = data?.shootproof_sync;
+
   const remove = async (order) => {
-    if (!(await confirm({ title: `Delete order ${order.order_ref}?`, body: `Its ${money(order.income)} comes off your income. This cannot be undone.`, confirmText: "Delete", tone: "danger" }))) return;
+    const back = order.source === "shootproof" ? " It came from ShootProof, so it comes back the next time orders are brought in, unless it was cancelled there." : "";
+    if (!(await confirm({ title: `Delete order ${order.order_ref}?`, body: `Its ${money(order.income)} comes off your income. This cannot be undone.${back}`, confirmText: "Delete", tone: "danger" }))) return;
     try { await api.delete(`/admin/photography/sales/${order.id}`); toast.success("Order deleted."); load(); }
     catch (e) { toast.error(said(e, "Could not delete the order.")); }
   };
@@ -399,6 +417,26 @@ export function StudioSales() {
     <AdminSection title="Gallery sales" icon="fa-dollar-sign" accent="lime" testid="photo-studio-sales"
                   action={<PremiumButton variant="orange" type="button" onClick={() => setEditing(null)} data-testid="photo-order-new"><i className="fas fa-plus" /> Record</PremiumButton>}>
       <p className="text-[14px] text-shTextMuted">Downloads, prints and products customers bought from their gallery (ShootProof; older orders on Pixieset). Recorded here so they count as income. The gallery site takes the payment.</p>
+      {sync?.connected && (
+        <div className="rounded-lg border border-shBorder p-3 flex flex-wrap items-center gap-3" data-testid="photo-sales-shootproof">
+          <p className="text-[14px] text-shText flex-1 min-w-[220px]">
+            <i className="fas fa-rotate mr-2 text-shPrimary" />Paid ShootProof orders come in by themselves every few hours.{" "}
+            {sync.ran_at ? (sync.ok
+              ? <span className="text-shTextMuted" data-testid="photo-sales-shootproof-last">Last brought in {new Date(sync.ran_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.</span>
+              : <span className="text-shOrange font-bold" data-testid="photo-sales-shootproof-error">The last try didn&apos;t work: {sync.error || "ShootProof couldn't be reached."}</span>)
+              : <span className="text-shTextMuted">Not brought in yet.</span>}
+            {" "}Lab costs and fees aren&apos;t in ShootProof&apos;s orders: add them with Edit.
+          </p>
+          <PremiumButton variant="secondary" type="button" disabled={bringing} onClick={bringIn} data-testid="photo-sales-bring-in">
+            <i className={`fas ${bringing ? "fa-spinner fa-spin" : "fa-cloud-arrow-down"}`} /> {bringing ? "Bringing in…" : "Bring in ShootProof orders"}
+          </PremiumButton>
+        </div>
+      )}
+      {t && t.tax_owed_by_you > 0 && (
+        <p className="text-[14px] text-shOrange font-bold" data-testid="photo-sales-tax-owed">
+          ShootProof says it did not send {money(t.tax_owed_by_you)} of sales tax on these orders to the state, so it may be yours to send. Check with your accountant.
+        </p>
+      )}
       <div className="flex flex-wrap items-end gap-3">
         <label className={LABEL}>From<input type="date" className={FIELD} value={range.start} max={range.end} onChange={(e) => e.target.value && setRange((r) => ({ ...r, start: e.target.value }))} data-testid="photo-sales-start" /></label>
         <label className={LABEL}>To<input type="date" className={FIELD} value={range.end} min={range.start} onChange={(e) => e.target.value && setRange((r) => ({ ...r, end: e.target.value }))} data-testid="photo-sales-end" /></label>
@@ -425,7 +463,7 @@ export function StudioSales() {
         renderRow={(o) => (
           <tr key={o.id} className="border-t border-shBorder" data-testid={`photo-order-row-${o.id}`}>
             <td className="px-3.5 py-3 whitespace-nowrap text-shText">{o.order_date}</td>
-            <td className="px-3.5 py-3 font-bold text-shText">{o.order_ref}</td>
+            <td className="px-3.5 py-3 font-bold text-shText">{o.order_ref}{o.source === "shootproof" && <span className="ml-2 text-[11px] font-black uppercase tracking-widest text-shPrimary" data-testid={`photo-order-from-shootproof-${o.id}`}>from ShootProof</span>}</td>
             <td className="px-3.5 py-3 text-shTextMuted">{o.client_name || o.customer_name || "—"}</td>
             <td className="px-3.5 py-3 text-shText">{money(o.gross)}</td>
             <td className="px-3.5 py-3 text-shText">{o.counts_as_income ? money(o.income) : <span className="text-shTextMuted" title={o.not_counted_reason}>not counted</span>}</td>
@@ -437,7 +475,7 @@ export function StudioSales() {
           </tr>
         )}
         renderMobileCard={(o) => (
-          <AdminMobileCard title={`Order ${o.order_ref}`} subtitle={`${o.order_date} · ${o.client_name || o.customer_name || "no customer named"}`} accent="lime"
+          <AdminMobileCard title={`Order ${o.order_ref}`} subtitle={`${o.order_date} · ${o.client_name || o.customer_name || "no customer named"}${o.source === "shootproof" ? " · from ShootProof" : ""}`} accent="lime"
                            rows={[{ label: "Gross", value: money(o.gross) }, { label: "Income", value: o.counts_as_income ? money(o.income) : "not counted" }, { label: "Net proceeds", value: money(o.net_proceeds) }]}
                            actions={<>
                              <PremiumButton variant="secondary" type="button" onClick={() => setEditing(o)}>Edit</PremiumButton>

@@ -527,6 +527,7 @@ def test_the_audit_log_names_studio_actions_and_never_keeps_a_gallery_link():
         ("POST", f"/api/admin/photography/sessions/{sid}/galleries/shootproof"): "photo_gallery_made_in_shootproof",
         ("POST", "/api/admin/photography/client-galleries"): "photo_gallery_attached",
         ("POST", "/api/admin/photography/client-galleries/shootproof"): "photo_gallery_made_in_shootproof",
+        ("POST", "/api/admin/photography/sales/shootproof"): "photo_shootproof_orders_brought_in",
     }
     for (method, path), action in named.items():
         assert server._audit_action_for(method, path) == action, path
