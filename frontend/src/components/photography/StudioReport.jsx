@@ -20,6 +20,10 @@ import PremiumButton from "../premium/PremiumButton";
  *
  * The money parts and the "to check" lists are simply not sent to someone who
  * may not see photography money, so they are not drawn.
+ *
+ * Photo Special and event photo orders are here too ("Event photos"), so every
+ * photography number is in one place: orders by the day they were paid, their
+ * money (before sales tax) on the day it moved.
  */
 const INPUT = "bg-[var(--sh-card-base)] border border-shBorder rounded-md px-3 py-2 text-shText text-[14px] min-h-[44px] focus:border-shPrimary outline-none";
 const LABEL = "text-[12px] font-black uppercase tracking-widest text-shTextMuted";
@@ -68,6 +72,7 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
   const r = state.data;
   const m = r?.money;
   const check = r?.to_check;
+  const ev = r?.event_photos;
   const picked = ranges.find((x) => x.start === range.start && x.end === range.end)?.key || "";
 
   return (
@@ -133,14 +138,37 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
             ]} />
           </AdminSection>
 
+          {ev && (
+            <AdminSection title="Event photos" icon="fa-star" accent="orange" testid="photo-report-events"
+                          description="Photo Special and event photo orders paid in this period. Where each stands is where it stands today.">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                <AdminStatCard icon="fa-receipt" value={ev.counts.orders} label="Orders paid" accent="orange" testid="photo-report-event-orders" />
+                <AdminStatCard icon="fa-camera" value={ev.counts.waiting_photos} label="Waiting for photos" accent={ev.counts.waiting_photos ? "amber" : "lime"} testid="photo-report-event-waiting" />
+                <AdminStatCard icon="fa-paper-plane" value={ev.counts.to_send} label="Photos not sent yet" accent={ev.counts.to_send ? "amber" : "lime"} testid="photo-report-event-to-send" />
+                <AdminStatCard icon="fa-circle-check" value={ev.counts.sent} label="Photos sent" accent="lime" testid="photo-report-event-sent" />
+                <AdminStatCard icon="fa-image" value={ev.counts.prints_pending} label="Prints to finish" accent={ev.counts.prints_pending ? "amber" : "lime"} testid="photo-report-event-prints" />
+                <AdminStatCard icon="fa-rotate-left" value={ev.counts.refunded} label="Refunded" accent={ev.counts.refunded ? "amber" : "lime"} testid="photo-report-event-refunded" />
+              </div>
+              {ev.by_event.length === 0 ? <p className="text-[14px] text-shTextMuted" data-testid="photo-report-event-none">No event photo orders in this period.</p> : (
+                <Table testid="photo-report-event-table"
+                       head={["Event", "Kind", "Date", "Orders", "Sent", ...(m ? ["Income"] : [])]}
+                       rows={ev.by_event.map((x) => [x.name, x.kind, x.date ? shortDate(x.date) : "—", x.orders, x.sent, ...(m ? [money(x.income)] : [])])} />
+              )}
+            </AdminSection>
+          )}
+
           {m && (
             <AdminSection title="Money" icon="fa-dollar-sign" accent="lime" testid="photo-report-money">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                 <AdminStatCard icon="fa-sack-dollar" value={money(m.income)} label="Photography income" accent="lime" testid="photo-report-income" />
                 <AdminStatCard icon="fa-camera-retro" value={money(m.fees.net)} label="Session fees" accent="orange" testid="photo-report-fee-income"
                                detail={`${m.fees.sessions_paid} session${m.fees.sessions_paid === 1 ? "" : "s"} paid`} />
                 <AdminStatCard icon="fa-images" value={money(m.pixieset.income)} label="Gallery sales" accent="cyan" testid="photo-report-pixieset-income"
                                detail={`${m.pixieset.count} order${m.pixieset.count === 1 ? "" : "s"}`} onClick={() => onGo("sales")} />
+                {m.events && (
+                  <AdminStatCard icon="fa-star" value={money(m.events.net)} label="Event photos" accent="orange" testid="photo-report-event-income"
+                                 detail="Photo Specials and events, before tax" />
+                )}
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -168,6 +196,17 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
                     ["Sales tax", money(m.pixieset.sales_tax), "Recorded for your records. Never added to your income or your tax tracker."],
                   ]} />
                 </div>
+                {m.events && (
+                  <div className="space-y-2">
+                    <h4 className={LABEL}>Event photos (Photo Specials and events)</h4>
+                    <Rows testid="photo-report-event-rows" rows={[
+                      ["Taken", money(m.events.taken), "Before sales tax, on the day it was paid."],
+                      ["Given back", money(m.events.given_back), "Refunds at the register, on the day they were given."],
+                      ["Kept", money(m.events.net)],
+                      ["Sales tax collected", money(m.events.sales_tax), "Already in your sales tax records. Not counted as income."],
+                    ]} />
+                  </div>
+                )}
               </div>
             </AdminSection>
           )}
@@ -182,9 +221,9 @@ export default function StudioReport({ refresh = 0, onOpen = () => {}, onGo = ()
 
           <AdminSection title="By month" icon="fa-calendar" accent="cyan" testid="photo-report-months">
             <Table testid="photo-report-month-table"
-                   head={["Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Gallery sales", "Total"] : [])]}
+                   head={["Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Gallery sales", "Event photos", "Total"] : [])]}
                    rows={r.by_month.map((x) => [monthLabel(x.month), x.sessions, x.photographed, x.canceled, x.no_show,
-                     ...(m ? [money(x.fee_income), money(x.pixieset_income), money(x.income)] : [])])} />
+                     ...(m ? [money(x.fee_income), money(x.pixieset_income), money(x.event_income || 0), money(x.income)] : [])])} />
           </AdminSection>
 
           {check && (

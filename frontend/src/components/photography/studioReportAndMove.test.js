@@ -81,10 +81,21 @@ const REPORT = {
       gallery_title: "Cooper's photos", delivered_on: "2031-05-12", expires_on: null, published: true }],
     unlinked_orders_count: 1, unlinked_orders: [{ id: "o2", order_ref: "PX-1002", order_date: "2031-05-05", customer_name: "Walk In", income: 100 }] },
 };
-const plain = () => {
-  const { money: _m, to_check: _c, ...rest } = REPORT;
-  const strip = ({ fee_income: _f, pixieset_income: _p, income: _i, ...row }) => row;
-  return { ...rest, with_money: false, by_type: REPORT.by_type.map(strip), by_month: REPORT.by_month.map(strip) };
+const EVENTS = {
+  counts: { orders: 3, waiting_photos: 1, to_send: 1, sent: 1, refunded: 1, prints_pending: 1 },
+  by_event: [{ kind: "Event", name: "Trunk or Treat", date: "2031-05-13", orders: 1, sent: 0, income: -10 },
+    { kind: "Photo Special", name: "=Santa Paws", date: "2031-05-03", orders: 2, sent: 1, income: 90 }],
+};
+const WITH_EVENTS = {
+  ...REPORT, event_photos: EVENTS,
+  by_month: [{ ...REPORT.by_month[0], event_income: 80, income: 505 }],
+  money: { ...REPORT.money, income: 505, events: { taken: 110, given_back: 30, net: 80, sales_tax: 5.4 } },
+};
+const plain = (from = REPORT) => {
+  const { money: _m, to_check: _c, ...rest } = from;
+  const strip = ({ fee_income: _f, pixieset_income: _p, event_income: _e, income: _i, ...row }) => row;
+  return { ...rest, with_money: false, by_type: from.by_type.map(strip), by_month: from.by_month.map(strip),
+    ...(from.event_photos ? { event_photos: { ...from.event_photos, by_event: from.event_photos.by_event.map(strip) } } : {}) };
 };
 
 test("the report asks for this month and shows the server's numbers; a quick range asks again", async () => {
@@ -260,4 +271,44 @@ test("the words after a move, and in the history, follow what the server recorde
   expect(eventWords({ kind: "session_cancellation_emailed", detail: {} })).toEqual(["Cancellation email sent", ""]);
   expect(eventWords({ kind: "fee_paid", detail: { amount: 50 } })).toEqual(["Fee paid", ": $50.00"]);
   expect(eventWords({ kind: "stage", detail: { to: "editing" } })).toEqual(["Status changed", ": Editing"]);
+});
+
+
+// ───────────────────────────────────────────── Photo Special and event photo orders, in the same report
+
+test("event photo orders are in the report: their counts, each event, and their money in the one total", async () => {
+  api.get.mockResolvedValue({ data: WITH_EVENTS });
+  await mount(<StudioReport />);
+  expect(q("photo-report-event-orders").textContent).toMatch(/3/);
+  expect(q("photo-report-event-waiting").textContent).toMatch(/1/);
+  expect(q("photo-report-event-prints").textContent).toMatch(/Prints to finish/);
+  const table = q("photo-report-event-table").textContent;
+  expect(table).toMatch(/Trunk or TreatEvent.*10\$-10\.00/);              // newest event first; a refund-only month can be negative
+  expect(table).toMatch(/=Santa PawsPhoto Special.*21\$90\.00/);
+  expect(q("photo-report-income").textContent).toMatch(/\$505\.00/);
+  expect(q("photo-report-event-income").textContent).toMatch(/\$80\.00/);
+  expect(q("photo-report-event-rows").textContent).toMatch(/Taken.*\$110\.00Given back/);
+  expect(q("photo-report-event-rows").textContent).toMatch(/Sales tax collected.*Not counted as income\.\$5\.40/);
+  expect(q("photo-report-month-table").textContent).toMatch(/\$80\.00\$505\.00/);
+
+  const text = reportCsv(WITH_EVENTS);
+  expect(text).toMatch(/\nOrders paid,3\n/);
+  expect(text).toMatch(/\n'=Santa Paws,Photo Special,2031-05-03,2,1,90\.00\n/);   // never run as a formula
+  expect(text).toMatch(/\nEvent photos kept,80\.00\n/);
+  expect(text).toMatch(/\n2031-05,7,3,1,0,145\.00,280\.00,80\.00,505\.00\n/);
+});
+
+test("someone who may not see money sees the event photo orders without any money", async () => {
+  api.get.mockResolvedValue({ data: plain(WITH_EVENTS) });
+  await mount(<StudioReport />);
+  expect(q("photo-report-event-orders").textContent).toMatch(/3/);
+  expect(q("photo-report-event-table").textContent).not.toMatch(/\$/);
+  expect(q("photo-report-event-income")).toBeNull();
+  expect(reportCsv(plain(WITH_EVENTS))).not.toMatch(/\$|income/i);
+});
+
+test("a period with no event photo orders says so", async () => {
+  api.get.mockResolvedValue({ data: { ...WITH_EVENTS, event_photos: { counts: EVENTS.counts, by_event: [] } } });
+  await mount(<StudioReport />);
+  expect(q("photo-report-event-none").textContent).toMatch(/No event photo orders in this period/);
 });
