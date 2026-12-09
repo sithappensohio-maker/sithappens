@@ -14,6 +14,10 @@ Two different clocks, and the report says which is which:
     recorded, by order date (`external_sales.summarize`), with gross, net
     proceeds and what Pixieset has paid out kept apart.
 
+PHOTO SPECIAL AND EVENT PHOTO ORDERS (event_report.py) are in the report too,
+so every photography number is in one place: orders by the day they were
+paid, their money by the day it moved, before sales tax.
+
 "To check" is the reconciliation list: galleries that reached a customer in
 the period with no Pixieset order recorded for them, and recorded orders tied
 to no customer. Pixieset is not connected to this app, so this is the place
@@ -28,7 +32,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from domains.photography import external_sales, fee as fees, sessions
+from domains.photography import event_report, external_sales, fee as fees, sessions
 
 BOOKED = ("pending_confirmation", "confirmed", "checked_in")   # on the books, not photographed yet
 DELIVERED = ("gallery_delivered", "completed")
@@ -215,6 +219,8 @@ async def build(g: dict, start: str, end: str, *, with_money: bool) -> Dict[str,
         "by_month": [months[m] for m in sorted(months)],
         "with_money": bool(with_money),
     }
+    events = await event_report.build(g, start, end, months, with_money=with_money, local_day=lambda stamp: _local_day(g, stamp))
+    out["event_photos"] = {"counts": events["counts"], "by_event": events["by_event"]}
     if not with_money:
         return out
 
@@ -251,7 +257,8 @@ async def build(g: dict, start: str, end: str, *, with_money: bool) -> Dict[str,
         tally.setdefault("fee_income", 0.0)
     for m in months.values():
         m.setdefault("pixieset_income", 0.0)
-        m["income"] = round(m["fee_income"] + m["pixieset_income"], 2)
+        m.setdefault("event_income", 0.0)
+        m["income"] = round(m["fee_income"] + m["pixieset_income"] + m["event_income"], 2)
 
     fee_net = round(taken - back, 2)
     out["by_type"] = sorted(types.values(), key=lambda t: (-t["sessions"], -t["fee_income"], t["name"].lower()))
@@ -262,7 +269,8 @@ async def build(g: dict, start: str, end: str, *, with_money: bool) -> Dict[str,
         "waived": {"count": waived["count"], "amount": round(waived["amount"], 2)},
         "pixieset": pixieset,
         "pixieset_counted_from": cutoff_day,
-        "income": round(fee_net + pixieset["income"], 2),
+        "events": events["money"],
+        "income": round(fee_net + pixieset["income"] + events["money"]["net"], 2),
     }
     out["to_check"] = await _to_check(g, start, end, orders)
     return out

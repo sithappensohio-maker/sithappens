@@ -13,7 +13,10 @@
   * "to check" lists a gallery that reached its customer with no Pixieset
     order recorded, until an order for that session or customer is recorded,
     and lists orders tied to no customer;
-  * someone who may not see photography money gets the work and none of the money.
+  * someone who may not see photography money gets the work and none of the money;
+  * Photo Special and event photo orders are in it too: counted by the day
+    they were paid, their money on the day it moved, before sales tax, with
+    a refund on the day it was given and the tax never counted as income.
 """
 import datetime as dt
 import uuid
@@ -93,6 +96,8 @@ def _tidy():
         run(server.db[coll].delete_many({"tag": TAG}))
     run(server.db.retail_sales.delete_many({"description": {"$regex": f"^{TAG}"}}))
     run(server.db.photo_external_sales.delete_many({"order_ref": {"$regex": f"^{TAG}"}}))
+    for coll in ("photo_specials", "events", "photo_special_orders", "event_photo_orders"):
+        run(server.db[coll].delete_many({"tag": TAG}))
 
 
 def test_the_report_counts_sessions_galleries_and_money_each_on_its_own_day():
@@ -184,3 +189,62 @@ def test_the_two_days_are_checked():
         with pytest.raises(HTTPException) as err:
             run(report.build(G, start, end, with_money=True))
         assert err.value.status_code == 400 and words in str(err.value.detail)
+
+
+# ------------------------------------------------------------ Photo Special and event photo orders
+
+def _photo_order(coll, field, owner_id, *, paid_at, status="paid", shot_ref="", digitals=3, print_="", print_status="none", sale=None):
+    doc = {"id": str(uuid.uuid4()), field: owner_id, "status": status, "shot_ref": shot_ref, "paid_at": paid_at, "tag": TAG,
+           "package": {"digitals": digitals, "print": print_}, "print_status": print_status, "pos_sale_id": sale or str(uuid.uuid4())}
+    run(server.db[coll].insert_one(dict(doc)))
+    return doc
+
+
+def _register(sale, day, amount, tax):
+    """The register's income row for a photo package sale (or, negative, money given back on it)."""
+    run(server.db.retail_sales.insert_one({"id": str(uuid.uuid4()), "date": day, "amount": amount, "tax_amount": tax,
+                                           "pre_tax_amount": round(amount - tax, 2), "pos_sale_id": sale, "category": "POS",
+                                           "description": f"{TAG} photo package"}))
+
+
+def test_photo_special_and_event_orders_are_in_the_report_each_on_its_own_day():
+    before = _report()
+    special = {"id": f"{TAG}-ps", "name": f"{TAG} Santa Paws", "dates": ["2019-03-16", "2019-03-17"], "tag": TAG}
+    trunk = {"id": f"{TAG}-ev", "name": f"{TAG} Trunk or Treat", "start_at": "2019-04-13T14:00:00-04:00", "tag": TAG}
+    run(server.db.photo_specials.insert_one(dict(special)))
+    run(server.db.events.insert_one(dict(trunk)))
+
+    # Paid on the Photo Special's day (16:30 in Ohio = 20:30 UTC): still waiting for photos.
+    waiting = _photo_order("photo_special_orders", "photo_special_id", special["id"], paid_at="2019-03-16T20:30:00+00:00")
+    _register(waiting["pos_sale_id"], "2019-03-16", 32.03, 2.03)
+    # Sent, with a framed print still to make.
+    sent = _photo_order("photo_special_orders", "photo_special_id", special["id"], paid_at="2019-03-17T15:00:00+00:00", status="sent",
+                        shot_ref="0412", print_="8x10", print_status="pending")
+    _register(sent["pos_sale_id"], "2019-03-17", 64.05, 4.05)
+    # At the event: paid, photo numbers in, not sent yet; then refunded in full on the 20th.
+    ev = _photo_order("event_photo_orders", "event_id", trunk["id"], paid_at="2019-04-13T19:00:00+00:00", status="refunded", shot_ref="22")
+    _register(ev["pos_sale_id"], "2019-04-13", 21.35, 1.35)
+    _register(ev["pos_sale_id"], "2019-04-20", -21.35, -1.35)
+    # Not counted: an order nobody paid, and one paid a year before the window (its refund in the window IS counted).
+    run(server.db.event_photo_orders.insert_one({"id": str(uuid.uuid4()), "event_id": trunk["id"], "status": "ordered", "paid_at": None, "tag": TAG}))
+    old = _photo_order("event_photo_orders", "event_id", trunk["id"], paid_at="2018-04-01T15:00:00+00:00")
+    _register(old["pos_sale_id"], "2019-04-02", -10.68, -0.68)
+
+    r = _report()
+    assert r["event_photos"]["counts"] == {"orders": 3, "waiting_photos": 1, "to_send": 1, "sent": 1, "refunded": 1, "prints_pending": 1}
+    assert r["event_photos"]["by_event"] == [
+        {"kind": "Event", "name": f"{TAG} Trunk or Treat", "date": "2019-04-13", "orders": 1, "sent": 0, "income": -10.0},
+        {"kind": "Photo Special", "name": f"{TAG} Santa Paws", "date": "2019-03-16", "orders": 2, "sent": 1, "income": 90.0},
+    ]
+    # Before sales tax: 30 + 60 + 20 taken; 20 + 10 given back. Tax 2.03 + 4.05 + 1.35, less 1.35 and 0.68 given back = 5.40,
+    # shown on its own and not counted as income.
+    assert r["money"]["events"] == {"taken": 110.0, "given_back": 30.0, "net": 80.0, "sales_tax": 5.4}
+    assert round(r["money"]["income"] - before["money"]["income"], 2) == 80.0, "in the one photography total"
+    months = {m["month"]: m for m in r["by_month"]}
+    assert (months["2019-03"]["event_income"], months["2019-04"]["event_income"]) == (90.0, -10.0)
+    assert months["2019-03"]["income"] == round(months["2019-03"]["fee_income"] + months["2019-03"]["pixieset_income"] + 90.0, 2)
+
+    # Someone who may not see money still sees the orders, with no money in them.
+    plain = run(server.admin_photo_report(START, END, SHOOTER))
+    assert plain["event_photos"]["counts"] == r["event_photos"]["counts"]
+    assert all("income" not in row for row in plain["event_photos"]["by_event"])

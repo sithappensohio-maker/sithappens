@@ -44,6 +44,15 @@ export function reportCsv(report) {
     line("Galleries"),
     line("Delivered", g.delivered), line("On time", g.on_time), line("Late", g.late), line("Still waiting", g.waiting),
     line("Overdue", g.overdue), line("Average days from session to gallery", g.average_days ?? ""), ""];
+  const ev = report.event_photos;
+  if (ev) {
+    const c = ev.counts;
+    out.push(line("Event photos (Photo Specials and events; orders paid in this period)"),
+      line("Orders paid", c.orders), line("Waiting for photos", c.waiting_photos), line("Photos not sent yet", c.to_send),
+      line("Photos sent", c.sent), line("Prints to finish", c.prints_pending), line("Refunded", c.refunded),
+      line("Event", "Kind", "Date", "Orders", "Sent", ...(m ? ["Income"] : [])),
+      ...ev.by_event.map((x) => line(x.name, x.kind, x.date, x.orders, x.sent, ...(m ? [amount(x.income)] : []))), "");
+  }
   if (m) {
     out.push(line("Money (counted on the day it was paid)"),
       line("Total photography income", amount(m.income)),
@@ -57,13 +66,15 @@ export function reportCsv(report) {
       line("Gallery sales tax (recorded only, not counted)", amount(m.pixieset.sales_tax)),
       line("Gallery lab and shipping costs", amount(m.pixieset.costs)), line("Gallery site and processing fees", amount(m.pixieset.fees)),
       line("Gallery net proceeds", amount(m.pixieset.net_proceeds)), line("Paid out by the gallery site", amount(m.pixieset.paid_out)),
-      line("Awaiting payout", amount(m.pixieset.awaiting_payout)), "");
+      line("Awaiting payout", amount(m.pixieset.awaiting_payout)),
+      ...(m.events ? [line("Event photos taken (before tax)", amount(m.events.taken)), line("Event photos given back", amount(m.events.given_back)),
+        line("Event photos kept", amount(m.events.net)), line("Event photos sales tax collected (not income)", amount(m.events.sales_tax))] : []), "");
   }
   out.push(line("By session type"), line("Session type", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees"] : [])),
     ...report.by_type.map((t) => line(t.name, t.sessions, t.photographed, t.canceled, t.no_show, ...(m ? [amount(t.fee_income)] : []))), "",
-    line("By month"), line("Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Gallery sales income", "Total"] : [])),
+    line("By month"), line("Month", "Sessions", "Photographed", "Cancelled", "No-shows", ...(m ? ["Session fees", "Gallery sales income", "Event photos", "Total"] : [])),
     ...report.by_month.map((r) => line(r.month, r.sessions, r.photographed, r.canceled, r.no_show,
-      ...(m ? [amount(r.fee_income), amount(r.pixieset_income), amount(r.income)] : []))));
+      ...(m ? [amount(r.fee_income), amount(r.pixieset_income), amount(r.event_income || 0), amount(r.income)] : []))));
   const check = report.to_check;
   if (check) {
     out.push("", line("Galleries delivered with no gallery order recorded"), line("Delivered", "Customer", "Pets", "Session date", "Gallery"),
