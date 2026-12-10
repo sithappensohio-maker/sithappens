@@ -107,6 +107,65 @@ WEEKDAY_KEYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturda
 MAX_RANGE_DAYS = 400
 
 
+def day_window(sp: dict, day: str):
+    """(open_min, close_min) for one calendar date, or None if closed.
+
+    Hours come from the weekday rules when a special has them, so one
+    special can run 4-7pm on weekdays and 7am-7pm at weekends. A special
+    with no weekday rules falls back to its single global window, which is
+    how every special created before this existed keeps working.
+    """
+    try:
+        the_date = date.fromisoformat(day)
+    except Exception:
+        return None
+    if day in (sp.get("closed_dates") or []):
+        return None
+
+    hours = sp.get("day_hours") or {}
+    if hours:
+        row = hours.get(WEEKDAY_KEYS[the_date.weekday()]) or {}
+        if row.get("closed"):
+            return None
+        start, end = _hhmm_to_min(row.get("open") or ""), _hhmm_to_min(row.get("close") or "")
+    else:
+        start, end = _hhmm_to_min(sp.get("start_time") or ""), _hhmm_to_min(sp.get("end_time") or "")
+    if start is None or end is None or end <= start:
+        return None
+    return start, end
+
+
+def special_dates(sp: dict) -> List[str]:
+    """Every date this special actually runs, in order.
+
+    Explicit `dates` win when present — that is the one-off two-day event.
+    Otherwise the range is expanded and each day kept only if its weekday
+    is open and it is not individually closed, so the owner configures a
+    six-week promotion once instead of typing out forty-six dates.
+    """
+    explicit = [d for d in (sp.get("dates") or []) if d]
+    if explicit:
+        return [d for d in sorted(set(explicit)) if day_window(sp, d)]
+
+    start_raw, end_raw = sp.get("start_date"), sp.get("end_date")
+    if not start_raw or not end_raw:
+        return []
+    try:
+        start, end = date.fromisoformat(start_raw), date.fromisoformat(end_raw)
+    except Exception:
+        return []
+    if end < start:
+        return []
+    out, cursor, guard = [], start, 0
+    while cursor <= end and guard < MAX_RANGE_DAYS:
+        iso = cursor.isoformat()
+        if day_window(sp, iso):
+            out.append(iso)
+        cursor += timedelta(days=1)
+        guard += 1
+    return out
+
+
 class DayHours(BaseModel):
     """One weekday's window, in the same shape as Settings -> service_hours."""
 
@@ -230,9 +289,9 @@ def register_photo_special_routes(
         times is still ahead."""
         dur = int(sp.get("slot_minutes") or 15)
         out = []
-        for d in _upcoming(_special_dates(sp)):
+        for d in _upcoming(special_dates(sp)):
             if d == _today():
-                window = _day_window(sp, d)
+                window = day_window(sp, d)
                 if not window or dur <= 0:
                     continue
                 starts = [t for t in range(window[0], window[1], dur) if t + dur <= window[1]]
@@ -276,63 +335,6 @@ def register_photo_special_routes(
         await db.services.insert_one(dict(svc))
         svc.pop("_id", None)
         return svc
-
-    def _day_window(sp: dict, day: str):
-        """(open_min, close_min) for one calendar date, or None if closed.
-
-        Hours come from the weekday rules when a special has them, so one
-        special can run 4-7pm on weekdays and 7am-7pm at weekends. A special
-        with no weekday rules falls back to its single global window, which is
-        how every special created before this existed keeps working.
-        """
-        try:
-            the_date = date.fromisoformat(day)
-        except Exception:
-            return None
-        if day in (sp.get("closed_dates") or []):
-            return None
-
-        hours = sp.get("day_hours") or {}
-        if hours:
-            row = hours.get(WEEKDAY_KEYS[the_date.weekday()]) or {}
-            if row.get("closed"):
-                return None
-            start, end = _hhmm_to_min(row.get("open") or ""), _hhmm_to_min(row.get("close") or "")
-        else:
-            start, end = _hhmm_to_min(sp.get("start_time") or ""), _hhmm_to_min(sp.get("end_time") or "")
-        if start is None or end is None or end <= start:
-            return None
-        return start, end
-
-    def _special_dates(sp: dict) -> List[str]:
-        """Every date this special actually runs, in order.
-
-        Explicit `dates` win when present — that is the one-off two-day event.
-        Otherwise the range is expanded and each day kept only if its weekday
-        is open and it is not individually closed, so the owner configures a
-        six-week promotion once instead of typing out forty-six dates.
-        """
-        explicit = [d for d in (sp.get("dates") or []) if d]
-        if explicit:
-            return [d for d in sorted(set(explicit)) if _day_window(sp, d)]
-
-        start_raw, end_raw = sp.get("start_date"), sp.get("end_date")
-        if not start_raw or not end_raw:
-            return []
-        try:
-            start, end = date.fromisoformat(start_raw), date.fromisoformat(end_raw)
-        except Exception:
-            return []
-        if end < start:
-            return []
-        out, cursor, guard = [], start, 0
-        while cursor <= end and guard < MAX_RANGE_DAYS:
-            iso = cursor.isoformat()
-            if _day_window(sp, iso):
-                out.append(iso)
-            cursor += timedelta(days=1)
-            guard += 1
-        return out
 
     def _upcoming(dates: List[str]) -> List[str]:
         """The dates a customer can still book.
@@ -403,9 +405,9 @@ def register_photo_special_routes(
         """
         dur = int(sp.get("slot_minutes") or 15)
         per_slot = int(sp.get("dogs_per_slot") or 1)
-        if day not in _special_dates(sp):
+        if day not in special_dates(sp):
             return {"date": day, "slot_minutes": dur, "closed": True, "slots": []}
-        window = _day_window(sp, day)
+        window = day_window(sp, day)
         if not window or dur <= 0:
             return {"date": day, "slot_minutes": dur, "closed": True, "slots": []}
         start, end = window
@@ -718,7 +720,7 @@ def register_photo_special_routes(
                 )
 
             day, when = body.date.strip(), body.time.strip()
-            if day and day not in _upcoming(_special_dates(sp)):
+            if day and day not in _upcoming(special_dates(sp)):
                 raise BookingBlocked(409, "That date is no longer available. Please choose another.", code="date_unavailable", action="pick_date")
             if _passed(day, when):
                 raise BookingBlocked(409, "That time has already passed. Please choose a later time.", code="time_in_past", action="pick_time")
@@ -784,7 +786,7 @@ def register_photo_special_routes(
         rows = await db.photo_specials.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
         for sp in rows:
             sp["booked_count"] = await _total_booked(sp["id"])
-            sp["running_dates"] = _special_dates(sp)
+            sp["running_dates"] = special_dates(sp)
         return {"specials": rows}
 
     @api.post("/admin/photo-specials")
@@ -817,7 +819,7 @@ def register_photo_special_routes(
         """
         day = (date or "").strip() or _today()
         candidates = await db.photo_specials.find({}, {"_id": 0}).to_list(200)
-        running = {sp["id"]: _special_dates(sp) for sp in candidates}
+        running = {sp["id"]: special_dates(sp) for sp in candidates}
         specials = [sp for sp in candidates if day in running[sp["id"]]]
 
         def _sells(sp: dict) -> dict:
@@ -936,7 +938,7 @@ def register_photo_special_routes(
             {"_id": 0, "id": 1, "email": 1, "phone": 1},
         ).to_list(3000)}
         return {
-            "special": {**sp, "dates": _special_dates(sp)},
+            "special": {**sp, "dates": special_dates(sp)},
             "stats": await _stats(special_id),
             "reservations": [{**_reservation_row(b, dogs.get(b.get("dog_id"))), "photo_orders": by_booking.get(b.get("id"), []),
                               "client_email": (contacts.get(b.get("client_id")) or {}).get("email") or "",
@@ -1069,5 +1071,5 @@ def register_photo_special_routes(
         "admin_photo_specials_today": admin_photo_specials_today,
         "portrait_service": _portrait_service,
         "photo_special_availability": _availability,
-        "photo_special_dates": _special_dates,
+        "photo_special_dates": special_dates,
     }
