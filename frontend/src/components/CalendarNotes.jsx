@@ -4,13 +4,14 @@ import { api, formatErr } from "../lib/api";
 import { useConfirm } from "../lib/useConfirm";
 
 /* Things on the Schedule calendar that aren't bookings: closed days, events,
- * bills, pay days and the owner's own reminders (GET /admin/calendar/notes). This
+ * Photo Specials, bills, pay days and the owner's own reminders (GET /admin/calendar/notes). This
  * file turns them into calendar cards, lists them in the Day Roster, and
  * holds the form for adding a reminder that can repeat. */
 
 export const NOTE_KINDS = {
   closed: { color: "#f87171", icon: "fa-ban", label: "Closed" },
   event: { color: "#fb923c", icon: "fa-calendar-day", label: "Event" },
+  photo_special: { color: "#f472b6", icon: "fa-camera-retro", label: "Photo Special" },
   bill: { color: "#facc15", icon: "fa-file-invoice-dollar", label: "Bill" },
   payday: { color: "#34d399", icon: "fa-money-check-dollar", label: "Pay day" },
   reminder: { color: "#f8fafc", icon: "fa-bell", label: "Reminder" },
@@ -82,6 +83,7 @@ export function DayNotes({ items, onEditReminder }) {
                 {item.kind === "closed" && "The business is closed. Change closed days in Settings → Hours."}
                 {item.kind === "bill" && `${item.overdue ? "Overdue. " : ""}${item.payee ? `Paid to ${item.payee}. ` : ""}Mark it paid in Finance → Bills.`}
                 {item.kind === "event" && [item.when, item.location, "Manage it in Schedule → Events."].filter(Boolean).join(" · ")}
+                {item.kind === "photo_special" && [item.when, item.location, "Manage it in Schedule → Photo Specials."].filter(Boolean).join(" · ")}
                 {item.kind === "payday" && "See what each person is owed in Finance."}
                 {item.kind === "reminder" && [repeatText(item.repeat, item.date), item.notes].filter(Boolean).join(" · ")}
               </p>

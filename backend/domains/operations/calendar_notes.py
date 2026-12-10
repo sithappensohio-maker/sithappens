@@ -2,7 +2,9 @@
 
 One feed (GET /admin/calendar/notes) lists, for the days the calendar shows:
 the days the business is closed (Settings -> Hours `closed_dates`), events
-(Schedule -> Events) on every day they cover, bills on their due dates, pay
+(Schedule -> Events) on every day they cover, Photo Specials on every day they
+run (their reservations are ordinary bookings, so those are already on the
+calendar), bills on their due dates, pay
 days, and the owner's own reminders. Bills and pay days are listed only for an
 account that can see finance reports.
 
@@ -20,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from domains.backup import deletion_log
 from domains.finance.bills import next_due_after
+from domains.photo_specials.routes import day_window, special_dates
 from domains.staff.payday import CADENCE_DAYS, SETTINGS_ID as PAYROLL_SCHEDULE_ID, _schedule
 
 MAX_WINDOW_DAYS = 800
@@ -90,6 +93,11 @@ def _clock(when: datetime) -> str:
     return f"{when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}"
 
 
+def _minutes_clock(total: int) -> str:
+    h, m = divmod(total, 60)
+    return f"{h % 12 or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
+
+
 def make_calendar_notes_domain(*, api, db, business_today, now_iso, require_admin, perms_for, get_settings, bills_view,
                                business_tz):
     class ReminderIn(BaseModel):
@@ -146,6 +154,28 @@ def make_calendar_notes_domain(*, api, db, business_today, now_iso, require_admi
                 d += timedelta(days=1)
         return out
 
+    async def _specials(start: date, end: date) -> List[dict]:
+        """Every Photo Special (published or still a draft) on each day it
+        runs, by the same day rules its booking page uses: weekday hours,
+        closed days and one-off date lists all count."""
+        out = []
+        first, last = start.isoformat(), end.isoformat()
+        async for sp in db.photo_specials.find({}, {"_id": 0}):
+            if not sp.get("id"):
+                continue
+            try:
+                days = [d for d in special_dates(sp) if first <= d <= last]
+            except Exception:   # a damaged row never takes the calendar down
+                continue
+            for d in days:
+                window = day_window(sp, d)
+                out.append({"id": f"photo_special:{sp['id']}:{d}", "kind": "photo_special", "date": d,
+                            "title": (sp.get("name") or "Photo Special") + ("" if sp.get("published") else " (draft)"),
+                            "photo_special_id": sp["id"], "published": bool(sp.get("published")),
+                            "when": f"{_minutes_clock(window[0])} – {_minutes_clock(window[1])}" if window else "",
+                            "location": sp.get("location_name") or ""})
+        return out
+
     async def _bills(start: date, end: date, today: date) -> List[dict]:
         out = []
         for b in await bills_view():
@@ -199,7 +229,8 @@ def make_calendar_notes_domain(*, api, db, business_today, now_iso, require_admi
         if end < start or (end - start).days > MAX_WINDOW_DAYS:
             raise HTTPException(status_code=422, detail="Pick a shorter stretch of the calendar.")
         money = bool(perms_for(user).get("finance_reports"))
-        items = await _closed(start, end) + await _events(start, end) + await _reminders(start, end)
+        items = (await _closed(start, end) + await _events(start, end) + await _specials(start, end)
+                 + await _reminders(start, end))
         if money:
             items += await _bills(start, end, today) + await _paydays(start, end)
         return {"items": sorted(items, key=lambda i: (i["date"], i["kind"], i["title"])), "shows_money": money}

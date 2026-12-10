@@ -46,7 +46,7 @@ function isMobile() {
 // A dog that is checked in (here now) — the same yellow the server gives its card.
 export const CHECKED_IN_COLOR = "#facc15";
 function dotColorFor(eventLike) {
-  const note = eventLike?.extendedProps?.note;   // a closed day, event, bill, pay day or reminder
+  const note = eventLike?.extendedProps?.note;   // a closed day, event, Photo Special, bill, pay day or reminder
   if (note) return (NOTE_KINDS[note.kind] || NOTE_KINDS.reminder).color;
   const t = (eventLike?.service_type || eventLike?.extendedProps?.service_type || "").toLowerCase();
   if (t === "daycare") return "#8cc63f";       // shPrimary

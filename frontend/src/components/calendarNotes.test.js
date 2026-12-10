@@ -1,4 +1,4 @@
-/* Calendar notes: the cards for closed days, events, bills, pay days and reminders,
+/* Calendar notes: the cards for closed days, events, Photo Specials, bills, pay days and reminders,
  * the Day Roster list, and the reminders form. Mounted, not source-pinned.
  */
 import { act } from "react";
@@ -20,6 +20,7 @@ const CINTAS = { id: "r1", title: "Cintas delivery", date: "2027-01-12", repeat:
 const NOTES = [
   { id: "closed:2027-01-01", kind: "closed", date: "2027-01-01", title: "Closed" },
   { id: "event:e1:2027-01-01", kind: "event", date: "2027-01-01", title: "Howl-o-ween (draft)", event_id: "e1", when: "Starts 7:00 PM", location: "The Barn" },
+  { id: "photo_special:p1:2027-01-01", kind: "photo_special", date: "2027-01-01", title: "Santa Paws", photo_special_id: "p1", when: "4:00 PM – 7:00 PM", location: "Studio" },
   { id: "bill:b1:2027-01-01", kind: "bill", date: "2027-01-01", title: "Bill: Rent", amount: 450, payee: "Keith", overdue: false },
   { id: "payday:2027-01-08", kind: "payday", date: "2027-01-08", title: "Pay day" },
   { id: "reminder:r1:2027-01-12", kind: "reminder", date: "2027-01-12", title: "Cintas delivery", notes: "back door", reminder_id: "r1", repeat: "monthly_weekday" },
@@ -52,10 +53,10 @@ const mount = async (open) => {
 
 test("notes become all-day cards that can't be dragged and carry the note", () => {
   const cards = noteEvents(NOTES);
-  expect(cards.map((c) => c.title)).toEqual(["Closed", "Howl-o-ween (draft)", "Bill: Rent $450.00", "Pay day", "Cintas delivery"]);
+  expect(cards.map((c) => c.title)).toEqual(["Closed", "Howl-o-ween (draft)", "Santa Paws", "Bill: Rent $450.00", "Pay day", "Cintas delivery"]);
   expect(cards.every((c) => c.allDay === true && c.editable === false && c.id.startsWith("note:"))).toBe(true);
-  expect(cards[2].extendedProps.note.kind).toBe("bill");
-  expect(new Set(cards.map((c) => c.borderColor)).size).toBe(5);   // each kind has its own colour
+  expect(cards[3].extendedProps.note.kind).toBe("bill");
+  expect(new Set(cards.map((c) => c.borderColor)).size).toBe(6);   // each kind has its own colour
   expect(noteEvents(undefined)).toEqual([]);
 });
 
@@ -72,6 +73,7 @@ test("the day roster lists the day's notes and only a reminder can be edited", a
   const edit = jest.fn();
   await act(async () => { root.render(<DayNotes items={NOTES} onEditReminder={edit} />); });
   expect(byTestId("day-note-closed").textContent).toContain("Settings → Hours");
+  expect(byTestId("day-note-photo_special").textContent).toContain("Santa Paws4:00 PM – 7:00 PM · Studio · Manage it in Schedule → Photo Specials.");
   expect(byTestId("day-note-event").textContent).toContain("Howl-o-ween (draft)Starts 7:00 PM · The Barn · Manage it in Schedule → Events.");
   expect(byTestId("day-note-bill").textContent).toContain("Bill: Rent $450.00");
   expect(byTestId("day-note-bill").textContent).toContain("Paid to Keith");
