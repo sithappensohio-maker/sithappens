@@ -32,6 +32,7 @@ def teardown_module():
         run(server.db.settings.insert_one(_saved["payroll"]))
     run(server.db.bills.delete_many({"name": {"$regex": f"^{TAG}"}}))
     run(server.db.calendar_reminders.delete_many({"title": {"$regex": f"^{TAG}"}}))
+    run(server.db.events.delete_many({"name": {"$regex": f"^{TAG}"}}))
     run(server.db.users.delete_many({"tag": TAG}))
 
 
@@ -136,6 +137,37 @@ def test_an_admin_without_finance_access_sees_no_bills_or_pay_days():
     assert body["shows_money"] is False
     assert {i["kind"] for i in body["items"]} <= {"closed", "reminder"}
     assert ("2031-07-04", "Closed") in _mine(body, "closed")
+
+
+def _event(name, start_at, end_at, published=True):
+    ev = {"id": f"{TAG}-{uuid.uuid4().hex[:8]}", "name": name, "slug": f"tcn-{uuid.uuid4().hex[:8]}",
+          "start_at": start_at, "end_at": end_at, "published": published, "location_name": "The Barn"}
+    run(server.db.events.insert_one(dict(ev)))
+    return ev
+
+
+def test_events_are_on_the_calendar_every_day_they_cover_in_ohio_time():
+    # 7 PM on Friday May 14 in Ohio is May 15 in UTC; it ends 4 PM Sunday the 16th.
+    ev = _event(f"{TAG} Howl-o-ween", "2032-05-14T23:00:00Z", "2032-05-16T20:00:00Z", published=False)
+    desk = _user(staff_role="front_desk")   # no finance access: events are still shown
+    items = [i for i in _notes(desk, "2032-05-01", "2032-05-31")["items"] if i.get("event_id") == ev["id"]]
+    assert [(i["date"], i["kind"], i["title"], i["when"]) for i in items] == [
+        ("2032-05-14", "event", f"{TAG} Howl-o-ween (draft)", "Starts 7:00 PM"),
+        ("2032-05-15", "event", f"{TAG} Howl-o-ween (draft)", ""),
+        ("2032-05-16", "event", f"{TAG} Howl-o-ween (draft)", "Ends 4:00 PM"),
+    ]
+    assert items[0]["location"] == "The Barn" and items[0]["published"] is False
+    # Only the days inside the window the calendar asked for.
+    clipped = [i["date"] for i in _notes(desk, "2032-05-15", "2032-05-31")["items"] if i.get("event_id") == ev["id"]]
+    assert clipped == ["2032-05-15", "2032-05-16"]
+
+
+def test_a_one_day_event_with_no_end_is_on_its_start_day_and_bad_rows_are_skipped():
+    ev = _event(f"{TAG} Pup Picnic", "2032-06-05T14:30:00Z", None)
+    run(server.db.events.insert_one({"id": f"{TAG}-broken", "name": f"{TAG} broken", "start_at": "not a date"}))
+    items = [i for i in _notes(_user(), "2032-06-01", "2032-06-30")["items"] if i["kind"] == "event" and TAG in i["title"]]
+    assert [(i["date"], i["title"], i["when"]) for i in items] == [("2032-06-05", f"{TAG} Pup Picnic", "Starts 10:30 AM")]
+    assert items[0]["event_id"] == ev["id"]
 
 
 def test_a_reminder_can_be_edited_and_deleted():
