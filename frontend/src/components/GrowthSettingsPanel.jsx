@@ -16,7 +16,7 @@ const BLOCKS = [
   { key: "inquiry_followup", title: "Inquiry follow-up",
     body: "Someone filled in “Tell us about your dog” but hasn't booked anything. They get one friendly email inviting them to a free Meet & Greet." },
   { key: "event_followup", title: "Event & Photo Special follow-up",
-    body: "New faces who came to an event or a Photo Special and aren't clients yet get one thank-you email inviting them back. Event guests only get it if they ticked “keep me posted”." },
+    body: "New faces who came to an event or a Photo Special and aren't clients yet get one thank-you email inviting them back. Event guests only get it if they ticked “I’d like to hear about future events” when they signed up." },
 ];
 
 export function mergeGrowth(stored) {

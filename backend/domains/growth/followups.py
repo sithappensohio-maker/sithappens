@@ -124,9 +124,146 @@ async def run_inquiry_followup_job(db, *, now: Optional[datetime] = None) -> Dic
     return {"queued": queued, "skipped": skipped}
 
 
+# ---------------------------------------------------------------------------
+# EVENT / PHOTO SPECIAL FOLLOW-UP — new faces who came, a couple of days later.
+#
+# Events: a registration carries `marketing_consent` (the "keep me posted"
+# tick). Only people who ticked it, are not clients (no client_id, and no
+# live client with that email), and actually came (checked in — or, when
+# staff did not use check-in at that event at all, everyone registered).
+#
+# Photo Specials: reserving creates a `walk_in` client. Only reservations
+# that really came (the special's own rule: checked in, checked out, or a
+# photo order taken), whose family is still walk-in only with nothing else
+# ever booked, and who have not unsubscribed.
+# ---------------------------------------------------------------------------
+
+PHOTO_ACTIVE = ("pending", "approved", "completed")
+
+
+async def _live_client_with_email(db, email: str) -> Optional[dict]:
+    import re
+    e = (email or "").strip()
+    if not e:
+        return None
+    return await db.clients.find_one(
+        {"email": {"$regex": f"^{re.escape(e)}$", "$options": "i"}, "deleted_at": LIVE},
+        {"_id": 0, "id": 1, "client_status": 1, "marketing_email_opt_out": 1})
+
+
+async def _only_photo_special_bookings(db, client_id: str) -> bool:
+    """A walk-in family that has never booked anything but Photo Specials."""
+    return not await db.bookings.find_one(
+        {"client_id": client_id, "photo_special_id": {"$in": [None, ""]},
+         "status": {"$nin": ["cancelled", "rejected"]}}, {"_id": 1})
+
+
+async def event_guest_still_wanted(db, email: str) -> bool:
+    if await email_opted_out(db, email):
+        return False
+    return await _live_client_with_email(db, email) is None   # became a client meanwhile: not a new face
+
+
+async def photo_guest_still_wanted(db, client_id: str) -> bool:
+    c = await db.clients.find_one({"id": client_id}, {"_id": 0})
+    if not c or c.get("deleted_at") or c.get("marketing_email_opt_out") or c.get("client_status") != "walk_in":
+        return False
+    if await email_opted_out(db, c.get("email")):
+        return False
+    return await _only_photo_special_bookings(db, client_id)
+
+
+def _event_end(ev: dict) -> Optional[datetime]:
+    return _parse(ev.get("end_at") or ev.get("start_at"))
+
+
+async def run_event_followup_job(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+    settings = await db.settings.find_one({"id": "global"}, {"_id": 0}) or {}
+    cfg = growth_settings(settings)["event_followup"]
+    if not cfg["enabled"]:
+        return {"queued": 0, "skipped": 0, "disabled": True}
+    now = now or datetime.now(timezone.utc)
+    meet_greet = bool((settings.get("meet_greet") or {}).get("enabled", True))
+    base = public_url()
+    queued = skipped = 0
+    seen: set = set()   # one email per address per run, however many events they came to
+
+    async def _send(*, email, first, dog, event_name, key, meta, client_id) -> bool:
+        return await email_service.queue_growth_followup(
+            to_email=email, kind="event", first_name=first or "there", dog_name=dog or "",
+            event_name=event_name or "", offer_line=cfg["offer_line"], meet_greet=meet_greet, base_url=base,
+            unsubscribe=unsubscribe_url(client_id or "", email), key=key, meta=meta)
+
+    # Events
+    async for ev in db.events.find({}, {"_id": 0}):
+        if not in_window(_event_end(ev), now, cfg["days_after"]):
+            continue
+        regs = [r async for r in db.event_registrations.find(
+            {"event_id": ev.get("id"), "status": {"$ne": "cancelled"}}, {"_id": 0})]
+        used_check_in = any(r.get("checked_in") for r in regs)
+        for r in regs:
+            email = (r.get("email") or "").strip().lower()
+            if not email or email in seen or not r.get("marketing_consent") or r.get("client_id"):
+                continue
+            if used_check_in and not r.get("checked_in"):
+                continue
+            key = f"growth:event_followup:{ev.get('id')}:{email}"
+            if await _already(db, key) or not await event_guest_still_wanted(db, email):
+                skipped += 1
+                continue
+            dogs = r.get("dogs") or []
+            ok = await _send(email=email, first=(r.get("primary_contact") or "").split(" ")[0],
+                             dog=(dogs[0] or {}).get("name") if dogs else "", event_name=ev.get("name"),
+                             key=key, client_id="",
+                             meta={"kind": "growth_followup", "reason": "event", "email": email,
+                                   "event_id": ev.get("id")})
+            seen.add(email)
+            queued += 1 if ok else 0
+            skipped += 0 if ok else 1
+
+    # Photo Specials — the reservation's own day is the "event" day (Ohio dates).
+    first_day = (now - timedelta(days=cfg["days_after"] + CATCHUP_DAYS)).date().isoformat()
+    last_day = (now - timedelta(days=cfg["days_after"])).date().isoformat()
+    names: Dict[str, str] = {}
+    ordered: Dict[str, set] = {}
+    async for b in db.bookings.find(
+            {"photo_special_id": {"$nin": [None, ""]}, "date": {"$gte": first_day, "$lte": last_day},
+             "status": {"$in": list(PHOTO_ACTIVE)}}, {"_id": 0}):
+        sid = b["photo_special_id"]
+        if sid not in ordered:
+            ordered[sid] = {o["booking_id"] async for o in db.photo_special_orders.find(
+                {"photo_special_id": sid, "booking_id": {"$type": "string"}}, {"_id": 0, "booking_id": 1})}
+            sp = await db.photo_specials.find_one({"id": sid}, {"_id": 0, "name": 1})
+            names[sid] = (sp or {}).get("name") or ""
+        came = not b.get("no_show") and bool(b.get("checked_in_at") or b.get("status") == "completed"
+                                                 or b.get("id") in ordered[sid])
+        if not came or not b.get("client_id"):
+            continue
+        c = await db.clients.find_one({"id": b["client_id"]}, {"_id": 0, "email": 1, "name": 1})
+        email = ((c or {}).get("email") or "").strip().lower()
+        if not email or email in seen:
+            continue
+        key = f"growth:photo_followup:{sid}:{b['client_id']}"
+        if await _already(db, key) or not await photo_guest_still_wanted(db, b["client_id"]):
+            skipped += 1
+            continue
+        ok = await _send(email=email, first=((c or {}).get("name") or "").split(" ")[0], dog=b.get("dog_name"),
+                         event_name=names[sid], key=key, client_id=b["client_id"],
+                         meta={"kind": "growth_followup", "reason": "photo_special", "client_id": b["client_id"],
+                               "photo_special_id": sid})
+        seen.add(email)
+        queued += 1 if ok else 0
+        skipped += 0 if ok else 1
+    return {"queued": queued, "skipped": skipped}
+
+
 async def still_wanted(db, meta: dict) -> bool:
     """Dispatch for email_service's last-moment check."""
     reason = meta.get("reason")
     if reason == "inquiry":
         return await inquiry_still_wanted(db, meta.get("inquiry_id"))
+    if reason == "event":
+        return await event_guest_still_wanted(db, meta.get("email"))
+    if reason == "photo_special":
+        return await photo_guest_still_wanted(db, meta.get("client_id"))
     return True

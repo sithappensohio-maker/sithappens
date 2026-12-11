@@ -982,6 +982,11 @@ async def maybe_run_daily(db, *, min_hour: int | None = None) -> dict | None:
             results["growth_inquiry_followup"] = await growth_followups.run_inquiry_followup_job(db)
         except Exception as e:
             logger.error("growth inquiry follow-up failed: %s", e)
+        try:   # ...and to new faces who came to an event or a Photo Special
+            from domains.growth import followups as growth_followups
+            results["growth_event_followup"] = await growth_followups.run_event_followup_job(db)
+        except Exception as e:
+            logger.error("growth event follow-up failed: %s", e)
         plan = daily_plan(_today_local())
         if plan["trainer_monday_digest"]:
             results["trainer_monday_digest"] = await run_trainer_monday_digest_job(db)

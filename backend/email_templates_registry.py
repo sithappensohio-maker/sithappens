@@ -517,7 +517,7 @@ EMAIL_TEMPLATES = [
     {
         "slug": "growth_event_followup",
         "name": "Event / Photo Special Follow-up (new faces)",
-        "description": "Sent once, a few days after an event or Photo Special, to people who came and are not clients yet (events: only if they ticked 'keep me posted'). Marketing email with an Unsubscribe link. Switch and timing: Settings → Growth.",
+        "description": "Sent once, a few days after an event or Photo Special, to people who came and are not clients yet (events: only if they ticked 'I would like to hear about future events'). Marketing email with an Unsubscribe link. Switch and timing: Settings → Growth.",
         "category": "client",
         "audience": "client",
         "default_subject": "",
