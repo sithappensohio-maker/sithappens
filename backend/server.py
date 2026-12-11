@@ -11619,6 +11619,10 @@ async def save_settings(body: SettingsIn, _: dict = Depends(require_admin_and_pe
     # ("staff_role_permissions.manager"), so no such key is taken either.
     update = {k: v for k, v in update.items()
               if k != "staff_role_permissions" and "." not in k and not k.startswith("$")}
+    if "growth" in update:
+        # Settings → Growth: only the known switches, days clamped, offer trimmed.
+        from domains.growth.settings import growth_settings
+        update["growth"] = growth_settings({"growth": update["growth"] if isinstance(update["growth"], dict) else {}})
     if "kennels" in update:
         # One kennel list, the Kennel Board's. A screen that still saves `kennels` here
         # edits that list; the old top-level copy is never written again.
@@ -30777,6 +30781,7 @@ BACKUP_COLLECTIONS = [
     "bulk_email_templates", "bulk_email_history", "bulk_email_deliveries",
     "help_requests",
     "announcements", "announcement_reads", "announcement_broadcasts",
+    "email_optouts",   # non-clients who unsubscribed (domains/growth) — must survive a restore
     "review_requests",
     "training_tips",
     "program_enrollments", "training_session_log",
@@ -59662,6 +59667,13 @@ async def marketing_email_unsubscribe(token: str):
         return HTMLResponse("<h2>That unsubscribe link is invalid.</h2>", status_code=400)
     cid = payload.get("sub")
     email = (payload.get("email") or "").lower()
+    if not cid:
+        # Someone who was never a client (an event guest's follow-up): the
+        # opt-out is kept against the address itself (domains/growth).
+        if not email:
+            return HTMLResponse("<h2>That unsubscribe link is invalid.</h2>", status_code=400)
+        await db.email_optouts.update_one({"email": email}, {"$setOnInsert": {"email": email, "at": now_iso(), "source": "unsubscribe_link"}}, upsert=True)
+        return HTMLResponse("<html><body style='font-family:sans-serif;padding:32px'><h2>You're unsubscribed from marketing emails.</h2><p>We won't send you any more.</p></body></html>")
     client = await db.clients.find_one({"id": cid}, {"_id": 0, "email": 1})
     if not client or (client.get("email") or "").lower() != email:
         return HTMLResponse("<h2>That unsubscribe link no longer matches an account.</h2>", status_code=404)

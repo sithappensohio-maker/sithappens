@@ -248,8 +248,32 @@ def register_public_site_routes(
                 raise HTTPException(status_code=400, detail="Unknown status.")
             q["status"] = status
         rows = await db.inquiries.find(q, {"_id": 0, "source_ip": 0}).sort("created_at", -1).to_list(2000)
+        await _mark_booked(rows)
         counts = {s: await db.inquiries.count_documents({"status": s}) for s in INQUIRY_STATUSES}
+        counts["never_booked"] = sum(1 for r in rows if not r.get("booked_at") and r.get("status") != "closed")
         return {"items": rows, "counts": counts, "labels": _inquiry_labels()}
+
+    async def _mark_booked(rows: List[dict]) -> None:
+        """Did each person book anything (a Meet & Greet counts) after reaching out?
+        `booked_at` = their first such booking; `followup_sent_at` = when the
+        automatic follow-up (domains/growth) actually went. One query each."""
+        ids = list({r.get("client_id") for r in rows if r.get("client_id")})
+        first: Dict[str, List[str]] = {}
+        if ids:
+            oldest = min((str(r.get("created_at") or "") for r in rows), default="")
+            async for b in db.bookings.find(
+                    {"client_id": {"$in": ids}, "created_at": {"$gte": oldest},
+                     "status": {"$nin": ["cancelled", "rejected"]}},
+                    {"_id": 0, "client_id": 1, "created_at": 1}):
+                first.setdefault(b["client_id"], []).append(str(b.get("created_at") or ""))
+        keys = [f"growth:inquiry_followup:{r.get('id')}" for r in rows]
+        sent = {n["key"]: n.get("sent_at") async for n in db.notification_log.find(
+            {"key": {"$in": keys}}, {"_id": 0, "key": 1, "sent_at": 1})}
+        for r in rows:
+            since = str(r.get("created_at") or "")
+            later = sorted(t for t in first.get(r.get("client_id"), []) if t >= since)
+            r["booked_at"] = later[0] if later else None
+            r["followup_sent_at"] = sent.get(f"growth:inquiry_followup:{r.get('id')}")
 
     @api.patch("/inquiries/{inquiry_id}")
     async def update_inquiry(inquiry_id: str, body: InquiryPatchIn, user: dict = Depends(require_admin_and_permission("clients_edit"))):

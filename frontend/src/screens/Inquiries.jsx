@@ -11,7 +11,19 @@ const STATUS_META = {
   contacted: { label: "Contacted", cls: "bg-shPrimary/15 text-shPrimary", icon: "fa-reply" },
   closed:    { label: "Closed",    cls: "bg-shSurfaceRaised text-shTextMuted", icon: "fa-check" },
 };
-const FILTERS = ["new", "contacted", "closed", "all"];
+const FILTERS = ["new", "contacted", "never_booked", "closed", "all"];
+
+/** Reached out, but nothing booked since (a Meet & Greet counts as booked).
+ *  Closed ones are left out: staff already decided those. */
+export function isNeverBooked(inq) {
+  return !inq.booked_at && inq.status !== "closed";
+}
+
+function filterLabel(f) {
+  if (f === "all") return "All";
+  if (f === "never_booked") return "Never booked";
+  return STATUS_META[f].label;
+}
 
 function fmtReceived(iso) {
   if (!iso) return "—";
@@ -53,6 +65,10 @@ export function InquiryCard({ inq, labels, onStatus, onNotes, onOpenClient, canE
             </span>
             <span className="text-[11px] text-shTextMuted font-bold">Received {fmtReceived(inq.created_at)}</span>
             {inq.client_merged && <span className="text-[10px] font-black uppercase tracking-widest text-shTextMuted">existing client</span>}
+            {inq.booked_at
+              ? <span className="text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded bg-shPrimary/15 text-shPrimary" data-testid={`inquiry-${inq.id}-booked`}><i className="fas fa-calendar-check mr-1"/>Booked {fmtReceived(inq.booked_at).split(" · ")[0]}</span>
+              : <span className="text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded bg-shAccent/10 text-shAccent" data-testid={`inquiry-${inq.id}-not-booked`}>Not booked yet</span>}
+            {inq.followup_sent_at && <span className="text-[10px] font-black uppercase tracking-widest text-shTextMuted" data-testid={`inquiry-${inq.id}-followup`}><i className="fas fa-paper-plane mr-1"/>Follow-up sent {fmtReceived(inq.followup_sent_at).split(" · ")[0]}</span>}
           </div>
           <h3 className="text-[18px] font-black text-shText leading-tight">
             {inq.name} <span className="text-shTextMuted font-bold">/ {inq.dog_name}</span>
@@ -154,7 +170,12 @@ export default function Inquiries({ onOpenClient, can, focusId }) {
     if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" });
   }, [focusId, items, filter]);
 
-  const visible = useMemo(() => (filter === "all" ? items : items.filter((i) => i.status === filter)), [items, filter]);
+  const visible = useMemo(() => {
+    if (filter === "all") return items;
+    if (filter === "never_booked") return items.filter(isNeverBooked);
+    return items.filter((i) => i.status === filter);
+  }, [items, filter]);
+  const neverBooked = useMemo(() => items.filter(isNeverBooked).length, [items]);
 
   const patch = async (inq, body, okMsg) => {
     try {
@@ -174,13 +195,21 @@ export default function Inquiries({ onOpenClient, can, focusId }) {
   return (
     <div className="space-y-5" data-testid="inquiries-screen">
       <PageHero icon="fa-inbox" title="Inquiries" subtitle="Everyone who told us about their dog from the website. Reply, then mark it contacted so it leaves Action Required." />
+      {neverBooked > 0 && filter !== "never_booked" && (
+        <button type="button" onClick={() => setFilter("never_booked")} data-testid="inquiries-never-booked-banner"
+                className="w-full text-left rounded-2xl border border-shAccent/40 bg-shAccent/10 p-3 text-[14px] text-shText">
+          <i className="fas fa-seedling text-shAccent mr-2"/>
+          <strong>{neverBooked}</strong> {neverBooked === 1 ? "person has" : "people have"} reached out but not booked anything yet. Tap to see who.
+          <span className="block text-[12px] text-shTextMuted mt-0.5">The app sends each one a single friendly follow-up a few days later (Settings → Growth).</span>
+        </button>
+      )}
 
       <div className="flex flex-wrap gap-2" data-testid="inquiries-filters">
         {FILTERS.map((f) => (
           <button key={f} type="button" onClick={() => setFilter(f)} data-testid={`inquiries-filter-${f}`} aria-pressed={filter === f}
                   className={`min-h-[40px] px-3 rounded-xl text-[12px] font-black uppercase tracking-widest ${filter === f ? "bg-shPrimary text-bgHeader" : "bg-shSurfaceRaised text-shTextMuted"}`}>
-            {f === "all" ? "All" : STATUS_META[f].label}
-            <span className="ml-1.5 opacity-80">{f === "all" ? items.length : counts[f] ?? 0}</span>
+            {filterLabel(f)}
+            <span className="ml-1.5 opacity-80">{f === "all" ? items.length : f === "never_booked" ? neverBooked : counts[f] ?? 0}</span>
           </button>
         ))}
       </div>
@@ -189,7 +218,9 @@ export default function Inquiries({ onOpenClient, can, focusId }) {
       {loading && !items.length && <p className="text-shTextMuted text-[14px]">Loading…</p>}
       {!loading && visible.length === 0 && (
         <p className="text-shTextMuted text-[14px]" data-testid="inquiries-empty">
-          {filter === "new" ? "No new inquiries. Anything new from the website lands here and in Action Required." : "Nothing here."}
+          {filter === "new" ? "No new inquiries. Anything new from the website lands here and in Action Required."
+            : filter === "never_booked" ? "Everyone who reached out has booked something. Nice."
+            : "Nothing here."}
         </p>
       )}
       <div className="space-y-4">

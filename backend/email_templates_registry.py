@@ -502,6 +502,30 @@ EMAIL_TEMPLATES = [
         "variables": ["first_name", "brand_name"],
     },
     {
+        "slug": "growth_inquiry_followup",
+        "name": "Inquiry Follow-up (never booked)",
+        "description": "Sent once, a few days after someone filled in 'Tell us about your dog' and has not booked anything yet. Marketing email with an Unsubscribe link. Switch and timing: Settings → Growth.",
+        "category": "client",
+        "audience": "client",
+        # Empty on purpose: the built-in wording changes with whether Meet &
+        # Greets are open, so the runtime fallback wins until the owner writes their own.
+        "default_subject": "",
+        "default_title": "",
+        "default_intro_html": "",
+        "variables": ["first_name", "dog_name", "offer_line"],
+    },
+    {
+        "slug": "growth_event_followup",
+        "name": "Event / Photo Special Follow-up (new faces)",
+        "description": "Sent once, a few days after an event or Photo Special, to people who came and are not clients yet (events: only if they ticked 'keep me posted'). Marketing email with an Unsubscribe link. Switch and timing: Settings → Growth.",
+        "category": "client",
+        "audience": "client",
+        "default_subject": "",
+        "default_title": "",
+        "default_intro_html": "",
+        "variables": ["first_name", "dog_name", "event_name", "offer_line"],
+    },
+    {
         "slug": "contact_inquiry_received",
         "name": "Inquiry Received (acknowledgement)",
         "description": "Sent to someone right after they submit the public 'Tell us about your dog' questionnaire.",

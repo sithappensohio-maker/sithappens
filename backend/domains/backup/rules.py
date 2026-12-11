@@ -73,6 +73,7 @@ MERGE_KEYS: Dict[str, Tuple[str, ...]] = {
     "cash_drawer_sessions": ("date",),
     "claim_tokens": ("token",),
     "email_templates": ("slug",),
+    "email_optouts": ("email",),     # domains/growth: one row per unsubscribed address
     "notification_log": ("key",),
     "settings": ("key",),            # the key/value rows; the main row has an id
     "task_dismissals": ("item_id",),
