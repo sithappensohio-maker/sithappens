@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Section, Cta, usePublicDoors, ContactStrip, FinalCta } from "./PublicBits";
-import { usePublicSite, hoursRows } from "./publicSite";
+import { usePublicSite, usePublicPageMeta, hoursRows } from "./publicSite";
 import { ABOUT, PILLARS } from "./publicContent";
 
 /* The smaller public pages: About and Contact (Pet Photography has its own file, PublicPhotography.jsx). Each is a thin
@@ -9,6 +9,7 @@ import { ABOUT, PILLARS } from "./publicContent";
 
 export function PublicAbout() {
   const { site, data } = usePublicSite();
+  usePublicPageMeta("/about", data);
   const { openMeetGreet, openInquiry, modals } = usePublicDoors();
   const meetGreetEnabled = data?.meet_greet_enabled !== false;
   return (
@@ -71,6 +72,7 @@ export function PublicAbout() {
 
 export function PublicContact() {
   const { site, data } = usePublicSite();
+  usePublicPageMeta("/contact", data);
   const { openMeetGreet, openInquiry, modals } = usePublicDoors();
   const meetGreetEnabled = data?.meet_greet_enabled !== false;
   const rows = hoursRows(data?.business_hours);

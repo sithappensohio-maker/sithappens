@@ -4,6 +4,7 @@
 import { Link } from "react-router-dom";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Cta } from "./PublicBits";
+import { usePublicSite, usePublicPageMeta } from "./publicSite";
 import { usePublicEvents, eventHref, fmtEventWhen, fmtEventShort, bannerImageUrl } from "./publicEvents";
 
 /** Homepage banner for the next upcoming event: a loud, full-width band at
@@ -51,6 +52,8 @@ export function UpcomingEventBanner() {
 /** /events — every published upcoming event. */
 export default function PublicEvents() {
   const events = usePublicEvents();
+  const { data } = usePublicSite();
+  usePublicPageMeta("/events", data);
   return (
     <PublicSiteShell testid="public-events">
       <section className="max-w-5xl mx-auto px-4 sm:px-6 py-10 sm:py-14">

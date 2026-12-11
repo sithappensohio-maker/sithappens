@@ -279,6 +279,25 @@ def register_public_site_routes(
         return {day: (daycare[day] if isinstance(daycare.get(day), dict) else row)
                 for day, row in {**business, **daycare}.items() if isinstance(row, dict)}
 
+    async def _page_meta(s: dict) -> dict:
+        from domains.public_site import seo_pages
+        try:
+            from server import public_list_services
+            services = await public_list_services()
+        except Exception:
+            services = []
+        try:
+            pages = seo_pages.site_pages(
+                site=_public_site_info(s, default_settings), services=services,
+                feature_visibility={**_default_feature_visibility(), **(s.get("feature_visibility") or {})},
+                service_descriptions=s.get("service_descriptions") or {},
+                photography_page=s.get("photography_page") or {},
+                meet_greet_enabled=bool((s.get("meet_greet") or {}).get("enabled", True)))
+            return seo_pages.meta_for_browser(pages)
+        except Exception as e:  # titles are a nicety; never blank the homepage over them
+            logger.warning("public_site: page meta unavailable: %s", e)
+            return {}
+
     @api.get("/public/site")
     async def public_site():
         """Everything the logged-out website needs about the business: contact
@@ -299,6 +318,9 @@ def register_public_site_routes(
             "feature_visibility": {**_default_feature_visibility(), **(s.get("feature_visibility") or {})},
             "service_descriptions": s.get("service_descriptions") or {},
             "stay": stay,
+            # The tab title and description for each public page — the very words
+            # a crawler gets from domains/public_site/seo_pages, so they never drift.
+            "page_meta": await _page_meta(s),
         }
 
     @api.get("/public/training-programs")
