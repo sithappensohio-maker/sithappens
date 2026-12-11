@@ -4,6 +4,7 @@ import { api, formatErr } from "../lib/api";
 import { useFeature } from "../lib/theme";
 import { Chips, INTEREST_OPTIONS, offeredInterests } from "./ContactInquiryModal";
 import { storedRef } from "../lib/referral";
+import { LeadChannelSelect } from "../lib/leadChannels";
 
 function formatSlotTime(hhmm) {
   const [h, m] = hhmm.split(":").map(Number);
@@ -26,6 +27,7 @@ export default function RequestMeetGreetModal({ open, onClose }) {
   const [dogName, setDogName] = useState("");
   const [interests, setInterests] = useState([]);
   const [message, setMessage] = useState("");
+  const [heardFrom, setHeardFrom] = useState("");
   const [date, setDate] = useState(todayISO());
   const [time, setTime] = useState("");
   const [slotInfo, setSlotInfo] = useState(null); // { enabled, closed, slot_minutes, slots }
@@ -65,6 +67,7 @@ export default function RequestMeetGreetModal({ open, onClose }) {
         interests,
         message,
         ref_code: storedRef(),
+        heard_from: heardFrom,
       });
       setDone(true);
     } catch (e) {
@@ -75,7 +78,7 @@ export default function RequestMeetGreetModal({ open, onClose }) {
 
   const close = () => {
     setDone(false); setErr("");
-    setOwnerName(""); setEmail(""); setPhone(""); setDogName(""); setInterests([]); setMessage("");
+    setOwnerName(""); setEmail(""); setPhone(""); setDogName(""); setInterests([]); setMessage(""); setHeardFrom("");
     setDate(todayISO()); setTime(""); setSlotInfo(null);
     onClose();
   };
@@ -144,6 +147,7 @@ export default function RequestMeetGreetModal({ open, onClose }) {
                         data-testid="meet-greet-message-input"
                         className="w-full mt-1 bg-bgBase border border-bgHover rounded p-2.5 text-white text-sm focus:border-shGreen outline-none"/>
             </div>
+            <LeadChannelSelect value={heardFrom} onChange={setHeardFrom} testid="meet-greet-heard"/>
             <div>
               <label className="text-[12px] font-black text-gray-500 uppercase tracking-widest">Date</label>
               <input type="date" required min={todayISO()} value={date} onChange={(e) => setDate(e.target.value)}

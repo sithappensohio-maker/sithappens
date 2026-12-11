@@ -6,6 +6,7 @@ import ForgotPasswordModal from "../components/ForgotPasswordModal";
 import RequestMeetGreetModal from "../components/RequestMeetGreetModal";
 import ContactInquiryModal from "../components/ContactInquiryModal";
 import { cleanCode, storedRef } from "../lib/referral";
+import { LeadChannelSelect } from "../lib/leadChannels";
 
 /**
  * Sprint 110t — Landing + Auth combined screen.
@@ -109,6 +110,7 @@ export default function Login({ focus = false }) {
   const [refCode, setRefCode] = useState("");
   // Referral entry is folded away until asked for; a ?ref= link opens it.
   const [refOpen, setRefOpen] = useState(false);
+  const [heardFrom, setHeardFrom] = useState("");
   // A partner code (a vet, a rescue…) is not a friend's code: say whose it is and their offer.
   const [refPartner, setRefPartner] = useState(null);
   useEffect(() => {
@@ -171,7 +173,7 @@ export default function Login({ focus = false }) {
     if (mfaChallenge) await verifyMfa(mfaCode);
     else if (mode === "login") await login(email, password);
     else {
-      const result = await register(email, password, name, refCode || undefined);
+      const result = await register(email, password, name, refCode || undefined, heardFrom || undefined);
       if (result?.checkEmail) { setCheckEmail(result); setPassword(""); }
     }
     setLoading(false);
@@ -257,6 +259,7 @@ export default function Login({ focus = false }) {
               </button>
             )}
           </div>
+          {mode === "register" && <LeadChannelSelect value={heardFrom} onChange={setHeardFrom} testid="register-heard-from"/>}
           {/* Stage 1 — optional, rarely-used, and it used to sit second in the
               form where a new customer read it as something they were missing.
               Now it is last and folded away until asked for. */}

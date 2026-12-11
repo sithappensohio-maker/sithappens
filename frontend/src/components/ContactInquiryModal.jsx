@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { useFeature } from "../lib/theme";
 import { storedRef } from "../lib/referral";
+import { LeadChannelSelect } from "../lib/leadChannels";
 
 /**
  * Public "Tell us about your dog" questionnaire — the landing page's second
@@ -38,7 +39,7 @@ const EMPTY = {
   name: "", email: "", phone: "", preferred_contact: "text",
   dog_name: "", breed: "", dog_age: "",
   interests: [], concerns: [], message: "",
-  dog_sex: "", fixed: "", vaccines_current: "", previous_training: "", household: "", zip: "", start_timing: "", heard_from: "",
+  dog_sex: "", fixed: "", vaccines_current: "", previous_training: "", household: "", zip: "", start_timing: "", heard_from: "", heard_from_channel: "",
   website: "", // honeypot — stays empty for humans
 };
 
@@ -219,8 +220,9 @@ export default function ContactInquiryModal({ open, onClose }) {
                     <input value={f.zip} onChange={onText("zip")} data-testid="ci-zip" className={inputCls} inputMode="numeric" autoComplete="postal-code"/>
                   </div>
                   <div>
-                    <label className={labelCls}>How did you hear about us?</label>
-                    <input value={f.heard_from} onChange={onText("heard_from")} data-testid="ci-heard" className={inputCls}/>
+                    <LeadChannelSelect value={f.heard_from_channel} onChange={set("heard_from_channel")} testid="ci-heard-channel" className={inputCls}/>
+                    <input value={f.heard_from} onChange={onText("heard_from")} data-testid="ci-heard" className={`${inputCls} mt-2`}
+                           placeholder="Anything more? (which friend, which post…)" maxLength={200}/>
                   </div>
                 </div>
                 <div>

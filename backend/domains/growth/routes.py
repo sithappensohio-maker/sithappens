@@ -99,6 +99,20 @@ def register_growth_routes(*, api, server_globals: dict) -> None:
         row["stats"] = (await _stats()).get(partner_id, {"clients": 0, "booked": 0, "visited": 0})
         return row
 
+    @api.get("/public/lead-channels")
+    async def public_lead_channels():
+        """The "How did you hear about us?" choices every public form shows."""
+        return {"channels": [{"key": k, "label": attribution.LEAD_CHANNELS[k]} for k in attribution.PICKABLE]}
+
+    @api.get("/analytics/new-clients")
+    async def analytics_new_clients(days: int = 90, _: dict = Depends(_s("require_admin_and_permission")("finance_reports"))):
+        """Analytics → New Clients: where people came from and whether they booked (domains/growth/report.py)."""
+        from datetime import datetime, timedelta, timezone
+        from domains.growth import report
+        days = max(7, min(int(days or 90), 730))
+        start = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        return {"days": days, "start": start, **(await report.gather(db, start_iso=start))}
+
     @api.get("/public/referral/{code}")
     async def public_referral(code: str, request: Request):
         """What a referral or partner link's welcome banner says. A client's
