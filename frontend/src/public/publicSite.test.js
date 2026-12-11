@@ -25,8 +25,10 @@ describe("rootDestination — the one URL whose meaning depends on who is asking
     expect(rootDestination({ user: false, search: "?source=pwa" })).toBe("public");
     expect(rootDestination({ user: false, search: "", hash: "" })).toBe("public");
   });
+  test("a referral or partner link lands a guest on the homepage, not the sign-in screen", () => {
+    expect(rootDestination({ user: false, search: "?ref=7KTUMQ" })).toBe("public");
+  });
   test("links only the sign-in screen can honour still reach it", () => {
-    expect(rootDestination({ user: false, search: "?ref=7KTUMQ" })).toBe("login");
     expect(rootDestination({ user: false, hash: "#landing-auth" })).toBe("login");
     expect(rootDestination({ user: { role: "client" }, search: "?ref=X" })).toBe("app");
   });

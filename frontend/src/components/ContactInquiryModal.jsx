@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, formatErr } from "../lib/api";
 import { useFeature } from "../lib/theme";
+import { storedRef } from "../lib/referral";
 
 /**
  * Public "Tell us about your dog" questionnaire — the landing page's second
@@ -93,7 +94,7 @@ export default function ContactInquiryModal({ open, onClose }) {
     if (f.concerns.length === 0) { setErr("Pick at least one goal or concern — “Puppy basics” or “Other” is fine."); return; }
     setBusy(true); setErr("");
     try {
-      await api.post("/public/contact-inquiry", f);
+      await api.post("/public/contact-inquiry", { ...f, ref_code: storedRef() });
       setDone(true);
     } catch (ex) {
       setErr(formatErr(ex.response?.data?.detail) || "Couldn't send that. Please try again.");

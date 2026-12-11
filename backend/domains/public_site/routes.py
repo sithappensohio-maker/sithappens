@@ -68,6 +68,8 @@ class ContactInquiryIn(BaseModel):
     zip: str = Field(default="", max_length=20)
     start_timing: Literal["asap", "next_month", "exploring", ""] = ""
     heard_from: str = Field(default="", max_length=200)
+    heard_from_channel: str = Field(default="", max_length=40)   # picked from domains/growth/attribution.LEAD_CHANNELS
+    ref_code: str = Field(default="", max_length=24)             # a referral / partner link they arrived by
     # Honeypot — hidden on the real form; bots fill it in. Never stored.
     website: str = Field(default="", max_length=500)
 
@@ -82,7 +84,13 @@ def _inquiry_labels() -> dict:
         "interests": INQUIRY_INTERESTS, "concerns": INQUIRY_CONCERNS,
         "preferred_contact": INQUIRY_PREFERRED_CONTACT, "start_timing": INQUIRY_START_TIMING,
         "yes_no_unsure": INQUIRY_YES_NO_UNSURE, "statuses": list(INQUIRY_STATUSES),
+        "heard_from_channels": _lead_channels(),
     }
+
+
+def _lead_channels() -> dict:
+    from domains.growth.attribution import LEAD_CHANNELS
+    return dict(LEAD_CHANNELS)
 
 
 def _inquiry_summary_lines(inq: dict) -> List[str]:
@@ -222,6 +230,20 @@ def register_public_site_routes(
             merged = False
         inquiry["client_id"] = client_id
         inquiry["client_merged"] = merged
+        # Where they came from (domains/growth): the referral or partner link
+        # they arrived by, and what they picked for "How did you hear about us?".
+        from domains.growth import attribution as growth_attribution
+        resolved = await growth_attribution.resolve_code(db, body.ref_code)
+        if resolved:
+            inquiry["ref_code"] = resolved["code"]
+            inquiry["referred_by"] = resolved["name"] if resolved["kind"] == "partner" else "A client's referral code"
+            if resolved["kind"] == "partner" and resolved.get("offer"):
+                inquiry["referral_offer"] = resolved["offer"]
+        channel = body.heard_from_channel if body.heard_from_channel in growth_attribution.LEAD_CHANNELS else ""
+        if channel:
+            inquiry["heard_from_channel"] = channel
+        await growth_attribution.stamp_existing(db, client_id, resolved=resolved, heard_from=channel,
+                                                detail=inquiry["heard_from"], via="inquiry")
         await db.inquiries.insert_one(dict(inquiry))
 
         # Operator alert — durable (outbox retry, notification_log stamp); the

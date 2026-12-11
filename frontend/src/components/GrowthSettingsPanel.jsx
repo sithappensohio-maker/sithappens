@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import GrowthPartnerCodes from "./GrowthPartnerCodes";
 
 /**
  * Settings → Growth (New Clients). Saved as `settings.growth`; the server
@@ -71,6 +72,7 @@ export default function GrowthSettingsPanel({ s, save, saving }) {
               className="min-h-[44px] px-5 rounded-xl bg-shPrimary text-bgHeader text-[13px] font-black uppercase tracking-widest disabled:opacity-60">
         {saving ? "Saving…" : "Save"}
       </button>
+      <GrowthPartnerCodes />
     </div>
   );
 }

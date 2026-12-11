@@ -5,6 +5,7 @@ import { useAuth } from "../lib/auth";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Section, Cta, usePublicDoors, ContactStrip, ProgramCard, FreeCourseCard, FinalCta } from "./PublicBits";
 import { UpcomingEventBanner } from "./PublicEventBits";
+import ReferralWelcome from "./ReferralWelcome";
 import { usePublicSite, usePublicPageMeta, bookingHref, hoursRows, money, ONLINE_SCHOOL_HREF } from "./publicSite";
 import { PROBLEMS, PROMISE, PILLARS, HOW_TO_BOOK, FALLBACK_PROGRAMS, CATEGORY_META, whatWeDoHeadline } from "./publicContent";
 
@@ -92,6 +93,8 @@ export default function PublicHome() {
     <PublicSiteShell testid="public-home">
       {/* ===== Next event — a strip at the very top, only while one is published ===== */}
       <UpcomingEventBanner />
+      {/* ===== Referral / partner link welcome — only for a code we know ===== */}
+      <ReferralWelcome onMeetGreet={bookFree} />
 
       {/* ===== Hero ===== */}
       {/* Theme Studio — loginBackground scoped to just this hero section,

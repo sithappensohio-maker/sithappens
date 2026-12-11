@@ -298,6 +298,8 @@ def register_domains(
     register_shop_seo_routes(api=api, server_globals=server_globals)
     from domains.public_site.seo_routes import register_site_seo_routes
     register_site_seo_routes(api=api, server_globals=server_globals)
+    from domains.growth.routes import register_growth_routes
+    register_growth_routes(api=api, server_globals=server_globals)
 
     install_request_timing(app)
     app.add_event_handler("startup", _repair_board_train_spans)

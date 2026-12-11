@@ -95,7 +95,9 @@ export function InquiryCard({ inq, labels, onStatus, onNotes, onOpenClient, canE
         <Row label="Household">{inq.household}</Row>
         <Row label="Zip">{inq.zip}</Row>
         <Row label="Wants to start">{inq.start_timing ? lab("start_timing", inq.start_timing) : ""}</Row>
-        <Row label="Heard about us">{inq.heard_from}</Row>
+        <Row label="Heard about us">{[inq.heard_from_channel && (labels?.heard_from_channels || {})[inq.heard_from_channel], inq.heard_from].filter(Boolean).join(" · ")}</Row>
+        <Row label="Referred by">{inq.referred_by ? <span data-testid={`inquiry-${inq.id}-referred-by`}><i className="fas fa-handshake text-shPrimary mr-1"/>{inq.referred_by}{inq.ref_code ? ` (${inq.ref_code})` : ""}</span> : ""}</Row>
+        <Row label="Promised offer">{inq.referral_offer ? <strong data-testid={`inquiry-${inq.id}-offer`}>{inq.referral_offer}</strong> : ""}</Row>
       </div>
 
       <div className="flex flex-col sm:flex-row sm:items-end gap-3 border-t border-shBorder/40 pt-3">

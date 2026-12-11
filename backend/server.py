@@ -868,7 +868,9 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8)
     name: str
-    referred_by_code: Optional[str] = None  # optional referral code from another client
+    referred_by_code: Optional[str] = None  # a client's referral code OR a partner code (domains/growth/attribution)
+    heard_from: str = Field(default="", max_length=40)          # "How did you hear about us?" (attribution.LEAD_CHANNELS)
+    heard_from_detail: str = Field(default="", max_length=200)
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -1762,13 +1764,12 @@ async def register(body: RegisterIn, request: Request):
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
 
-    # Validate referral code (if any) — uppercase, must match an existing client's referral_code
-    ref_code: Optional[str] = None
-    raw_ref = (body.referred_by_code or "").upper().strip()
-    if raw_ref:
-        ref = await db.clients.find_one({"referral_code": raw_ref}, {"_id": 0, "id": 1})
-        if ref:
-            ref_code = raw_ref
+    # The code (if any): a client's referral code pays that client's referral
+    # reward later; a partner code (a vet, a rescue...) records the partner and
+    # their offer. An unknown code is dropped, as it always was.
+    from domains.growth import attribution as growth_attribution
+    resolved_ref = await growth_attribution.resolve_code(db, body.referred_by_code)
+    ref_code: Optional[str] = resolved_ref["code"] if resolved_ref and resolved_ref["kind"] == "client" else None
 
     # A client already on file with this email and no login is NOT attached to
     # here — typing an address proves nothing. A one-time link goes to that
@@ -1788,6 +1789,8 @@ async def register(body: RegisterIn, request: Request):
         "credits": 0,
         "waiver": False,
         "referred_by_code": ref_code,
+        **growth_attribution.new_client_fields(resolved=resolved_ref, heard_from=body.heard_from,
+                                               detail=body.heard_from_detail, via="sign_up"),
         "created_at": now_iso(),
     }
     await db.clients.insert_one(client_doc)
@@ -3069,6 +3072,9 @@ class MeetGreetRequestIn(BaseModel):
     # always see what the family is actually interested in, not just "Other".
     interests: List[Literal["daycare", "boarding", "in_person_training", "online_school", "grooming", "not_sure"]] = Field(min_length=1)
     message: str = Field(default="", max_length=4000)  # optional — keeps the quick form quick
+    ref_code: str = Field(default="", max_length=24)         # a referral / partner link they arrived by
+    heard_from: str = Field(default="", max_length=40)       # "How did you hear about us?"
+    heard_from_detail: str = Field(default="", max_length=200)
 
 
 @api.post("/public/meet-greet-request")
@@ -3157,6 +3163,11 @@ async def request_meet_greet(body: MeetGreetRequestIn, request: Request):
             }
             await db.clients.insert_one(client_doc)
             merged = False
+        # Where they came from: the code they arrived by, or what they told us (domains/growth).
+        from domains.growth import attribution as growth_attribution
+        await growth_attribution.stamp_existing(
+            db, client_id, resolved=await growth_attribution.resolve_code(db, body.ref_code),
+            heard_from=body.heard_from, detail=body.heard_from_detail, via="meet_greet")
 
         # Put the slot on the calendar so it (a) shows up on the admin's schedule
         # and (b) itself blocks any later Meet & Greet request for the same time.
@@ -30782,6 +30793,7 @@ BACKUP_COLLECTIONS = [
     "help_requests",
     "announcements", "announcement_reads", "announcement_broadcasts",
     "email_optouts",   # non-clients who unsubscribed (domains/growth) — must survive a restore
+    "referral_partners",   # partner codes (domains/growth) — clients point at them
     "review_requests",
     "training_tips",
     "program_enrollments", "training_session_log",

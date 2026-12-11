@@ -18,9 +18,10 @@ import { useDocumentMeta } from "../lib/useDocumentMeta";
 export function rootDestination({ user, search = "", hash = "" } = {}) {
   if (user === null || user === undefined) return "loading";
   if (user) return "app";
-  let params;
-  try { params = new URLSearchParams(search || ""); } catch { params = new URLSearchParams(); }
-  if ((params.get("ref") || "").trim()) return "login";
+  void search;
+  // A referral / partner link (?ref=CODE) used to drop a stranger on the sign-in
+  // screen. It now lands on the homepage with a welcome strip that remembers the
+  // code for whichever door they use (public/ReferralWelcome.jsx, lib/referral.js).
   if ((hash || "").replace(/^#/, "") === "landing-auth") return "login";
   return "public";
 }

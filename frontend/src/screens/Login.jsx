@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import ForgotPasswordModal from "../components/ForgotPasswordModal";
 import RequestMeetGreetModal from "../components/RequestMeetGreetModal";
 import ContactInquiryModal from "../components/ContactInquiryModal";
+import { cleanCode, storedRef } from "../lib/referral";
 
 /**
  * Sprint 110t — Landing + Auth combined screen.
@@ -108,6 +109,19 @@ export default function Login({ focus = false }) {
   const [refCode, setRefCode] = useState("");
   // Referral entry is folded away until asked for; a ?ref= link opens it.
   const [refOpen, setRefOpen] = useState(false);
+  // A partner code (a vet, a rescue…) is not a friend's code: say whose it is and their offer.
+  const [refPartner, setRefPartner] = useState(null);
+  useEffect(() => {
+    const code = cleanCode(refCode);
+    if (!code) { setRefPartner(null); return undefined; }
+    let alive = true;
+    const t = setTimeout(() => {
+      api.get(`/public/referral/${encodeURIComponent(code)}`)
+        .then((r) => { if (alive) setRefPartner(r.data?.kind === "partner" ? r.data : null); })
+        .catch(() => { if (alive) setRefPartner(null); });
+    }, 300);
+    return () => { alive = false; clearTimeout(t); };
+  }, [refCode]);
   const [loading, setLoading] = useState(false);
   const [mfaCode, setMfaCode] = useState("");
   const [forgotOpen, setForgotOpen] = useState(false);
@@ -128,6 +142,11 @@ export default function Login({ focus = false }) {
       const params = new URLSearchParams(window.location.search);
       const ref = (params.get("ref") || "").toUpperCase().trim();
       if (ref) { setRefCode(ref); setRefOpen(true); setMode("register"); }
+      else {
+        // Arrived earlier by a referral / partner link: the code waits for sign-up.
+        const kept = storedRef();
+        if (kept) { setRefCode(kept); setRefOpen(true); }
+      }
     } catch {}
     // Pull the live services catalog so the "browse all" link shows a real
     // count and the modal renders genuine offerings.
@@ -246,10 +265,15 @@ export default function Login({ focus = false }) {
               {refOpen ? (
                 <div>
                   <label className="text-[12px] font-black text-gray-500 uppercase tracking-widest">Referral code <span className="text-gray-600 normal-case font-normal">(optional)</span></label>
-                  <input value={refCode} onChange={(e)=>setRefCode(e.target.value.toUpperCase())} maxLength={12} data-testid="register-refcode-input"
+                  <input value={refCode} onChange={(e)=>setRefCode(e.target.value.toUpperCase())} maxLength={20} data-testid="register-refcode-input"
                          placeholder="e.g. 7KTUMQ" autoFocus
                          className="w-full mt-1 bg-bgBase border border-bgHover rounded p-2.5 text-white text-sm font-mono uppercase focus:border-shGreen outline-none"/>
-                  {refCode && <p className="text-[12px] text-shGreen mt-1 uppercase tracking-widest">Your friend gets a free daycare day once you finish your first appointment!</p>}
+                  {refCode && refPartner && (
+                    <p className="text-[12px] text-shGreen mt-1" data-testid="register-ref-partner">
+                      From {refPartner.name}{refPartner.offer ? `: ${refPartner.offer}` : ""}
+                    </p>
+                  )}
+                  {refCode && !refPartner && <p className="text-[12px] text-shGreen mt-1 uppercase tracking-widest">Your friend gets a free daycare day once you finish your first appointment!</p>}
                 </div>
               ) : (
                 <button type="button" onClick={()=>setRefOpen(true)} data-testid="register-refcode-toggle"

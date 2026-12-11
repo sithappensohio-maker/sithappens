@@ -3,6 +3,7 @@ import { todayISO } from "../lib/date";
 import { api, formatErr } from "../lib/api";
 import { useFeature } from "../lib/theme";
 import { Chips, INTEREST_OPTIONS, offeredInterests } from "./ContactInquiryModal";
+import { storedRef } from "../lib/referral";
 
 function formatSlotTime(hhmm) {
   const [h, m] = hhmm.split(":").map(Number);
@@ -63,6 +64,7 @@ export default function RequestMeetGreetModal({ open, onClose }) {
         time,
         interests,
         message,
+        ref_code: storedRef(),
       });
       setDone(true);
     } catch (e) {
