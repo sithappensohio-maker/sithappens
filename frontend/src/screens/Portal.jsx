@@ -76,6 +76,7 @@ import { addDaysISO, todayISO } from "../lib/date";
 import { statementMessage } from "../lib/quietHours";
 import HuskyDogImage from "../components/brand/HuskyDogImage";
 import { toast } from "sonner";
+import ShareVisitButton from "../components/ShareVisitButton";
 
 const _WD = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /**
@@ -2741,6 +2742,7 @@ export default function Portal() {
                         </div>
                       )}
                       {b.report_card.note && <p className="text-xs text-gray-300 italic">"{b.report_card.note}"</p>}
+                      {(b.report_card.photos?.length > 0 || b.report_card.mood_tags?.length > 0) && <ShareVisitButton booking={b} />}
                       {/* Sprint 110co — staff floor actions surfaced inline. */}
                       <CareLogStrip feedings={b.feeding_log} medications={b.medication_log} bathroom={b.bathroom_log} />
                     </div>

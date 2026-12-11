@@ -5,7 +5,8 @@ import { useAuth } from "../lib/auth";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Section, Cta, usePublicDoors, ContactStrip, ProgramCard, FreeCourseCard, FinalCta } from "./PublicBits";
 import { UpcomingEventBanner } from "./PublicEventBits";
-import { usePublicSite, bookingHref, hoursRows, money, ONLINE_SCHOOL_HREF } from "./publicSite";
+import ReferralWelcome from "./ReferralWelcome";
+import { usePublicSite, usePublicPageMeta, bookingHref, hoursRows, money, ONLINE_SCHOOL_HREF } from "./publicSite";
 import { PROBLEMS, PROMISE, PILLARS, HOW_TO_BOOK, FALLBACK_PROGRAMS, CATEGORY_META, whatWeDoHeadline } from "./publicContent";
 
 /**
@@ -36,6 +37,7 @@ function lowestPrice(services, type) {
 export default function PublicHome() {
   const { user } = useAuth();
   const { site, data } = usePublicSite();
+  usePublicPageMeta("/", data);
   const { services, programs } = useCatalog();
   const { openMeetGreet, openInquiry, modals } = usePublicDoors();
   const meetGreetEnabled = data?.meet_greet_enabled !== false;
@@ -62,8 +64,8 @@ export default function PublicHome() {
 
   const categories = [
     { key: "training", to: "/training" },
-    { key: "daycare", href: "#daycare-boarding", price: daycareFrom, unit: "day" },
-    { key: "boarding", href: "#daycare-boarding", price: boardingFrom, unit: "night" },
+    { key: "daycare", to: "/daycare", price: daycareFrom, unit: "day" },
+    { key: "boarding", to: "/boarding", price: boardingFrom, unit: "night" },
     showSchool && { key: "online_school", href: ONLINE_SCHOOL_HREF },
     showPhotography && { key: "photography", to: "/photography", price: photoFrom, unit: "session" },
   ].filter(Boolean);
@@ -91,6 +93,8 @@ export default function PublicHome() {
     <PublicSiteShell testid="public-home">
       {/* ===== Next event — a strip at the very top, only while one is published ===== */}
       <UpcomingEventBanner />
+      {/* ===== Referral / partner link welcome — only for a code we know ===== */}
+      <ReferralWelcome onMeetGreet={bookFree} />
 
       {/* ===== Hero ===== */}
       {/* Theme Studio — loginBackground scoped to just this hero section,

@@ -8,7 +8,7 @@ import { photoFaqItems } from "../lib/photoFaq";
 import { feeSummary, money } from "../lib/photoSessionFee";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Section, Cta, usePublicDoors, ContactStrip, FaqList, FinalCta } from "./PublicBits";
-import { usePublicSite } from "./publicSite";
+import { usePublicSite, usePublicPageMeta } from "./publicSite";
 import { PHOTOGRAPHY } from "./publicContent";
 
 /* The public Pet Photography page (/photography): what a visitor sees before
@@ -87,6 +87,7 @@ function Lightbox({ photos, index, onClose, onMove }) {
 export default function PublicPhotography() {
   const { user } = useAuth();
   const { site, data } = usePublicSite();
+  usePublicPageMeta("/photography", data);
   const { openInquiry, openMeetGreet, modals } = usePublicDoors();
   const [page, setPage] = useState(null);         // null = loading
   const [specials, setSpecials] = useState([]);

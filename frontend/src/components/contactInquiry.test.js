@@ -22,7 +22,8 @@ test("the landing page offers the questionnaire as a third door and mounts the m
 });
 
 test("the modal posts the whole questionnaire to the public endpoint and carries a honeypot", () => {
-  expect(modal).toMatch(/api\.post\("\/public\/contact-inquiry", f\)/);
+  // The whole questionnaire, plus the referral / partner code they arrived by (lib/referral).
+  expect(modal).toMatch(/api\.post\("\/public\/contact-inquiry", \{ \.\.\.f, ref_code: storedRef\(\) \}\)/);
   expect(modal).toMatch(/api\.get\("\/public\/contact-inquiry-options"\)/);
   // the required eight
   for (const id of ["ci-name", "ci-phone", "ci-email", "ci-contact", "ci-dog-name", "ci-breed", "ci-age", "ci-interest", "ci-concern", "ci-message"]) {

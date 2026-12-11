@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useDocumentMeta } from "../lib/useDocumentMeta";
 
 /** Where a visitor at `/` should land.
  *  - "loading": auth state unknown yet
@@ -17,9 +18,10 @@ import { api } from "../lib/api";
 export function rootDestination({ user, search = "", hash = "" } = {}) {
   if (user === null || user === undefined) return "loading";
   if (user) return "app";
-  let params;
-  try { params = new URLSearchParams(search || ""); } catch { params = new URLSearchParams(); }
-  if ((params.get("ref") || "").trim()) return "login";
+  void search;
+  // A referral / partner link (?ref=CODE) used to drop a stranger on the sign-in
+  // screen. It now lands on the homepage with a welcome strip that remembers the
+  // code for whichever door they use (public/ReferralWelcome.jsx, lib/referral.js).
   if ((hash || "").replace(/^#/, "") === "landing-auth") return "login";
   return "public";
 }
@@ -61,11 +63,11 @@ export function portalLinkDestination({ user, pathname = "", search = "" } = {})
 export const PUBLIC_NAV = [
   { key: "home", label: "Home", to: "/" },
   { key: "training", label: "Training", to: "/training" },
-  { key: "daycare", label: "Daycare & Boarding", to: "/#daycare-boarding" },
+  { key: "daycare", label: "Daycare & Boarding", to: "/daycare" },
   // Grooming is a real, configured service that the website never mentioned.
   // The section hides itself when nothing is configured; this link resolves to
   // that section, so an empty install simply lands at the top of the page.
-  { key: "grooming", label: "Grooming", to: "/#grooming" },
+  { key: "grooming", label: "Grooming", to: "/grooming" },
   { key: "school", label: "Online School", to: "/shop?section=online_school" },
   { key: "photography", label: "Pet Photography", to: "/photography" },
   { key: "about", label: "About Us", to: "/about" },
@@ -154,4 +156,16 @@ export function usePublicSite() {
     return () => { alive = false; };
   }, []);
   return { site: data?.site || null, data, failed };
+}
+
+/** The tab title + description for one public page, from the server's page
+ *  table (`page_meta` on /public/site, built by backend
+ *  domains/public_site/seo_pages.py) — the same words a crawler is served. */
+export function usePublicPageMeta(path, data, override = null) {
+  const meta = override || data?.page_meta?.[path] || null;
+  const canonical = typeof window !== "undefined" ? `${window.location.origin}${path}` : undefined;
+  useDocumentMeta({
+    title: meta?.title || "", description: meta?.description || "",
+    canonical, enabled: Boolean(meta?.title),
+  });
 }

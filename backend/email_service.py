@@ -663,6 +663,10 @@ async def _outbox_row_still_wanted(action: dict | None) -> bool:
         # Held overnight by Quiet Hours: only while it's still waiting to be collected.
         from domains.shop import pickup as shop_pickup
         return await shop_pickup.still_wanted(_db, (action.get("meta") or {}).get("order_id"))
+    if action and (action.get("meta") or {}).get("kind") == "growth_followup":
+        # Booked, unsubscribed, archived or closed while it waited: it never goes.
+        from domains.growth import followups as growth_followups
+        return await growth_followups.still_wanted(_db, action.get("meta") or {})
     if action and action.get("type") == "notification_log" and (action.get("meta") or {}).get("job") in _AUTOMATIC_CLIENT_JOBS:
         meta = action.get("meta") or {}
         return not await _about_someone_gone(meta.get("client_id"), meta.get("dog_id"))
@@ -3777,6 +3781,54 @@ async def send_contact_inquiry_received(to_email: str, client_name: str, dog_nam
             f"Hi {first}, thanks for telling us about {dog_name or 'your dog'}. "
             "We read every one of these ourselves and will reach out within one business day."
         ),
+    )
+
+
+GROWTH_FOLLOWUP_SLUGS = {"inquiry": "growth_inquiry_followup", "event": "growth_event_followup"}
+
+
+async def queue_growth_followup(*, to_email: str, kind: str, first_name: str, dog_name: str = "",
+                                event_name: str = "", offer_line: str = "", meet_greet: bool = True,
+                                base_url: str = "", unsubscribe: str = "", key: str, meta: dict) -> bool:
+    """One follow-up to someone who reached out (an inquiry) or showed up (an
+    event, a Photo Special) but has not booked. Marketing email: it carries an
+    Unsubscribe link, is queued durably, and waits out Quiet Hours. Whether it
+    is still wanted is re-checked right before it goes (_outbox_row_still_wanted)."""
+    if not to_email or not unsubscribe:
+        return False
+    dog = dog_name or "your dog"
+    base = (base_url or APP_PUBLIC_URL or "").rstrip("/")
+    cta_url = f"{base}/?meet_greet=1" if meet_greet else f"{base}/contact"
+    cta_text = "Book a free Meet & Greet" if meet_greet else "Tell us about your dog"
+    if kind == "inquiry":
+        subject = f"Still thinking about {dog}'s next step?"
+        title = f"🐾 Still thinking it over?"
+        intro = (f"Hi {first_name}, thanks again for telling us about {dog}. Whenever you're ready, "
+                 + ("the easiest next step is a free Meet & Greet: we meet " + dog + ", talk through your goals "
+                    "and suggest a plan. No pressure." if meet_greet else "we'd love to hear more about what you're looking for.")
+                 + " Questions? Just reply to this email.")
+    else:
+        subject = f"Thanks for coming to {event_name}!" if event_name else "Thanks for coming by!"
+        title = "🐾 Great to meet you!"
+        intro = (f"Hi {first_name}, thanks for spending time with us{' at ' + event_name if event_name else ''}. "
+                 f"If {dog} had fun, there's plenty more where that came from: daycare, boarding and training. "
+                 + ("Start with a free Meet & Greet so we can get to know " + dog + "." if meet_greet else ""))
+    offer_html = (f"<p style='margin:0 0 12px;font-size:15px;line-height:1.55;font-weight:700;'>{_h(offer_line)}</p>"
+                  if offer_line else "")
+    ctx = {"first_name": first_name, "dog_name": dog, "event_name": event_name, "offer_line": offer_line}
+    subject, html = await _render(
+        slug=GROWTH_FOLLOWUP_SLUGS.get(kind, "growth_event_followup"), ctx=ctx, rows=[],
+        cta_url=cta_url, body_html=offer_html, show_install=False,
+        fallback_subject=subject, fallback_title=title, fallback_intro=intro, fallback_cta_text=cta_text,
+    )
+    footer = (f"<div style='margin-top:28px;padding-top:14px;border-top:1px solid #ddd;font-size:11px;color:#777'>"
+              f"Marketing email · <a href='{_safe_url(unsubscribe)}' style='color:#777'>Unsubscribe</a></div>")
+    html = html.replace("</body>", footer + "</body>") if "</body>" in html else html + footer
+    return await _queue_email(
+        to_email=to_email, subject=subject, html=html, outbox_key=key,
+        on_success={"type": "notification_log", "key": key, "meta": meta},
+        attachments=None, error="queued_for_background_send",
+        guard={"kind": "marketing", "client_id": meta.get("client_id")} if meta.get("client_id") else None,
     )
 
 

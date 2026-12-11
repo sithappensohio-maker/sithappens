@@ -50,6 +50,8 @@ import PublicPhotoSpecial from "./public/PublicPhotoSpecial";
 import PublicTraining from "./public/PublicTraining";
 import { PublicAbout, PublicContact } from "./public/PublicPages";
 import PublicPhotography from "./public/PublicPhotography";
+import PublicServicePage from "./public/PublicServicePage";
+import PublicSharedVisit from "./public/PublicSharedVisit";
 import PublicEvent from "./public/PublicEvent";
 import PublicEvents from "./public/PublicEventBits";
 import { portalLinkDestination, rootDestination, safePortalNext } from "./public/publicSite";
@@ -1008,11 +1010,15 @@ export default function App() {
       <Route path="/claim/:token" element={<ErrorBoundary><ClaimRoute /></ErrorBoundary>} />
       <Route path="/confirm-email" element={<ErrorBoundary><ConfirmEmailRoute /></ErrorBoundary>} />
       <Route path="/share/cert/:token" element={<ErrorBoundary><CertificateShareRoute /></ErrorBoundary>} />
+      <Route path="/share/visit/:token" element={<AppProviders><PublicSharedVisit /></AppProviders>} />
       <Route path="/" element={<AppProviders><RootGate /></AppProviders>} />
       <Route path="/login" element={<AppProviders><LoginRoute /></AppProviders>} />
       <Route path="/training" element={<AppProviders><PublicTraining /></AppProviders>} />
       <Route path="/about" element={<AppProviders><PublicAbout /></AppProviders>} />
       <Route path="/photography" element={<AppProviders><PublicPhotography /></AppProviders>} />
+      <Route path="/daycare" element={<AppProviders><PublicServicePage kind="daycare" /></AppProviders>} />
+      <Route path="/boarding" element={<AppProviders><PublicServicePage kind="boarding" /></AppProviders>} />
+      <Route path="/grooming" element={<AppProviders><PublicServicePage kind="grooming" /></AppProviders>} />
       <Route path="/contact" element={<AppProviders><PublicContact /></AppProviders>} />
       {/* The Privacy Policy: the same page for a visitor and for someone signed in. */}
       <Route path="/privacy" element={<AppProviders><PublicPrivacy /></AppProviders>} />

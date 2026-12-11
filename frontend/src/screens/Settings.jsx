@@ -21,6 +21,7 @@ import DayToDayControls from "../components/DayToDayControls";
 import DataExportPanel from "../components/DataExportPanel";
 import OnlineSchoolRemovalCard from "../components/OnlineSchoolRemovalCard";
 import PublicWebsitePanel from "../components/PublicWebsitePanel";
+import GrowthSettingsPanel from "../components/GrowthSettingsPanel";
 import ThemeGallery from "../components/ThemeGallery";
 import { VAX_OPTIONS } from "../lib/vaccineOptions";
 import CapacityPanel from "../components/CapacityPanel";
@@ -345,6 +346,7 @@ export default function Settings({ initialSection = null, onSectionChange = () =
               {tab === "portal_first_visit" && <PortalFirstVisitPanel s={s} save={save} saving={saving} />}
               {tab === "review_links" && <ReviewLinksPanel />}
               {tab === "marketing_qr" && <MarketingQRPanel />}
+              {tab === "growth" && <GrowthSettingsPanel s={s} save={save} saving={saving} />}
               {tab === "services" && <ServicesSettings />}
               {tab === "credit_packs" && <CreditPacksSettings />}
               {tab === "photography_gallery" && <AdminPhotographyPanel s={s} save={save} saving={saving} />}

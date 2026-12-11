@@ -46,8 +46,15 @@ export function Cta({ color = "green", to, href, onClick, icon, children, testid
 }
 
 /** The three doors, wired once so every page offers the same ones. */
+/** `?meet_greet=1` on any public page opens the Meet & Greet form straight
+ *  away — the button in a follow-up email lands people right on it. */
+export function wantsMeetGreet(search) {
+  try { return new URLSearchParams(search || "").get("meet_greet") === "1"; } catch { return false; }
+}
+
 export function usePublicDoors() {
-  const [meetGreetOpen, setMeetGreetOpen] = useState(false);
+  const [meetGreetOpen, setMeetGreetOpen] = useState(
+    () => typeof window !== "undefined" && wantsMeetGreet(window.location.search));
   const [inquiryOpen, setInquiryOpen] = useState(false);
   const modals = (
     <>

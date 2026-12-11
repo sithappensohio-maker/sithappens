@@ -124,12 +124,26 @@ def register_shop_seo_routes(*, api, server_globals: dict) -> None:
 
     @api.get("/public/shop/sitemap.xml")
     async def public_shop_sitemap(request: Request):
-        """Every public shop URL worth indexing, and no others."""
+        """Every public website and shop URL worth indexing, and no others."""
         await _limit(request, "shop_sitemap", limit=60, window=60)
         settings, base = await _context()
-        items = await _s("_public_visible_shop_items")()
+        # A closed public shop used to 404 the WHOLE sitemap. The website's own
+        # pages must stay findable whether or not the shop is open.
+        try:
+            items = await _s("_public_visible_shop_items")()
+            shop_open = True
+        except HTTPException:
+            items, shop_open = [], False
 
-        urls = [{"loc": f"{base}/shop", "changefreq": "daily"}]
+        # The website's own pages (home, services, events) come first: they are
+        # what a stranger searching for a local dog business needs to find.
+        from domains.public_site.seo_routes import site_sitemap_urls
+        try:
+            urls = await site_sitemap_urls(server_globals, base)
+        except Exception:
+            urls = []
+        if shop_open:
+            urls.append({"loc": f"{base}/shop", "changefreq": "daily"})
         seen_departments = set()
         for item in items:
             dept = _department_of(item)

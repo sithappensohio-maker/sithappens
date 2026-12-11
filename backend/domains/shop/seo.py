@@ -32,7 +32,8 @@ from urllib.parse import quote
 # Routes a search engine should be allowed to keep. Everything else about the
 # shop — carts, orders, favourites, guest-order token links, the account-only
 # catalogue — is either private or meaningless to a stranger.
-INDEXABLE_PREFIXES = ("/shop", "/training", "/about", "/photography", "/contact")
+INDEXABLE_PREFIXES = ("/shop", "/training", "/about", "/photography", "/contact",
+                      "/daycare", "/boarding", "/grooming", "/events")
 
 # Never indexed, never in the sitemap, always noindex if reached.
 PRIVATE_PREFIXES = (
@@ -267,7 +268,7 @@ def render_document(*, title: str, description: str, canonical: str,
 
 
 def sitemap_xml(urls: List[Dict[str, str]]) -> str:
-    """A sitemap of public shop routes and nothing else.
+    """A sitemap of public website and shop routes and nothing else.
 
     What is in it is decided by the same public catalogue the storefront
     uses, so a hidden product cannot appear here any more than it can appear

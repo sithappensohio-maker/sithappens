@@ -68,6 +68,8 @@ class ContactInquiryIn(BaseModel):
     zip: str = Field(default="", max_length=20)
     start_timing: Literal["asap", "next_month", "exploring", ""] = ""
     heard_from: str = Field(default="", max_length=200)
+    heard_from_channel: str = Field(default="", max_length=40)   # picked from domains/growth/attribution.LEAD_CHANNELS
+    ref_code: str = Field(default="", max_length=24)             # a referral / partner link they arrived by
     # Honeypot — hidden on the real form; bots fill it in. Never stored.
     website: str = Field(default="", max_length=500)
 
@@ -82,7 +84,13 @@ def _inquiry_labels() -> dict:
         "interests": INQUIRY_INTERESTS, "concerns": INQUIRY_CONCERNS,
         "preferred_contact": INQUIRY_PREFERRED_CONTACT, "start_timing": INQUIRY_START_TIMING,
         "yes_no_unsure": INQUIRY_YES_NO_UNSURE, "statuses": list(INQUIRY_STATUSES),
+        "heard_from_channels": _lead_channels(),
     }
+
+
+def _lead_channels() -> dict:
+    from domains.growth.attribution import LEAD_CHANNELS
+    return dict(LEAD_CHANNELS)
 
 
 def _inquiry_summary_lines(inq: dict) -> List[str]:
@@ -222,6 +230,20 @@ def register_public_site_routes(
             merged = False
         inquiry["client_id"] = client_id
         inquiry["client_merged"] = merged
+        # Where they came from (domains/growth): the referral or partner link
+        # they arrived by, and what they picked for "How did you hear about us?".
+        from domains.growth import attribution as growth_attribution
+        resolved = await growth_attribution.resolve_code(db, body.ref_code)
+        if resolved:
+            inquiry["ref_code"] = resolved["code"]
+            inquiry["referred_by"] = resolved["name"] if resolved["kind"] == "partner" else "A client's referral code"
+            if resolved["kind"] == "partner" and resolved.get("offer"):
+                inquiry["referral_offer"] = resolved["offer"]
+        channel = body.heard_from_channel if body.heard_from_channel in growth_attribution.LEAD_CHANNELS else ""
+        if channel:
+            inquiry["heard_from_channel"] = channel
+        await growth_attribution.stamp_existing(db, client_id, resolved=resolved, heard_from=channel,
+                                                detail=inquiry["heard_from"], via="inquiry")
         await db.inquiries.insert_one(dict(inquiry))
 
         # Operator alert — durable (outbox retry, notification_log stamp); the
@@ -248,8 +270,32 @@ def register_public_site_routes(
                 raise HTTPException(status_code=400, detail="Unknown status.")
             q["status"] = status
         rows = await db.inquiries.find(q, {"_id": 0, "source_ip": 0}).sort("created_at", -1).to_list(2000)
+        await _mark_booked(rows)
         counts = {s: await db.inquiries.count_documents({"status": s}) for s in INQUIRY_STATUSES}
+        counts["never_booked"] = sum(1 for r in rows if not r.get("booked_at") and r.get("status") != "closed")
         return {"items": rows, "counts": counts, "labels": _inquiry_labels()}
+
+    async def _mark_booked(rows: List[dict]) -> None:
+        """Did each person book anything (a Meet & Greet counts) after reaching out?
+        `booked_at` = their first such booking; `followup_sent_at` = when the
+        automatic follow-up (domains/growth) actually went. One query each."""
+        ids = list({r.get("client_id") for r in rows if r.get("client_id")})
+        first: Dict[str, List[str]] = {}
+        if ids:
+            oldest = min((str(r.get("created_at") or "") for r in rows), default="")
+            async for b in db.bookings.find(
+                    {"client_id": {"$in": ids}, "created_at": {"$gte": oldest},
+                     "status": {"$nin": ["cancelled", "rejected"]}},
+                    {"_id": 0, "client_id": 1, "created_at": 1}):
+                first.setdefault(b["client_id"], []).append(str(b.get("created_at") or ""))
+        keys = [f"growth:inquiry_followup:{r.get('id')}" for r in rows]
+        sent = {n["key"]: n.get("sent_at") async for n in db.notification_log.find(
+            {"key": {"$in": keys}}, {"_id": 0, "key": 1, "sent_at": 1})}
+        for r in rows:
+            since = str(r.get("created_at") or "")
+            later = sorted(t for t in first.get(r.get("client_id"), []) if t >= since)
+            r["booked_at"] = later[0] if later else None
+            r["followup_sent_at"] = sent.get(f"growth:inquiry_followup:{r.get('id')}")
 
     @api.patch("/inquiries/{inquiry_id}")
     async def update_inquiry(inquiry_id: str, body: InquiryPatchIn, user: dict = Depends(require_admin_and_permission("clients_edit"))):
@@ -279,6 +325,25 @@ def register_public_site_routes(
         return {day: (daycare[day] if isinstance(daycare.get(day), dict) else row)
                 for day, row in {**business, **daycare}.items() if isinstance(row, dict)}
 
+    async def _page_meta(s: dict) -> dict:
+        from domains.public_site import seo_pages
+        try:
+            from server import public_list_services
+            services = await public_list_services()
+        except Exception:
+            services = []
+        try:
+            pages = seo_pages.site_pages(
+                site=_public_site_info(s, default_settings), services=services,
+                feature_visibility={**_default_feature_visibility(), **(s.get("feature_visibility") or {})},
+                service_descriptions=s.get("service_descriptions") or {},
+                photography_page=s.get("photography_page") or {},
+                meet_greet_enabled=bool((s.get("meet_greet") or {}).get("enabled", True)))
+            return seo_pages.meta_for_browser(pages)
+        except Exception as e:  # titles are a nicety; never blank the homepage over them
+            logger.warning("public_site: page meta unavailable: %s", e)
+            return {}
+
     @api.get("/public/site")
     async def public_site():
         """Everything the logged-out website needs about the business: contact
@@ -299,6 +364,9 @@ def register_public_site_routes(
             "feature_visibility": {**_default_feature_visibility(), **(s.get("feature_visibility") or {})},
             "service_descriptions": s.get("service_descriptions") or {},
             "stay": stay,
+            # The tab title and description for each public page — the very words
+            # a crawler gets from domains/public_site/seo_pages, so they never drift.
+            "page_meta": await _page_meta(s),
         }
 
     @api.get("/public/training-programs")

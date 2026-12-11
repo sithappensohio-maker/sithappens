@@ -5,7 +5,7 @@ import { PHOTO_USE_TEXT } from "../lib/photoUse";
 import { useAuth } from "../lib/auth";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Cta, ContactStrip } from "./PublicBits";
-import { usePublicSite } from "./publicSite";
+import { usePublicSite, usePublicPageMeta } from "./publicSite";
 import { fmtEventWhen, flyerImageUrl } from "./publicEvents";
 
 /**
@@ -73,6 +73,12 @@ export default function PublicEvent() {
   const { user } = useAuth();
   const { site } = usePublicSite();
   const [ev, setEv] = useState(undefined);
+  // The event's own name in the tab and in search results (the crawler gets
+  // the same words from /api/public/site/event-meta).
+  usePublicPageMeta(`/events/${slug}`, null, ev?.name ? {
+    title: `${ev.name} | ${site?.business_name || "Sit Happens"}`,
+    description: String(ev.description || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) || `${ev.name} at ${site?.business_name || "Sit Happens"}.`,
+  } : null);
   const [prefill, setPrefill] = useState(null);
   const [key] = useState(newKey);
   const [f, setF] = useState({ primary_contact: "", email: "", phone: "", adults: 1, children: 0, dogs: [emptyDog()], costume_contest: false, heard_from: "", heard_from_other: "", rules_acknowledged: false, marketing_consent: false, photo_use: false, website: "" });

@@ -99,11 +99,12 @@ export function AuthProvider({ children }) {
 
   const cancelMfa = () => { setMfaChallenge(null); setError(""); };
 
-  const register = async (email, password, name, referredByCode) => {
+  const register = async (email, password, name, referredByCode, heardFrom) => {
     setError("");
     try {
       const payload = { email, password, name };
       if (referredByCode) payload.referred_by_code = referredByCode;
+      if (heardFrom) payload.heard_from = heardFrom;   // "How did you hear about us?" (domains/growth)
       const { data } = await api.post("/auth/register", payload);
       // Already on file with no login: the server emailed a one-time link to
       // that inbox instead of signing anyone in. Nothing to store — say so.

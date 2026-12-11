@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import PublicSiteShell from "./PublicSiteShell";
 import { Eyebrow, Title, Section, Cta, usePublicDoors, ContactStrip, ProgramCard, FreeCourseCard, FaqList, FinalCta } from "./PublicBits";
-import { usePublicSite, ONLINE_SCHOOL_HREF } from "./publicSite";
+import { usePublicSite, usePublicPageMeta, ONLINE_SCHOOL_HREF } from "./publicSite";
 import { FALLBACK_PROGRAMS, BOARD_TRAIN_INCLUDED, FAQ, PROMISE, ABOUT } from "./publicContent";
 
 /** /training — every in-person program from the app's programs collection,
@@ -10,6 +10,7 @@ import { FALLBACK_PROGRAMS, BOARD_TRAIN_INCLUDED, FAQ, PROMISE, ABOUT } from "./
  *  Board & Train), plus what's included, FAQ, and the same doors. */
 export default function PublicTraining() {
   const { site, data } = usePublicSite();
+  usePublicPageMeta("/training", data);
   const { openMeetGreet, openInquiry, modals } = usePublicDoors();
   const meetGreetEnabled = data?.meet_greet_enabled !== false;
   const bookFree = meetGreetEnabled ? openMeetGreet : openInquiry;

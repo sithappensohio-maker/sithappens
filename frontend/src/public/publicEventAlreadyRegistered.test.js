@@ -13,7 +13,7 @@ jest.mock("../lib/api", () => ({
 }));
 jest.mock("../lib/auth", () => ({ useAuth: () => ({ user: null }) }));
 jest.mock("./PublicSiteShell", () => ({ __esModule: true, default: ({ children }) => <div>{children}</div> }));
-jest.mock("./publicSite", () => ({ usePublicSite: () => ({ site: {} }) }));
+jest.mock("./publicSite", () => ({ usePublicSite: () => ({ site: {} }), usePublicPageMeta: () => {} }));
 
 const { api } = require("../lib/api");
 const PublicEvent = require("./PublicEvent").default;
