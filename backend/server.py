@@ -1156,6 +1156,7 @@ class BookingOut(BaseModel):
     checked_in_at: Optional[str] = None
     checked_out_at: Optional[str] = None
     report_card: Optional[ReportCard] = None
+    report_card_share: Optional[dict] = None   # {token, at} once the owner taps Share (domains/growth/share.py)
     kennel: Optional[str] = ""
     dropoff_time: Optional[str] = ""
     pickup_time: Optional[str] = ""

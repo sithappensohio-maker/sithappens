@@ -300,6 +300,13 @@ def register_domains(
     register_site_seo_routes(api=api, server_globals=server_globals)
     from domains.growth.routes import register_growth_routes
     register_growth_routes(api=api, server_globals=server_globals)
+    from domains.growth.share import register_share_routes
+    register_share_routes(api=api, server_globals=server_globals)
+    from domains.growth.share import ensure_indexes as _share_indexes
+
+    async def _share_token_index():
+        await _share_indexes(server_globals["db"])
+    app.add_event_handler("startup", _share_token_index)
 
     install_request_timing(app)
     app.add_event_handler("startup", _repair_board_train_spans)
