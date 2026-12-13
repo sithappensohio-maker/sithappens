@@ -67,6 +67,38 @@ WAITING_FOR_PHOTOS_QUERY = {"status": "paid", "shot_ref": {"$in": ["", None]}}
 def waiting_for_photos(order: dict) -> bool:
     return order.get("status") == "paid" and not (order.get("shot_ref") or "").strip()
 PREFIX_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{1,11}$")
+def order_items(o: dict) -> List[dict]:
+    """The packages on an order. An order saved before orders could hold
+    several has only the one package in its flat fields."""
+    if o.get("items"):
+        return o["items"]
+    pkg = o.get("package") or {}
+    return [{"key": o.get("package_key"), "name": o.get("package_name"), "price": float(o.get("package_price") or 0),
+             "qty": int(o.get("qty") or 1), "digitals": int(pkg.get("digitals") or 0), "print": pkg.get("print") or "",
+             "product_id": pkg.get("product_id")}]
+
+
+def _package_fields(items: List[dict]) -> Dict[str, Any]:
+    """The flat package fields every list, count, report and email reads,
+    written from the order's items. One package keeps its old shape exactly
+    (name, price, qty). Several read as one: the names joined, the price the
+    whole list price, qty 1, digitals added up, the prints listed."""
+    if len(items) == 1:
+        it = items[0]
+        return {"items": items, "package_key": it["key"], "package_name": it["name"], "package_price": it["price"], "qty": it["qty"],
+                "package": {"digitals": it["digitals"], "print": it["print"], "product_id": it["product_id"]}}
+    return {
+        "items": items,
+        "package_key": items[0]["key"],
+        "package_name": " + ".join(f"{it['name']} × {it['qty']}" if it["qty"] > 1 else it["name"] for it in items),
+        "package_price": round(sum(it["price"] * it["qty"] for it in items), 2),
+        "qty": 1,
+        "package": {"digitals": sum(it["digitals"] * it["qty"] for it in items),
+                    "print": ", ".join(it["print"] for it in items if it["print"]),
+                    "product_id": items[0]["product_id"]},
+    }
+
+
 # What the register and the sales-tax records say about a package sold with no tax.
 NO_TAX_REASON = "Photo package marked not taxable by the owner"
 
@@ -114,6 +146,11 @@ class PhotoPackageIn(BaseModel):
     taxable: bool = True
 
 
+class PhotoOrderPackageIn(BaseModel):
+    key: str = Field(min_length=1, max_length=40)
+    qty: int = Field(default=1, ge=1, le=10)
+
+
 class PhotoOrderIn(BaseModel):
     # What the order is linked to, if anything: an event registration or a
     # Photo Special reservation (booking). A walk-up has neither.
@@ -126,8 +163,12 @@ class PhotoOrderIn(BaseModel):
     dogs: List[str] = Field(default_factory=list, max_length=10)
     contestant_numbers: List[int] = Field(default_factory=list, max_length=10)
     shot_ref: str = Field(default="", max_length=120)
-    package_key: str = Field(min_length=1, max_length=40)
+    # One package (package_key + qty), or several on one order: `packages`,
+    # e.g. a digital package plus a print add-on. When `packages` is given it
+    # is the order and package_key/qty are ignored.
+    package_key: Optional[str] = Field(default=None, max_length=40)
     qty: int = Field(default=1, ge=1, le=10)
+    packages: List[PhotoOrderPackageIn] = Field(default_factory=list, max_length=10)
     notes: str = Field(default="", max_length=500)
     # May we post their photos? None = not asked here: the order takes the
     # answer from the registration or reservation it is linked to.
@@ -392,14 +433,20 @@ def register_photo_order_routes(
         owner = await load_owner(owner_id)
         if not owner.get("photos_enabled", True):
             raise HTTPException(status_code=409, detail="Photos are switched off for this event.")
-        pkg = next((pk for pk in owner.get("photo_packages") or [] if pk.get("key") == body.package_key), None)
-        if not pkg:
+        wanted = [(p.key, p.qty) for p in body.packages] or ([(body.package_key, body.qty)] if body.package_key else [])
+        if len({k for k, _ in wanted}) != len(wanted):
+            raise HTTPException(status_code=422, detail="The same package is on the order twice. Change its quantity instead.")
+        by_key = {pk.get("key"): pk for pk in owner.get("photo_packages") or []}
+        picked = [(by_key.get(k), q) for k, q in wanted]
+        if not picked or any(pk is None for pk, _ in picked):
             raise HTTPException(status_code=422, detail="Pick a photo package.")
         link = await resolve_link(owner, body)
         client_id = link.pop("client_id", None) or body.client_id
         if client_id and not await db.clients.find_one({"id": client_id}, {"_id": 1}):
             client_id = None
-        product_id = await _product_for(owner, pkg)
+        items = [{"key": pk["key"], "name": pk["name"], "price": float(pk["price"]), "qty": int(q),
+                  "digitals": int(pk.get("digitals") or 0), "print": pk.get("print") or "",
+                  "product_id": await _product_for(owner, pk)} for pk, q in picked]
         seq = await _next_seq(owner["id"])
         now = _now_iso()
         by = {"id": user.get("id"), "name": user.get("name") or user.get("email") or ""}
@@ -423,10 +470,8 @@ def register_photo_order_routes(
             "dogs": [_clean(d, 60) for d in body.dogs if _clean(d, 60)],
             "contestant_numbers": [int(n) for n in body.contestant_numbers if n],
             "shot_ref": _clean(body.shot_ref, 120), "notes": _clean(body.notes, 500),
-            "package_key": pkg["key"], "package_name": pkg["name"], "package_price": float(pkg["price"]),
-            "package": {"digitals": int(pkg.get("digitals") or 0), "print": pkg.get("print") or "", "product_id": product_id},
-            "qty": int(body.qty),
-            "status": "ordered", "print_status": "pending" if pkg.get("print") else "none",
+            **_package_fields(items),
+            "status": "ordered", "print_status": "pending" if any(i["print"] for i in items) else "none",
             "pos_sale_id": None, "receipt_number": None, "subtotal": None, "tax_amount": None, "total": None, "paid_at": None, "paid_by": None,
             "delivery_link": "", "sent_at": None, "sent_by": None,
             "created_at": now, "created_by": by, "updated_at": now,
@@ -493,13 +538,17 @@ def register_photo_order_routes(
         product charges tax the way its package says NOW. Without this a
         switch changed on the price list would only reach orders started
         afterwards. Only the tax switch is brought over, never the price."""
-        pid = (o.get("package") or {}).get("product_id")
-        pkg = next((pk for pk in owner.get("photo_packages") or [] if pk.get("key") == o.get("package_key")), None)
-        if pid and pkg and o.get("status") == "ordered":
-            await db.pos_products.update_one({"id": pid}, {"$set": package_tax(pkg)})
+        if o.get("status") != "ordered":
+            return
+        by_key = {pk.get("key"): pk for pk in owner.get("photo_packages") or []}
+        for it in order_items(o):
+            pkg = by_key.get(it["key"])
+            if it.get("product_id") and pkg:
+                await db.pos_products.update_one({"id": it["product_id"]}, {"$set": package_tax(pkg)})
 
     def _pos_lines(o: dict):
-        return [pos_line_model(kind="retail", product_id=(o.get("package") or {}).get("product_id"), qty=int(o.get("qty") or 1))]
+        """One register line per package on the order."""
+        return [pos_line_model(kind="retail", product_id=it["product_id"], qty=it["qty"]) for it in order_items(o)]
 
     @api.post(f"{path}/{{oid}}/preview")
     async def photo_orders_preview(owner_id: str, oid: str, user: dict = Depends(manage)):

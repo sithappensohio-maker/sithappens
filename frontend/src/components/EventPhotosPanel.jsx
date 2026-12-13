@@ -103,7 +103,7 @@ function PhotoUseTick({ kind, checked, onChange, testid }) {
 }
 
 /* ---------------- New order ---------------- */
-const emptyOrder = () => ({ registration_id: null, booking_id: null, client_id: null, primary_contact: "", phone: "", email: "", dogs: "", contestant_numbers: [], shot_ref: "", package_key: "", qty: 1, notes: "", photo_use: false });
+const emptyOrder = () => ({ registration_id: null, booking_id: null, client_id: null, primary_contact: "", phone: "", email: "", dogs: "", contestant_numbers: [], shot_ref: "", picked: {}, notes: "", photo_use: false });
 
 function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, linkedLabel, initial, onClose, onCreated }) {
   const [f, setF] = useState(() => ({ ...emptyOrder(), ...(initial || {}) }));
@@ -128,19 +128,24 @@ function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, li
 
   // A match is { id, title, tag, sub, fill } — `fill` is merged into the form.
   const pick = (m) => { setF((p) => ({ ...p, ...m.fill })); setQ(""); setMatches([]); };
-  const pkg = packages.find((p) => p.key === f.package_key);
-  const total = pkg ? pkg.price * (Number(f.qty) || 1) : 0;
+  // Several packages can go on one order (e.g. digitals plus a print add-on).
+  // `picked` is { key: qty }; tapping a card adds or removes it.
+  const picked = packages.filter((p) => f.picked[p.key]);
+  const total = picked.reduce((sum, p) => sum + p.price * f.picked[p.key], 0);
+  const toggle = (key) => setF((p) => { const next = { ...p.picked }; if (next[key]) delete next[key]; else next[key] = 1; return { ...p, picked: next }; });
+  const setQty = (key, n) => setF((p) => ({ ...p, picked: { ...p.picked, [key]: Math.max(1, Math.min(10, n)) } }));
 
   const submit = async (e) => {
     e.preventDefault(); setErr("");
-    if (!pkg) { setErr("Pick a package."); return; }
+    if (!picked.length) { setErr("Pick a package."); return; }
     if (!f.primary_contact.trim()) { setErr("Who is this for?"); return; }
     if (!f.email.trim()) { setErr("An email is needed to deliver the photos."); return; }
     setBusy(true);
     try {
+      const { picked: _picked, ...rest } = f;
       const { data } = await api.post(`${base}/photo-orders`, {
-        ...f, primary_contact: f.primary_contact.trim(), email: f.email.trim(), phone: f.phone.trim(),
-        dogs: f.dogs.split(",").map((s) => s.trim()).filter(Boolean), qty: Number(f.qty) || 1, shot_ref: f.shot_ref.trim(), notes: f.notes.trim(),
+        ...rest, packages: picked.map((p) => ({ key: p.key, qty: f.picked[p.key] })), primary_contact: f.primary_contact.trim(), email: f.email.trim(), phone: f.phone.trim(),
+        dogs: f.dogs.split(",").map((s) => s.trim()).filter(Boolean), shot_ref: f.shot_ref.trim(), notes: f.notes.trim(),
       });
       toast.success(`Order ${data.order.order_number} created`);
       onCreated(data);
@@ -178,21 +183,35 @@ function NewOrderSheet({ base, owner, search, searchLabel, searchPlaceholder, li
           <div><label className={labelCls}>Notes</label><input value={f.notes} onChange={(e) => set("notes")(e.target.value)} className={inputCls} data-testid="photo-order-notes" placeholder="Family in the shot, costume, anything for editing" /></div>
         </div>
         <div>
-          <p className={labelCls}>Package</p>
+          <p className={labelCls}>Packages <span className="normal-case font-normal">(tap every one they want)</span></p>
           <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2" data-testid="photo-order-packages">
-            {packages.map((p) => (
-              <button key={p.key} type="button" onClick={() => set("package_key")(p.key)} aria-pressed={f.package_key === p.key} data-testid={`photo-order-package-${p.key}`}
-                      className={`text-left rounded-xl border px-3 py-3 min-h-[56px] ${f.package_key === p.key ? "border-shGreen bg-shGreen/10" : "border-bgHover bg-bgBase"}`}>
-                <span className="flex items-center justify-between gap-2"><span className="font-black text-white text-[15px]">{p.name}</span><span className="font-black text-shGreen tabular-nums">{money(p.price)}</span></span>
-                <span className="block text-[12px] text-shTextMuted">{packageLabel(p)}{p.popular ? " · Most popular" : ""}</span>
-              </button>
-            ))}
+            {packages.map((p) => {
+              const on = !!f.picked[p.key];
+              return (
+              <div key={p.key} className={`rounded-xl border ${on ? "border-shGreen bg-shGreen/10" : "border-bgHover bg-bgBase"}`}>
+                <button type="button" onClick={() => toggle(p.key)} aria-pressed={on} data-testid={`photo-order-package-${p.key}`}
+                        className="w-full text-left px-3 py-3 min-h-[56px]">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="font-black text-white text-[15px]"><i className={`fas ${on ? "fa-square-check text-shGreen" : "fa-square text-shTextMuted"} mr-2`} />{p.name}</span>
+                    <span className="font-black text-shGreen tabular-nums">{money(p.price)}</span>
+                  </span>
+                  <span className="block text-[12px] text-shTextMuted">{packageLabel(p)}{p.popular ? " · Most popular" : ""}</span>
+                </button>
+                {on && (
+                  <div className="flex items-center gap-2 px-3 pb-3">
+                    <span className="text-[12px] text-shTextMuted font-black uppercase">Qty</span>
+                    <button type="button" onClick={() => setQty(p.key, f.picked[p.key] - 1)} aria-label={`One fewer ${p.name}`} className="w-11 h-11 rounded-xl bg-bgBase border border-bgHover text-white font-black" data-testid={`photo-order-qty-minus-${p.key}`}>−</button>
+                    <span className="w-8 text-center text-white font-black tabular-nums" data-testid={`photo-order-qty-${p.key}`}>{f.picked[p.key]}</span>
+                    <button type="button" onClick={() => setQty(p.key, f.picked[p.key] + 1)} aria-label={`One more ${p.name}`} className="w-11 h-11 rounded-xl bg-bgBase border border-bgHover text-white font-black" data-testid={`photo-order-qty-plus-${p.key}`}>+</button>
+                  </div>
+                )}
+              </div>
+              );
+            })}
             {packages.length === 0 && <p className="text-[13px] text-shTextMuted">No packages yet. Add them in the editor under photo packages.</p>}
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <label className={labelCls} htmlFor="po-qty">Qty</label>
-          <input id="po-qty" type="number" min="1" max="10" inputMode="numeric" value={f.qty} onChange={(e) => set("qty")(e.target.value)} className="w-20 bg-bgBase border border-bgHover rounded-xl px-3 py-3 text-white text-[16px] text-center" data-testid="photo-order-qty" />
           <span className="ml-auto text-[13px] text-shTextMuted">Total <span className="text-white font-black text-[18px] tabular-nums" data-testid="photo-order-total">{money(total)}</span> <span className="text-[11px]">+ tax</span></span>
         </div>
         <PhotoUseTick kind={photoUseKind(base)} checked={!!f.photo_use} onChange={set("photo_use")} testid="photo-order-photo-use" />

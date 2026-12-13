@@ -123,7 +123,7 @@ test("a special opens on today's appointments and sells from the reservation thr
   await click("photo-order-create");
   const made = api.post.mock.calls.find((c) => c[0] === "/admin/photo-specials/sp1/photo-orders");
   expect(made[1]).toMatchObject({ booking_id: "b1", client_id: "c1", primary_contact: "Sam Tester", email: "sam@example.com",
-    dogs: ["Biscuit", "Max"], package_key: "three", qty: 1 });
+    dogs: ["Biscuit", "Max"], packages: [{ key: "three", qty: 1 }] });
   // Saved: the row shows the order, and the payment window is up with the register's total.
   expect(q("sell-photos-row-order-o1").textContent).toMatch(/SAN-P0001 · 3 Edited Digitals · Unpaid/);
   expect(q("photo-order-pay-total").textContent).toBe("$32.03");
