@@ -519,6 +519,9 @@ def register_photo_order_routes(
             if o.get("status") == "sent" and body.status != "ready":
                 raise HTTPException(status_code=409, detail="This order was already sent.")
             patch["status"] = body.status
+            if o.get("status") == "sent" and o.get("sent_manually"):
+                # Undoing a by-hand "Mark sent": nothing was emailed, so nothing says it was sent.
+                patch.update({"sent_at": None, "sent_by": None, "sent_manually": False})
         patch["updated_at"] = _now_iso()
         await orders.update_one({owner_field: owner_id, "id": oid}, {"$set": patch})
         return await _view(owner_id, oid)
@@ -630,6 +633,25 @@ def register_photo_order_routes(
         now = _now_iso()
         await orders.update_one({owner_field: owner_id, "id": oid}, {"$set": {
             "status": "sent", "delivery_link": link, "sent_at": now, "email_sent_now": bool(sent_now),
+            "sent_by": {"id": user.get("id"), "name": user.get("name") or user.get("email") or ""}, "updated_at": now}})
+        return await _view(owner_id, oid)
+
+    @api.post(f"{path}/{{oid}}/mark-sent")
+    async def photo_orders_mark_sent(owner_id: str, oid: str, user: dict = Depends(manage)):
+        """The photos reached the customer some other way (handed over, sent
+        from ShootProof itself, texted): mark the order sent WITHOUT emailing
+        anyone and without touching its ShootProof gallery. Pressing it again
+        on a sent order changes nothing."""
+        o = await _order(owner_id, oid)
+        if o.get("status") == "ordered":
+            raise HTTPException(status_code=409, detail="Take payment before marking the photos sent.")
+        if o.get("status") == "refunded":
+            raise HTTPException(status_code=409, detail="This order was refunded at the register, so it can't be marked sent.")
+        if o.get("status") == "sent":
+            return await _view(owner_id, oid)
+        now = _now_iso()
+        await orders.update_one({owner_field: owner_id, "id": oid, "status": {"$in": ["paid", "ready"]}}, {"$set": {
+            "status": "sent", "sent_at": now, "email_sent_now": False, "sent_manually": True,
             "sent_by": {"id": user.get("id"), "name": user.get("name") or user.get("email") or ""}, "updated_at": now}})
         return await _view(owner_id, oid)
 

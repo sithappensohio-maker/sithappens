@@ -599,6 +599,17 @@ It stays switched off, and they are told nothing, until you press Send photos.`)
     making.current = false;
     setBusy("");
   };
+  /* The photos reached them some other way: mark the order sent without emailing anyone. */
+  const markSent = async (order) => {
+    const off = order.shootproof?.event_id && order.shootproof.status !== "active"
+      ? "\n\nIts ShootProof gallery stays as it is (switched off). Switch it on in ShootProof yourself if they need it." : "";
+    if (!window.confirm(`Mark ${order.order_number} (${order.primary_contact}) as sent?
+Use this when they already have their photos. No email goes out.${off}`)) return;
+    setBusy(order.id);
+    try { const { data } = await api.post(`${base}/photo-orders/${order.id}/mark-sent`); apply(data); toast.success(`${order.order_number} marked sent`); }
+    catch (e) { toast.error(formatErr(e.response?.data?.detail) || "That didn't save."); }
+    setBusy("");
+  };
   const remove = async (order) => {
     if (!window.confirm(`Delete order ${order.order_number}? Only unpaid orders can be deleted.`)) return;
     setBusy(order.id);
@@ -674,7 +685,7 @@ It stays switched off, and they are told nothing, until you press Send photos.`)
                     {o.waiting_for_photos && <Pill tone="orange" testid={`photo-order-waiting-${o.id}`}><i className="fas fa-camera" />Waiting for photos</Pill>}
                     {o.contestant_numbers?.length > 0 && <Pill tone="orange"><i className="fas fa-hat-wizard" />{o.contestant_numbers.map((n) => `#${String(n).padStart(3, "0")}`).join(" ")}</Pill>}
                     {o.print_status && o.print_status !== "none" && !(o.status === "refunded" && ["pending", "ready"].includes(o.print_status)) && <Pill>{PRINT_STATUS.find(([k]) => k === o.print_status)?.[1]}</Pill>}
-                    {o.sent_at && <Pill tone="green"><i className="fas fa-check" />Sent {fmtWhen(o.sent_at)}</Pill>}
+                    {o.sent_at && <Pill tone="green"><i className="fas fa-check" />Sent {fmtWhen(o.sent_at)}{o.sent_manually ? " · no email" : ""}</Pill>}
                     {o.photo_use_ok
                       ? <Pill tone="green" testid={`photo-order-photo-use-${o.id}`}><i className="fas fa-share-nodes" />OK to post photos</Pill>
                       : <Pill testid={`photo-order-photo-use-${o.id}`}><i className="fas fa-ban" />Don&apos;t post photos</Pill>}
@@ -692,6 +703,8 @@ It stays switched off, and they are told nothing, until you press Send photos.`)
                   )}
                   {o.status === "paid" && <button type="button" onClick={() => patch(o, { status: "ready" }, "Marked ready")} disabled={busy === o.id} data-testid={`photo-order-ready-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shSurfaceRaised text-shText font-black text-[12px] uppercase tracking-widest border border-bgHover">Mark ready</button>}
                   {(o.status === "paid" || o.status === "ready") && <button type="button" onClick={() => setSending(o)} data-testid={`photo-order-send-${o.id}`} className="min-h-[44px] px-3 rounded-xl bg-shBlue text-white font-black text-[12px] uppercase tracking-widest">Send photos</button>}
+                  {(o.status === "paid" || o.status === "ready") && <button type="button" onClick={() => markSent(o)} disabled={busy === o.id} data-testid={`photo-order-mark-sent-${o.id}`} className="min-h-[40px] px-3 rounded-xl text-shText font-black text-[11px] uppercase tracking-widest border border-bgHover"><i className="fas fa-check mr-1" />Mark sent</button>}
+                  {o.status === "sent" && o.sent_manually && <button type="button" onClick={() => patch(o, { status: "ready" }, "Back to ready")} disabled={busy === o.id} data-testid={`photo-order-unsend-${o.id}`} className="min-h-[40px] px-3 rounded-xl text-shTextMuted font-black text-[11px] uppercase tracking-widest border border-bgHover"><i className="fas fa-rotate-left mr-1" />Not sent yet</button>}
                   {o.print && o.status !== "refunded" && (
                     <select value={o.print_status || "pending"} onChange={(e) => patch(o, { print_status: e.target.value }, "Print status saved")} data-testid={`photo-order-print-${o.id}`} className="min-h-[40px] bg-bgBase border border-bgHover rounded-xl px-2 text-white text-[12px]">
                       {PRINT_STATUS.filter(([k]) => k !== "none").map(([k, l]) => <option key={k} value={k}>{l}</option>)}
