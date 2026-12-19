@@ -122,7 +122,6 @@ function Uploader({ accounts, onDone }) {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <input ref={fileRef} type="file" accept=".csv,text/csv,text/plain" onChange={pickFile} className="text-[13px] text-shTextMuted" data-testid="bank-file"/>
-        {filename && <span className="text-[12px] text-shTextMuted">{filename}</span>}
       </div>
       <label className={fieldLabel}>…or paste rows (copy the table from a web page, header row included)
         <textarea value={filename ? "" : text} disabled={!!filename} onChange={(e) => { setText(e.target.value); setPreview(null); setMapping(null); }} rows={4}
