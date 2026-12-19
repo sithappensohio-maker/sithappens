@@ -274,7 +274,11 @@ def test_an_early_answer_is_repriced_to_the_real_pickup_time():
     """Answered in the morning, collected after the boarding checkout time:
     the pickup-day charge must still apply (it was frozen at answer time)."""
     rules = dict(booking_rules__boarding_late_pickup_mode="flat_fee", booking_rules__boarding_late_pickup_flat_fee=25,
-                 booking_rules__boarding_full_day_pickup_cutoff="00:01")
+                 # Collected "now", whatever the clock: the whole day is the pickup-day fee window
+                 # (free until 00:00, checkout 23:59). Since the three-tier rule (a0d80a66) a pickup
+                 # AFTER the checkout time is an extra night with no fee, so "00:01" no longer works.
+                 booking_rules__boarding_free_pickup_cutoff="00:00", booking_rules__boarding_late_pickup_grace_minutes=0,
+                 booking_rules__boarding_full_day_pickup_cutoff="23:59")
     with _settings(**rules), _services(boarding_price=60.0), _household() as (b,):
         _answer(b["id"], "stayed_overnight")
         _early_answer(b["id"], pickup_time="00:00")  # "answered before the cutoff"
@@ -403,7 +407,11 @@ def test_a_daycare_credit_shortfall_is_charged_at_the_daycare_rate():
 
 def test_the_late_pickup_day_stays_cash_when_daycare_credits_pay_the_nights():
     rules = dict(booking_rules__boarding_late_pickup_mode="flat_fee", booking_rules__boarding_late_pickup_flat_fee=25,
-                 booking_rules__boarding_full_day_pickup_cutoff="00:01")
+                 # Collected "now", whatever the clock: the whole day is the pickup-day fee window
+                 # (free until 00:00, checkout 23:59). Since the three-tier rule (a0d80a66) a pickup
+                 # AFTER the checkout time is an extra night with no fee, so "00:01" no longer works.
+                 booking_rules__boarding_free_pickup_cutoff="00:00", booking_rules__boarding_late_pickup_grace_minutes=0,
+                 booking_rules__boarding_full_day_pickup_cutoff="23:59")
     with _settings(**rules), _services(boarding_price=80.0), _household() as (b,):
         _daycare_credits(b["client_id"], 5)
         _answer(b["id"], "stayed_overnight")
