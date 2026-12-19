@@ -42,12 +42,12 @@ def _daycare_default():
 
 @pytest.fixture(autouse=True)
 def _late_pickup_policy():
-    """Pin the late-pickup policy this test depends on (the full daycare day, no grace, 5 PM cutoff),
-    and put back whatever was saved, so another file's settings can't zero the fee."""
+    """Pin the late-pickup policy this test depends on (the full daycare day, no grace, free until
+    noon, 5 PM checkout), and put back whatever was saved, so another file's settings can't zero the fee."""
     prev = run(server.db.settings.find_one({"id": "global"}, {"_id": 0, "booking_rules": 1})) or {}
     rules = dict(prev.get("booking_rules") or {})
     rules.update({"boarding_late_pickup_mode": "full_daycare_day", "boarding_late_pickup_grace_minutes": 0,
-                  "boarding_full_day_pickup_cutoff": "17:00"})
+                  "boarding_free_pickup_cutoff": "12:00", "boarding_full_day_pickup_cutoff": "17:00"})
     run(server.db.settings.update_one({"id": "global"}, {"$set": {"booking_rules": rules}}, upsert=True))
     yield
     if "booking_rules" in prev:
@@ -81,7 +81,10 @@ def _stay_on_credits(svc, *, credits=4):
     run(server.db.bookings.insert_one({
         "id": bid, "client_id": cid, "client_name": f"{TAG} owner", "dog_id": did, "dog_name": f"{TAG} dog",
         "service_type": "boarding", "date": _days_ago(2), "end_date": _days_ago(0), "status": "approved",
-        "pickup_time": "19:00", "estimated_price": 100.0, "unit_price": 50.0,
+        # 2 PM: in the daycare-fee window (after the noon free pickup, before the 5 PM
+        # checkout). Since the three-tier rule (a0d80a66) a pickup after 5 PM is an extra
+        # boarding NIGHT with no daycare fee, so the 7 PM this used to say tested nothing.
+        "pickup_time": "14:00", "estimated_price": 100.0, "unit_price": 50.0,
         "pricing_snapshot": {"unit_price": 50.0}, "checked_in_at": _et(_days_ago(2), "10:00"),
         "checked_in_by": "test", "checked_out_at": None, "created_at": server.now_iso()}))
     return cid, bid
