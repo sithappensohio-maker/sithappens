@@ -242,7 +242,7 @@ MERGE_KEEP_LIVE: Dict[str, Tuple[str, ...]] = {
     # A sorted bank row and the expense it wrote go together: an older backup must not put a Business row back
     # to unreviewed (its expense stays), or sorting it again would log the expense twice.
     "bank_transactions": ("status", "category", "business_amount", "personal_amount", "note", "decided_at",
-                          "decided_by", "expense_id", "match_key", "match_label"),
+                          "decided_by", "expense_id", "match_key", "match_label", "rule_id", "rule_label"),
 }
 
 # Append-only money records and one-per-thing guards. A row that exists live is never rewritten; a row

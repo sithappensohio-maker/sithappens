@@ -5,7 +5,7 @@
  */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import BankTab, { decisionText } from "./BankTab";
+import BankTab, { decisionText, matchTextFor } from "./BankTab";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({
@@ -83,4 +83,34 @@ test("a suggested match is shown and one click accepts it", async () => {
   await flush();
   expect(api.post).toHaveBeenCalledWith("/admin/bank/transactions/t-out/decide",
     { decision: "already_counted", match_key: "expense:e1" });
+});
+
+test("the text a rule looks for drops store numbers and city tails", () => {
+  expect(matchTextFor("WALMART #1234")).toBe("walmart");
+  expect(matchTextFor("AMAZON MARKETPLACE/SEATTLE/USA")).toBe("amazon marketplace");
+  expect(matchTextFor("Pet Care Insurance")).toBe("pet care insurance");
+});
+
+test("ticking Remember sends the rule text with the sort", async () => {
+  api.post.mockResolvedValue({ data: { rule_applied: 3 } });
+  await act(async () => { root = createRoot(container); root.render(<BankTab />); });
+  await flush();
+  await act(async () => { $("bank-remember-tick-t-out").click(); });
+  expect($("bank-remember-text-t-out").value).toBe("walmart");
+  await act(async () => { $("bank-personal-t-out").click(); });
+  await flush();
+  expect(api.post).toHaveBeenCalledWith("/admin/bank/transactions/t-out/decide", { decision: "personal", remember: "walmart" });
+});
+
+test("accepting a suggested match never saves a rule", async () => {
+  const hinted = { ...OUT, suggestion: { decision: "already_counted", match_key: "expense:e1", label: "Bill paid" } };
+  api.get.mockImplementation((url) => url === "/admin/bank/transactions"
+    ? Promise.resolve({ data: { transactions: [hinted], accounts: ["Relay"], unreviewed: 1, imports: [], start_date: "2027-01-01" } })
+    : Promise.resolve({ data: { categories: [], rules: [] } }));
+  await act(async () => { root = createRoot(container); root.render(<BankTab />); });
+  await flush();
+  await act(async () => { $("bank-remember-tick-t-out").click(); });
+  await act(async () => { $("bank-accept-t-out").click(); });
+  await flush();
+  expect(api.post).toHaveBeenCalledWith("/admin/bank/transactions/t-out/decide", { decision: "already_counted", match_key: "expense:e1" });
 });

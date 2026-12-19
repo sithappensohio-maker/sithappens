@@ -27,6 +27,7 @@ def _clean():
     run(server.db.bank_imports.delete_many({"account": {"$regex": f"^{TAG}"}}))
     run(server.db.bank_import_formats.delete_many({"signature": {"$regex": TAG.lower()}}))
     run(server.db.expenses.delete_many({"description": {"$regex": f"^{TAG}"}}))
+    run(server.db.bank_rules.delete_many({"match_lower": {"$regex": TAG.lower()}}))
     for coll in ("payroll_payments", "till_adjustments", "stripe_payouts"):
         run(server.db[coll].delete_many({"id": {"$regex": f"^{TAG}"}}))
 
@@ -377,3 +378,90 @@ def test_a_match_already_taken_is_not_offered_again():
     cands = [{"key": "expense:e1", "amount": -10.0, "date": "2027-01-05", "decision": "already_counted", "label": "x"}]
     assert "r" in bank.suggest(rows, cands, set(), [])
     assert "r" not in bank.suggest(rows, cands, {"expense:e1"}, [])
+
+
+# ─────────────────────────────────── rules ───────────────────────────────────
+
+def _rule(admin, **body):
+    return run(_http.post("/api/admin/bank/rules", headers=_auth(admin), json=body))
+
+
+def test_remember_saves_a_rule_and_sorts_the_ones_waiting():
+    _clean()
+    admin, account = _user(), _acct()
+    store = f"{TAG} tractor supply {uuid.uuid4().hex[:4]}"
+    rows = _row(admin, account, ("01/12/2027", f"{store} #123", "-40.00", "Spend"),
+                ("01/13/2027", f"{store} #456", "-22.50", "Spend"),
+                ("01/13/2027", f"{store} #789", "15.00", "Receive"))   # money in: a business rule never touches it
+    first = rows[f"{store} #123"]
+    res = _decide(admin, first, decision="business", category="Dog food / treats", remember=store)
+    assert res.status_code == 200, res.text
+    assert res.json()["rule_applied"] == 1
+    after = {t["payee"]: t for t in _txns(admin, account)}
+    second = after[f"{store} #456"]
+    assert second["status"] == "business" and second["category"] == "Dog food / treats"
+    assert second["rule_label"] == f'Rule: "{store}" → Business · Dog food / treats'
+    assert run(server.db.expenses.count_documents({"bank_transaction_id": second["id"], "amount": 22.5})) == 1
+    assert after[f"{store} #789"]["status"] == "unreviewed"
+
+
+def test_a_new_upload_is_sorted_by_the_rules_but_never_over_a_match():
+    _clean()
+    admin, account = _user(), _acct()
+    store = f"{TAG} netflix {uuid.uuid4().hex[:4]}"
+    assert _rule(admin, match=store, direction="out", decision="personal").status_code == 200
+    exp = _expense("2027-01-14", 15.49)   # this one is a bill already logged: the match wins
+    res = _post(admin, "import", account=account, text=_relay(
+        ("01/14/2027", store, "Spend", "Card", "SETTLED", "-15.49", ""),
+        ("01/15/2027", f"{store} again", "Spend", "Card", "SETTLED", "-9.99", "")))
+    assert res.json()["counts"]["sorted_by_rule"] == 1
+    rows = {t["payee"]: t for t in _txns(admin, account)}
+    assert rows[f"{store} again"]["status"] == "personal"
+    assert rows[store]["status"] == "unreviewed"
+    assert rows[store]["suggestion"]["match_key"] == f"expense:{exp['id']}"
+
+
+def test_the_most_specific_rule_wins():
+    _clean()
+    admin, account = _user(), _acct()
+    tag = f"{TAG} amazon {uuid.uuid4().hex[:4]}"
+    _rule(admin, match=f"{tag} web services", direction="out", decision="business", category="Software / apps")
+    _rule(admin, match=tag, direction="out", decision="personal")   # newer and broader: must not take over AWS
+    _post(admin, "import", account=account, text=_relay(
+        ("01/16/2027", f"{tag} web services", "Spend", "Card", "SETTLED", "-30.00", ""),
+        ("01/16/2027", f"{tag} marketplace", "Spend", "Card", "SETTLED", "-12.00", "")))
+    rows = {t["payee"]: t for t in _txns(admin, account)}
+    assert rows[f"{tag} web services"]["status"] == "business"
+    assert rows[f"{tag} marketplace"]["status"] == "personal"
+
+
+def test_rules_that_cannot_work_are_refused():
+    _clean()
+    admin = _user()
+    t = _one_out(admin, "-60.00")
+    assert _decide(admin, t, decision="split", business_amount=20.0, category="Other", remember="anything").status_code == 400
+    assert _txns(admin, t["account"])[0]["status"] == "unreviewed"   # nothing sorted on a refusal
+    assert _rule(admin, match=f"{TAG} x", direction="out", decision="business").status_code == 400   # no category
+    assert _rule(admin, match=f"{TAG} x", direction="out", decision="other_income").status_code == 400
+    assert _rule(admin, match=f"{TAG} x", direction="in", decision="business", category="Other").status_code == 400
+
+
+def test_deleting_a_rule_keeps_what_it_sorted_and_undo_clears_the_rule_mark():
+    _clean()
+    admin, account = _user(), _acct()
+    store = f"{TAG} spotify {uuid.uuid4().hex[:4]}"
+    rule = _rule(admin, match=store, direction="out", decision="personal").json()["rule"]
+    _post(admin, "import", account=account, text=_relay(("01/17/2027", store, "Spend", "Card", "SETTLED", "-11.99", "")))
+    t = _txns(admin, account)[0]
+    assert t["status"] == "personal" and t["rule_id"] == rule["id"]
+    assert run(_http.delete(f"/api/admin/bank/rules/{rule['id']}", headers=_auth(admin))).status_code == 200
+    assert _txns(admin, account)[0]["status"] == "personal"
+    undone = run(_http.post(f"/api/admin/bank/transactions/{t['id']}/undo", headers=_auth(admin))).json()
+    assert undone["status"] == "unreviewed" and "rule_id" not in undone and "rule_label" not in undone
+
+
+def test_rule_text_matching():
+    rule = {"match": "walmart", "direction": "out", "account": ""}
+    assert bank.rule_matches(rule, {"payee": "WALMART #1234", "amount": -5})
+    assert not bank.rule_matches(rule, {"payee": "WALMART #1234", "amount": 5})
+    assert not bank.rule_matches({**rule, "account": "Relay"}, {"payee": "Walmart", "amount": -5, "account": "Stripe"})

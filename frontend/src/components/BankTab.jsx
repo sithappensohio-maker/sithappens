@@ -36,6 +36,12 @@ const MAP_FIELDS = [
   ["balance", "Balance", false],
 ];
 
+/** The text a rule looks for, from a payee: "AMAZON MARKETPLACE/SEATTLE/USA" → "amazon marketplace",
+ *  "WALMART #1234" → "walmart". */
+export function matchTextFor(payee) {
+  return String(payee || "").split("/")[0].replace(/[#*]?\s*\d[\d\s-]*$/, "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 80);
+}
+
 /** What a sorted row says about itself, e.g. "Business · Supplies" or "Split · $40.00 business, $14.59 personal". */
 export function decisionText(t) {
   const label = DECISION_LABEL[t.status] || t.status;
@@ -220,6 +226,25 @@ function SortForm({ txn, categories, busy, onSave, onCancel, mode }) {
   );
 }
 
+/** "Remember": tick it, and the next sort of this row also saves a rule that sorts every row
+ *  whose payee contains the text the same way, now and in future uploads. */
+function RememberBox({ t, value, onChange }) {
+  const on = value !== undefined;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px] text-shTextMuted" data-testid={`bank-remember-${t.id}`}>
+      <label className="flex items-center gap-2 cursor-pointer">
+        <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked ? matchTextFor(t.payee || t.description) : undefined)} data-testid={`bank-remember-tick-${t.id}`}/>
+        {on ? "Always sort payees containing" : "Always sort this payee the way I pick"}
+      </label>
+      {on && (<>
+        <input value={value} onChange={(e) => onChange(e.target.value)} maxLength={80}
+               className="bg-[var(--sh-card-base)] border border-shBorder rounded px-2 py-1 text-shText text-[13px] w-48" data-testid={`bank-remember-text-${t.id}`}/>
+        <span>the way I pick (not for splits)</span>
+      </>)}
+    </div>
+  );
+}
+
 export default function BankTab({ onExpensesChanged }) {
   const confirm = useConfirm();
   const canDelete = !!useAuth()?.can?.("delete_records");
@@ -231,12 +256,15 @@ export default function BankTab({ onExpensesChanged }) {
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
   const [showUpload, setShowUpload] = useState(false);
+  const [remember, setRemember] = useState({});   // txn id → the text its rule will look for (ticked "Remember")
+  const [rules, setRules] = useState([]);
 
   const load = useCallback(async () => {
     try {
       const params = { ...(filter !== "all" ? { status: filter } : {}), ...(account ? { account } : {}) };
       const { data: d } = await api.get("/admin/bank/transactions", { params });
       setData(d); setErr("");
+      api.get("/admin/bank/rules").then((r) => setRules(r.data?.rules || [])).catch(() => {});
     } catch (e) { setErr(formatErr(e)); }
   }, [filter, account]);
   useEffect(() => { load(); }, [load]);
@@ -253,10 +281,23 @@ export default function BankTab({ onExpensesChanged }) {
   };
 
   const decide = (t, body) => act(`d-${t.id}`, async () => {
-    await api.post(`/admin/bank/transactions/${t.id}/decide`, body);
+    const rememberText = !body.match_key && body.decision !== "split" ? (remember[t.id] || "").trim() : "";
+    const { data: d } = await api.post(`/admin/bank/transactions/${t.id}/decide`, { ...body, ...(rememberText ? { remember: rememberText } : {}) });
     setOpen(null);
-    if (body.decision === "business" || body.decision === "split") onExpensesChanged?.();
+    setRemember(({ [t.id]: _gone, ...rest }) => rest);
+    if (rememberText) {
+      toast.success(d?.rule_applied ? `Rule saved. Also sorted ${d.rule_applied} more like it.` : `Rule saved for "${rememberText}"`);
+    }
+    if (body.decision === "business" || body.decision === "split" || d?.rule_applied) onExpensesChanged?.();
   });
+
+  const removeRule = async (rule) => {
+    if (!(await confirm({
+      title: "Delete this rule?", body: `${rule.label}. Transactions it already sorted stay sorted.`,
+      confirmText: "Delete rule", tone: "danger",
+    }))) return;
+    act(`r-${rule.id}`, () => api.delete(`/admin/bank/rules/${rule.id}`));
+  };
 
   const undo = async (t) => {
     if (t.expense_id && !(await confirm({
@@ -353,7 +394,10 @@ export default function BankTab({ onExpensesChanged }) {
                 </div>
                 {t.status === "unreviewed" ? (
                   sorting ? (
-                    <SortForm txn={t} mode={open.mode} categories={categories} busy={b} onSave={(body) => decide(t, body)} onCancel={() => setOpen(null)}/>
+                    <>
+                      <SortForm txn={t} mode={open.mode} categories={categories} busy={b} onSave={(body) => decide(t, body)} onCancel={() => setOpen(null)}/>
+                      {open.mode === "business" && <RememberBox t={t} value={remember[t.id]} onChange={(v) => setRemember((m) => ({ ...m, [t.id]: v }))}/>}
+                    </>
                   ) : (<>
                     {t.suggestion && (
                       <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-shPrimary/40 bg-shPrimary/10 p-2 text-[13px]" data-testid={`bank-suggestion-${t.id}`}>
@@ -378,12 +422,14 @@ export default function BankTab({ onExpensesChanged }) {
                         <button disabled={b} onClick={() => decide(t, { decision: "other_income" })} className={ghostBtn} data-testid={`bank-other-income-${t.id}`}>Other income</button>
                       </>)}
                     </div>
+                    <RememberBox t={t} value={remember[t.id]} onChange={(v) => setRemember((m) => ({ ...m, [t.id]: v }))}/>
                   </>)
                 ) : (
                   <div className="flex flex-wrap items-center gap-2 mt-2 text-[12px]">
                     <span className={`px-2 py-0.5 rounded border font-black uppercase tracking-widest text-[11px] ${DECISION_TONE[t.status] || "bg-[var(--sh-card-base)] text-shTextMuted border-shBorder"}`} data-testid={`bank-decision-${t.id}`}>
                       {decisionText(t)}
                     </span>
+                    {t.rule_label && <span className="text-shTextMuted break-words" data-testid={`bank-rule-${t.id}`}><i className="fas fa-wand-magic-sparkles mr-1"/>{t.rule_label}</span>}
                     {t.match_label && <span className="text-shTextMuted break-words" data-testid={`bank-match-${t.id}`}><i className="fas fa-link mr-1"/>{t.match_label}</span>}
                     {t.note && <span className="text-shTextMuted break-words">{t.note}</span>}
                     {canDelete && (
@@ -395,6 +441,21 @@ export default function BankTab({ onExpensesChanged }) {
             );
           })}
         </div>
+      )}
+
+      {rules.length > 0 && (
+        <details className="text-[13px] text-shTextMuted" data-testid="bank-rules">
+          <summary className="cursor-pointer">Rules ({rules.length})</summary>
+          <div className="mt-2 space-y-1">
+            {rules.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center gap-2" data-testid={`bank-rule-row-${r.id}`}>
+                <span className="text-shText">{r.label}</span>
+                <span>· money {r.direction === "out" ? "going out" : "coming in"}{r.account ? ` · ${r.account}` : ""}</span>
+                <button onClick={() => removeRule(r)} disabled={busy === `r-${r.id}`} className={`${ghostBtn} py-1 hover:border-red-400 hover:text-red-300`} data-testid={`bank-rule-delete-${r.id}`}>Delete</button>
+              </div>
+            ))}
+          </div>
+        </details>
       )}
 
       {canDelete && data?.imports?.length > 0 && (

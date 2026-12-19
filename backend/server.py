@@ -30883,7 +30883,7 @@ BACKUP_COLLECTIONS = [
     "printify_order_outbox", "printify_webhook_events",
     # Finance → Bank: uploaded bank/card rows and how each was sorted (a Business one has an expense row,
     # so losing these would invite sorting, and logging, it again), each upload, and the saved column layouts.
-    "bank_transactions", "bank_imports", "bank_import_formats",
+    "bank_transactions", "bank_imports", "bank_import_formats", "bank_rules",
 ]
 # Every collection the app writes that is deliberately NOT backed up, and why.
 # A test (test_backup_coverage_guard.py) fails when code writes a collection
@@ -34956,6 +34956,7 @@ async def startup():
         (db.bank_transactions, "match_key", {"unique": True, "partialFilterExpression": {"match_key": {"$type": "string"}}}),
         (db.bank_imports, "id", {"unique": True}),
         (db.bank_import_formats, "signature", {"unique": True}),
+        (db.bank_rules, "id", {"unique": True}),
         (db.expenses, "bank_transaction_id", {"unique": True, "partialFilterExpression": {"bank_transaction_id": {"$type": "string"}}}),
         # Staff → Payroll "Mark paid": one row per request, so a resent or double-clicked payment is recorded once.
         (db.payroll_payments, "request_id", {"unique": True}),

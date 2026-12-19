@@ -65,7 +65,7 @@ MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
 
 UNDO_FIELDS = {k: "" for k in ("category", "business_amount", "personal_amount", "note", "decided_at", "decided_by",
-                                "expense_id", "match_key", "match_label")}
+                                "expense_id", "match_key", "match_label", "rule_id", "rule_label")}
 OUT_DECISIONS = ("business", "split", "personal", "transfer", "already_counted")
 IN_DECISIONS = ("already_counted", "transfer", "personal", "other_income")
 
@@ -328,6 +328,39 @@ def suggest(rows: List[Dict[str, Any]], candidates: List[Dict[str, Any]], taken:
     return out
 
 
+# ─────────────────────────────────── rules ───────────────────────────────────
+#
+# A rule says: money going out (or coming in) whose payee contains this text is sorted
+# this way. Rules sort new uploads by themselves, and a new rule sorts the rows already
+# waiting. A row that matches a record (a bill paid, a payout, a transfer) is left for the
+# owner to confirm: a rule never overrides a match. There is no Split rule, since the
+# business part changes every time.
+
+DECISION_WORDS = {"business": "Business", "personal": "Personal", "transfer": "Transfer",
+                  "already_counted": "Already counted", "other_income": "Other income"}
+
+
+def rule_label(rule: Dict[str, Any]) -> str:
+    what = DECISION_WORDS.get(rule["decision"], rule["decision"])
+    if rule.get("category"):
+        what += f" · {rule['category']}"
+    return f'Rule: "{rule["match"]}" → {what}'
+
+
+def rule_matches(rule: Dict[str, Any], txn: Dict[str, Any]) -> bool:
+    if (rule["direction"] == "out") != (txn["amount"] < 0):
+        return False
+    if rule.get("account") and rule["account"] != txn.get("account"):
+        return False
+    return rule["match"].lower() in f"{txn.get('payee') or ''} {txn.get('description') or ''}".lower()
+
+
+def pick_rule(rules: List[Dict[str, Any]], txn: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The rule for this row: the one with the longest matching text (the most specific)."""
+    hits = [r for r in rules if rule_matches(r, txn)]
+    return max(hits, key=lambda r: (len(r["match"]), r.get("created_at") or ""), default=None)
+
+
 # ──────────────────────────────── the routes ────────────────────────────────
 
 def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_permission):
@@ -349,6 +382,15 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
         note: Optional[str] = Field(default="", max_length=300)
         # A suggestion being accepted: the record this row is ("expense:<id>", "bank:<id>", ...).
         match_key: Optional[str] = Field(default=None, max_length=120)
+        # "Remember": the text to look for in the payee, to sort every row like it the same way.
+        remember: Optional[str] = Field(default=None, max_length=80)
+
+    class RuleIn(BaseModel):
+        match: str = Field(min_length=2, max_length=80)
+        direction: Literal["out", "in"]
+        decision: Literal["business", "personal", "transfer", "already_counted", "other_income"]
+        category: Optional[str] = Field(default="", max_length=80)
+        account: Optional[str] = Field(default="", max_length=40)
 
     def _account(name: str) -> str:
         return re.sub(r"\s+", " ", name).strip()
@@ -400,7 +442,7 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
             raise HTTPException(status_code=400, detail="Pick which columns hold the date, the payee and the amount first.")
         account = _account(body.account)
         import_id, ts = str(uuid.uuid4()), now_iso()
-        added = 0
+        added, new_rows = 0, []
         for g in good:
             if g["fingerprint"] in have:
                 continue
@@ -411,11 +453,13 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
                 "status": "unreviewed", "created_at": ts, "created_by": user.get("id"),
             }
             try:
-                await db.bank_transactions.insert_one(doc)
+                await db.bank_transactions.insert_one(dict(doc))
                 added += 1
+                new_rows.append(doc)
             except DuplicateKeyError:   # the same row brought in by a second upload at the same moment
                 pass
-        counts = {**_counts(parsed, good, have), "new": added}
+        counts = {**_counts(parsed, good, have), "new": added,
+                  "sorted_by_rule": await _apply_rules(user, new_rows) if new_rows else 0}
         await db.bank_imports.insert_one({
             "id": import_id, "account": account, "filename": (body.filename or "").strip()[:200],
             "counts": counts, "created_at": ts, "created_by": user.get("id"),
@@ -477,9 +521,10 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
             raise HTTPException(status_code=404, detail="That transaction is gone. Refresh the list.")
         return txn
 
-    @api.post("/admin/bank/transactions/{txn_id}/decide")
-    async def admin_bank_decide(txn_id: str, body: DecideIn, user: dict = Depends(finance)):
-        txn = await _txn(txn_id)
+    async def _sort(txn: dict, body: "DecideIn", user: dict, rule: Optional[dict] = None) -> dict:
+        """Sort one row: check it, claim it, and write its expense. The Sort buttons and the rules
+        both come through here."""
+        txn_id = txn["id"]
         money_out = txn["amount"] < 0
         allowed = OUT_DECISIONS if money_out else IN_DECISIONS
         if body.decision not in allowed:
@@ -504,6 +549,8 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
                 spent if body.decision == "personal" else None),
             "note": (body.note or "").strip(), "decided_at": now_iso(), "decided_by": user.get("id"),
         }
+        if rule:
+            fields.update({"rule_id": rule["id"], "rule_label": rule_label(rule)})
         key = (body.match_key or "").strip() or None
         if key:
             fields.update({"match_key": key, "match_label": await _check_match(txn, key, body.decision)})
@@ -550,6 +597,87 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
                  "$unset": {k: "" for k in fields if k != "status"}})
             raise
         return await _txn(txn_id)
+
+    @api.post("/admin/bank/transactions/{txn_id}/decide")
+    async def admin_bank_decide(txn_id: str, body: DecideIn, user: dict = Depends(finance)):
+        if (body.remember or "").strip() and body.decision == "split":
+            raise HTTPException(status_code=400, detail="A split can't be remembered: the business part changes each time.")
+        txn = await _sort(await _txn(txn_id), body, user)
+        applied = 0
+        if (body.remember or "").strip():
+            rule = await _save_rule(RuleIn(
+                match=body.remember, direction="out" if txn["amount"] < 0 else "in", decision=body.decision,
+                category=body.category or ""), user)
+            applied = await _apply_rules(user, only=rule)
+        return {**txn, "rule_applied": applied}
+
+    async def _save_rule(body: "RuleIn", user: dict) -> dict:
+        match = re.sub(r"\s+", " ", body.match).strip()
+        if len(match) < 2:
+            raise HTTPException(status_code=400, detail="Type at least 2 letters of the payee to look for.")
+        if body.decision == "business" and body.direction != "out":
+            raise HTTPException(status_code=400, detail="Only money going out can be Business.")
+        if body.decision == "other_income" and body.direction != "in":
+            raise HTTPException(status_code=400, detail="Only money coming in can be Other income.")
+        category = (body.category or "").strip()
+        if body.decision == "business" and not category:
+            raise HTTPException(status_code=400, detail="Pick an expense category for the rule.")
+        account = _account(body.account or "")
+        # One rule per text, direction and account: saving again replaces it.
+        await db.bank_rules.delete_many({"match_lower": match.lower(), "direction": body.direction, "account": account})
+        rule = {"id": str(uuid.uuid4()), "match": match, "match_lower": match.lower(), "direction": body.direction,
+                "decision": body.decision, "category": category if body.decision == "business" else "",
+                "account": account, "created_at": now_iso(), "created_by": user.get("id")}
+        await db.bank_rules.insert_one(dict(rule))
+        return rule
+
+    async def _apply_rules(user: dict, rows: Optional[List[dict]] = None, only: Optional[dict] = None) -> int:
+        """Sort the waiting rows (or `rows`) that a rule covers. Returns how many it sorted."""
+        rules = [only] if only else await db.bank_rules.find({}, {"_id": 0}).to_list(1000)
+        if not rules:
+            return 0
+        if rows is None:
+            rows = await db.bank_transactions.find({"status": "unreviewed"}, {"_id": 0}).to_list(MAX_ROWS)
+        rows = [r for r in rows if r.get("status") == "unreviewed"]
+        if not rows:
+            return 0
+        candidates, taken = await load_candidates(db, rows)
+        unsorted = await db.bank_transactions.find(
+            {"status": "unreviewed"}, {"_id": 0, "id": 1, "account": 1, "amount": 1, "date": 1}).to_list(MAX_ROWS)
+        matched = {rid for rid, h in suggest(rows, candidates, taken, unsorted).items() if h.get("match_key")}
+        if only:   # a new rule loses to an older, more specific one
+            all_rules = await db.bank_rules.find({}, {"_id": 0}).to_list(1000)
+        sorted_count = 0
+        for txn in rows:
+            if txn["id"] in matched:
+                continue
+            rule = pick_rule(all_rules if only else rules, txn)
+            if not rule or (only and rule["id"] != only["id"]):
+                continue
+            try:
+                await _sort(txn, DecideIn(decision=rule["decision"], category=rule.get("category") or ""), user, rule)
+                sorted_count += 1
+            except HTTPException:   # sorted meanwhile, or no longer fits the rule
+                continue
+        return sorted_count
+
+    @api.get("/admin/bank/rules")
+    async def admin_bank_rules(_: dict = Depends(finance)):
+        rules = await db.bank_rules.find({}, {"_id": 0}).sort("match_lower", 1).to_list(1000)
+        return {"rules": [{**r, "label": rule_label(r)} for r in rules]}
+
+    @api.post("/admin/bank/rules")
+    async def admin_bank_add_rule(body: RuleIn, user: dict = Depends(finance)):
+        rule = await _save_rule(body, user)
+        return {"rule": {**rule, "label": rule_label(rule)}, "applied": await _apply_rules(user, only=rule)}
+
+    @api.delete("/admin/bank/rules/{rule_id}")
+    async def admin_bank_delete_rule(rule_id: str, _: dict = Depends(finance)):
+        """The rule goes. Rows it already sorted stay sorted (each can be undone)."""
+        removed = await deletion_log.delete_one(db, "bank_rules", {"id": rule_id})
+        if not removed:
+            raise HTTPException(status_code=404, detail="That rule is gone. Refresh the list.")
+        return {"ok": True}
 
     @api.post("/admin/bank/transactions/{txn_id}/undo")
     async def admin_bank_undo(txn_id: str, _: dict = Depends(deleter)):
