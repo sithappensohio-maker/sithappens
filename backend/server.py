@@ -30881,6 +30881,9 @@ BACKUP_COLLECTIONS = [
     # event log is dedup bookkeeping, same role as stripe_webhook_events
     # above — kept for the same reason that one is.
     "printify_order_outbox", "printify_webhook_events",
+    # Finance → Bank: uploaded bank/card rows and how each was sorted (a Business one has an expense row,
+    # so losing these would invite sorting, and logging, it again), each upload, and the saved column layouts.
+    "bank_transactions", "bank_imports", "bank_import_formats",
 ]
 # Every collection the app writes that is deliberately NOT backed up, and why.
 # A test (test_backup_coverage_guard.py) fails when code writes a collection
@@ -34945,6 +34948,14 @@ async def startup():
         (db.agreement_templates, "id", {"unique": True}),
         (db.agreement_signatures, [("client_id", 1), ("template_id", 1), ("template_version", 1)], {"unique": True}),
         (db.expenses, "stripe_balance_transaction_id", {"unique": True, "partialFilterExpression": {"stripe_balance_transaction_id": {"$type": "string"}}}),
+        # Finance → Bank: a row is brought in once, and a sorted row writes at most one expense.
+        (db.bank_transactions, "id", {"unique": True}),
+        (db.bank_transactions, "fingerprint", {"unique": True}),
+        (db.bank_transactions, [("status", 1), ("date", -1)], {}),
+        (db.bank_transactions, "import_id", {}),
+        (db.bank_imports, "id", {"unique": True}),
+        (db.bank_import_formats, "signature", {"unique": True}),
+        (db.expenses, "bank_transaction_id", {"unique": True, "partialFilterExpression": {"bank_transaction_id": {"$type": "string"}}}),
         # Staff → Payroll "Mark paid": one row per request, so a resent or double-clicked payment is recorded once.
         (db.payroll_payments, "request_id", {"unique": True}),
         (db.payroll_payments, [("payday", 1), ("user_id", 1)], {}),
@@ -61841,6 +61852,13 @@ globals().update(make_bills_domain(
     api=api, db=db, business_today=business_today, now_iso=now_iso,
     require_admin_and_permission=require_admin_and_permission,
     ExpenseIn=ExpenseIn, create_expense=create_expense, delete_expense=delete_expense,
+))
+
+from domains.finance.bank import make_bank_domain  # noqa: E402
+
+globals().update(make_bank_domain(
+    api=api, db=db, business_today=business_today, now_iso=now_iso,
+    require_admin_and_permission=require_admin_and_permission,
 ))
 
 from domains.finance.before_app import make_before_app_domain  # noqa: E402

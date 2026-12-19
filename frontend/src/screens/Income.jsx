@@ -12,6 +12,7 @@ import SalesTaxFilingTab from "./SalesTaxFiling";
 import TaxCenterTab from "../components/TaxCenter";
 import { FINANCE_TARGET_KEY } from "../components/SalesTaxDueTile";
 import BillsTab from "../components/BillsTab";
+import BankTab from "../components/BankTab";
 import { screenTabFor, clearScreenTab } from "../lib/todayBrain";
 import TakePaymentModal from "../components/TakePaymentModal";
 import FinancialCorrectionModal from "../components/FinancialCorrectionModal";
@@ -362,6 +363,7 @@ export default function Income({ openCreateExpenseOnMount = false, onCreateConsu
         items={[
           { key: "transactions", label: "Transactions", icon: "fa-list", testid: "income-tab-transactions" },
           { key: "bills", label: "Bills", icon: "fa-calendar-check", testid: "income-tab-bills", accent: "orange" },
+          { key: "bank", label: "Bank", icon: "fa-building-columns", testid: "income-tab-bank", accent: "orange" },
           { key: "ar", label: "Accounts Receivable", icon: "fa-file-invoice-dollar", testid: "income-tab-ar", accent: "orange" },
           { key: "sales_tax", label: "Sales Tax", icon: "fa-landmark", testid: "income-tab-sales-tax", accent: "orange" },
           { key: "tax_center", label: "Tax Center", icon: "fa-scale-balanced", testid: "income-tab-tax-center", accent: "orange" },
@@ -371,6 +373,8 @@ export default function Income({ openCreateExpenseOnMount = false, onCreateConsu
         <AccountsReceivableTab />
       ) : tab === "bills" ? (
         <BillsTab onExpensesChanged={refreshAfterExpenseChange} />
+      ) : tab === "bank" ? (
+        <BankTab onExpensesChanged={refreshAfterExpenseChange} />
       ) : tab === "sales_tax" ? (
         <SalesTaxFilingTab />
       ) : tab === "tax_center" ? (
