@@ -465,3 +465,39 @@ def test_rule_text_matching():
     assert bank.rule_matches(rule, {"payee": "WALMART #1234", "amount": -5})
     assert not bank.rule_matches(rule, {"payee": "WALMART #1234", "amount": 5})
     assert not bank.rule_matches({**rule, "account": "Relay"}, {"payee": "Walmart", "amount": -5, "account": "Stripe"})
+
+
+# ─────────────────── owner money and other income in the reports ───────────────────
+
+def test_owner_money_and_other_income_are_reported_beside_profit_never_in_it():
+    import pl_report
+    _clean()
+    admin, account = _user(), _acct()
+    start, end = "2031-03-01", "2031-03-31"
+    rows = _row(admin, account,
+                ("03/02/2031", f"{TAG} Netflix", "-15.00", "Spend"),        # personal → draw 15
+                ("03/03/2031", f"{TAG} Amazon", "-100.00", "Spend"),        # split 60 business / 40 personal
+                ("03/04/2031", f"{TAG} From me", "500.00", "Receive"),      # owner puts money in
+                ("03/05/2031", f"{TAG} Interest", "1.25", "Receive"),       # other income
+                ("03/06/2031", f"{TAG} Cashback", "0.77", "Receive"),       # other income
+                ("03/07/2031", f"{TAG} Unknown", "-9.00", "Spend"))         # left unsorted
+    before = run(pl_report.build_pl_data(server.db, start, end))
+    _decide(admin, rows[f"{TAG} Netflix"], decision="personal")
+    _decide(admin, rows[f"{TAG} Amazon"], decision="split", business_amount=60.0, category="Other")
+    _decide(admin, rows[f"{TAG} From me"], decision="personal")
+    _decide(admin, rows[f"{TAG} Interest"], decision="other_income")
+    _decide(admin, rows[f"{TAG} Cashback"], decision="other_income")
+
+    s = run(_http.get("/api/admin/bank/summary", headers=_auth(admin),
+                      params={"start_date": start, "end_date": end})).json()
+    assert (s["owner_draw"], s["owner_contributions"], s["other_income"]) == (55.0, 500.0, 2.02)
+    assert (s["unsorted_count"], s["unsorted_total"]) == (1, 9.0)
+
+    after = run(pl_report.build_pl_data(server.db, start, end))
+    assert after["bank"]["owner_draw"] == 55.0 and after["bank"]["other_income"] == 2.02
+    # Only the $60 business part of the split is an expense; draw, contributions and other income move nothing else.
+    assert after["income"]["net_total"] == before["income"]["net_total"]
+    assert round(after["expenses"]["total"] - before["expenses"]["total"], 2) == 60.0
+    assert round(before["net"] - after["net"], 2) == 60.0
+    pdf = pl_report.render_pl_pdf(after)
+    assert pdf[:4] == b"%PDF" and len(pdf) > len(pl_report.render_pl_pdf(before)) - 2000

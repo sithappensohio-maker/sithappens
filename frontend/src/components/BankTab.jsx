@@ -258,6 +258,7 @@ export default function BankTab({ onExpensesChanged }) {
   const [showUpload, setShowUpload] = useState(false);
   const [remember, setRemember] = useState({});   // txn id → the text its rule will look for (ticked "Remember")
   const [rules, setRules] = useState([]);
+  const [summary, setSummary] = useState(null);   // this year's owner's draw, contributions, other income
 
   const load = useCallback(async () => {
     try {
@@ -265,6 +266,7 @@ export default function BankTab({ onExpensesChanged }) {
       const { data: d } = await api.get("/admin/bank/transactions", { params });
       setData(d); setErr("");
       api.get("/admin/bank/rules").then((r) => setRules(r.data?.rules || [])).catch(() => {});
+      api.get("/admin/bank/summary").then((r) => setSummary(r.data || null)).catch(() => {});
     } catch (e) { setErr(formatErr(e)); }
   }, [filter, account]);
   useEffect(() => { load(); }, [load]);
@@ -347,6 +349,12 @@ export default function BankTab({ onExpensesChanged }) {
               {data.unreviewed ? <b className="text-shAccent">{data.unreviewed} to sort</b> : "All sorted"} · transactions from {dayLabel(data.start_date)} on
             </p>
           )}
+          {summary && (summary.owner_draw || summary.owner_contributions || summary.other_income) ? (
+            <p className="text-[13px] text-shTextMuted" data-testid="bank-year-summary">
+              {summary.start_date.slice(0, 4)} so far: owner's draw {money(summary.owner_draw)} · contributions {money(summary.owner_contributions)} · other income {money(summary.other_income)}
+              <span className="block text-[12px]">Not business expenses or sales, so they don't change profit. They show on the P&amp;L and Year in Review for your accountant.</span>
+            </p>
+          ) : null}
         </div>
         <button onClick={() => setShowUpload((v) => !v)} className={primaryBtn} data-testid="bank-upload-toggle">
           <i className={`fas ${showUpload ? "fa-xmark" : "fa-upload"} mr-1`}/>{showUpload ? "Close" : "Upload or paste"}

@@ -361,6 +361,45 @@ def pick_rule(rules: List[Dict[str, Any]], txn: Dict[str, Any]) -> Optional[Dict
     return max(hits, key=lambda r: (len(r["match"]), r.get("created_at") or ""), default=None)
 
 
+# ──────────────────── owner money and other income (reports) ────────────────────
+#
+# None of these is business profit, so none changes a profit figure anywhere:
+# - owner's draw: business-account money spent on personal things (Personal rows, and
+#   the personal part of a Split). Not an expense.
+# - owner contributions: the owner's own money put into a business account. Not income.
+# - other income: interest, cashback and the like. Kept out of business sales because it
+#   is taxed differently (bank interest is not self-employment income; card cashback is
+#   usually treated as a discount, not income). Reported beside profit for the accountant.
+
+async def bank_money_summary(db, start_date: str, end_date: str) -> Dict[str, Any]:
+    rows = await db.bank_transactions.find(
+        {"date": {"$gte": start_date, "$lte": end_date}},
+        {"_id": 0, "status": 1, "amount": 1, "personal_amount": 1, "payee": 1}).to_list(50000)
+    draw = contributions = other = unsorted_total = 0.0
+    unsorted = 0
+    other_by_payee: Dict[str, float] = {}
+    for r in rows:
+        amt, st = float(r.get("amount") or 0), r.get("status")
+        if st == "unreviewed":
+            unsorted += 1
+            unsorted_total += abs(amt)
+        elif st in ("personal", "split") and amt < 0:
+            draw += float(r.get("personal_amount") or 0)
+        elif st == "personal" and amt > 0:
+            contributions += amt
+        elif st == "other_income":
+            other += amt
+            name = (r.get("payee") or "Other").strip() or "Other"
+            other_by_payee[name] = other_by_payee.get(name, 0.0) + amt
+    return {
+        "owner_draw": round(draw, 2), "owner_contributions": round(contributions, 2),
+        "other_income": round(other, 2),
+        "other_income_by_payee": [{"name": k, "total": round(v, 2)}
+                                  for k, v in sorted(other_by_payee.items(), key=lambda kv: -kv[1])],
+        "unsorted_count": unsorted, "unsorted_total": round(unsorted_total, 2),
+    }
+
+
 # ──────────────────────────────── the routes ────────────────────────────────
 
 def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_permission):
@@ -660,6 +699,15 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
             except HTTPException:   # sorted meanwhile, or no longer fits the rule
                 continue
         return sorted_count
+
+    @api.get("/admin/bank/summary")
+    async def admin_bank_summary(start_date: Optional[date] = None, end_date: Optional[date] = None,
+                                 _: dict = Depends(finance)):
+        """Owner's draw, owner contributions and other income from the Bank tab (this year by default)."""
+        today = business_today()
+        start = (start_date or date(today.year, 1, 1)).isoformat()
+        end = (end_date or today).isoformat()
+        return {"start_date": start, "end_date": end, **await bank_money_summary(db, start, end)}
 
     @api.get("/admin/bank/rules")
     async def admin_bank_rules(_: dict = Depends(finance)):

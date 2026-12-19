@@ -584,7 +584,13 @@ async def build_pl_data(db, start_date: str, end_date: str) -> Dict[str, Any]:
     # P&L footer reconciles with the same payroll line on /api/admin/today-pnl.
     ytd_payroll = await _compute_payroll_for_range(db, ytd_start, end_date)
 
+    # Finance → Bank: owner's draw, owner contributions and other income. Reported beside
+    # profit, never inside it (domains/finance/bank.py says why).
+    from domains.finance.bank import bank_money_summary   # lazy, like the server imports above
+    bank = await bank_money_summary(db, start_date, end_date)
+
     return {
+        "bank": bank,
         "start_date": start_date,
         "end_date": end_date,
         "generated_at": datetime.utcnow().isoformat() + "Z",
@@ -832,6 +838,26 @@ def render_pl_pdf(data: Dict[str, Any], brand_name: str = "Sit Happens") -> byte
             ("FONT", (0, -1), (-1, -1), "Helvetica-Oblique", 9),
             ("LINEABOVE", (0, -1), (-1, -1), 0.5, LINE),
         ]))
+        story.append(t)
+
+    # ── Finance → Bank: owner money and other income, beside profit (never in it).
+    bank = data.get("bank") or {}
+    if any(bank.get(k) for k in ("owner_draw", "owner_contributions", "other_income", "unsorted_count")):
+        story.append(Paragraph("Owner Money &amp; Other Income (Bank tab)", h2))
+        story.append(Paragraph(
+            "<i>Not part of the profit above. Owner's draw is business money spent on personal things; "
+            "contributions are your own money put in. Other income (interest, cashback) is taxed "
+            "differently from sales, so give it to your accountant separately.</i>", small))
+        story.append(Spacer(1, 4))
+        bank_rows = [["Item", "Amount"],
+                     ["Owner's draw (personal spending from business accounts)", _fmt_money(bank.get("owner_draw") or 0)],
+                     ["Owner contributions (your money put in)", _fmt_money(bank.get("owner_contributions") or 0)],
+                     ["Other income (interest, cashback)", _fmt_money(bank.get("other_income") or 0)]]
+        if bank.get("unsorted_count"):
+            bank_rows.append([f"Not sorted yet on the Bank tab: {bank['unsorted_count']} transactions",
+                              _fmt_money(bank.get("unsorted_total") or 0)])
+        t = Table(bank_rows, colWidths=[4.8 * inch, 1.2 * inch])
+        t.setStyle(_table_style(INK, LINE, BRAND))
         story.append(t)
 
     # ── Daily revenue bar chart (simple ascii-ish bars built with Table for portability)

@@ -130,6 +130,23 @@ export default function YearInReview() {
             <StatTile label="Sales Tax Collected" value={fmt(pl.income.sales_tax_collected)} valueColor="text-shSecondary" sub="pass-through, not income" />
           </div>
 
+          {/* Finance → Bank: owner money and other income, beside profit (never in it) */}
+          {pl.bank && (pl.bank.owner_draw || pl.bank.owner_contributions || pl.bank.other_income || pl.bank.unsorted_count) ? (
+            <div className="print-card bg-[#10151f] border border-shBorder rounded-xl p-5" data-testid="yir-bank">
+              <p className="text-[13px] font-black uppercase tracking-widest text-shTextMuted mb-3">Owner money &amp; other income · not in the profit above</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <StatTile label="Owner's draw" value={fmt(pl.bank.owner_draw)} sub="personal spending from business accounts" />
+                <StatTile label="Owner contributions" value={fmt(pl.bank.owner_contributions)} sub="your money put in" />
+                <StatTile label="Other income" value={fmt(pl.bank.other_income)} valueColor="text-shPrimary" sub="interest, cashback · taxed differently" />
+              </div>
+              {pl.bank.unsorted_count > 0 && (
+                <p className="mt-3 text-[13px] text-shAccent" data-testid="yir-bank-unsorted">
+                  {pl.bank.unsorted_count} bank transaction{pl.bank.unsorted_count === 1 ? "" : "s"} not sorted yet ({fmt(pl.bank.unsorted_total)}). Sort them on Finance → Bank.
+                </p>
+              )}
+            </div>
+          ) : null}
+
           {/* The shape of the year */}
           <Card title={`The Shape of Your Year — ${year}`} testid="yir-shape">
             <MonthlyBarChart points={yearOverview.by_month} />
