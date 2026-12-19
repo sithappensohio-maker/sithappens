@@ -477,7 +477,7 @@ def test_a_dog_redone_before_its_reopened_sibling_has_its_cash_recorded_then(mon
         assert _row(a) and redone_a.get("pos_receipt_waiting") is True
         assert _refused(lambda: run(server.view_receipt("invoice", x["id"], user=ADMIN))).status_code == 409
         assert _refused(lambda: run(server.issue_pos_tokens_for_invoice(
-            x["id"], {"actions": ["print_receipt"]}, user=ADMIN))).status_code == 409
+            None, x["id"], {"actions": ["print_receipt"]}, user=ADMIN))).status_code == 409   # None: the request is only read to open the drawer
         # no refund either: it would stop the bill ever being brought up to date
         refund = server.BookingRefundIn(amount=10.0, payment_method="cash", reason="refund on a waiting bill",
                                         refund_idempotency_key=uuid.uuid4().hex)
