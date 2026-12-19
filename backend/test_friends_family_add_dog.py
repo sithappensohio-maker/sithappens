@@ -304,7 +304,9 @@ def _boarding():
 def _book_stay(board, dog_id, first, last):
     made = run(server.create_booking(server.BookingIn(
         dog_id=dog_id, date=_day(), end_date=_day(last - first), service_type="boarding", service_id=board,
-        override_capacity=True, override_vaccines=True), OWNER))
+        # A morning pickup, as the booking screens fill in. Left blank, a stay is saved at the
+        # checkout time and owes the late-pickup daycare day (owner's call, 2026-12-19).
+        pickup_time="11:00", override_capacity=True, override_vaccines=True), OWNER))
     run(server.db.bookings.update_one({"id": made["id"]}, {"$set": {"date": _day(first), "end_date": _day(last)}}))
     return made
 
