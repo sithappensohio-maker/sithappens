@@ -34953,6 +34953,7 @@ async def startup():
         (db.bank_transactions, "fingerprint", {"unique": True}),
         (db.bank_transactions, [("status", 1), ("date", -1)], {}),
         (db.bank_transactions, "import_id", {}),
+        (db.bank_transactions, "match_key", {"unique": True, "partialFilterExpression": {"match_key": {"$type": "string"}}}),
         (db.bank_imports, "id", {"unique": True}),
         (db.bank_import_formats, "signature", {"unique": True}),
         (db.expenses, "bank_transaction_id", {"unique": True, "partialFilterExpression": {"bank_transaction_id": {"$type": "string"}}}),

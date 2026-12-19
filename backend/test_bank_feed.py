@@ -27,6 +27,8 @@ def _clean():
     run(server.db.bank_imports.delete_many({"account": {"$regex": f"^{TAG}"}}))
     run(server.db.bank_import_formats.delete_many({"signature": {"$regex": TAG.lower()}}))
     run(server.db.expenses.delete_many({"description": {"$regex": f"^{TAG}"}}))
+    for coll in ("payroll_payments", "till_adjustments", "stripe_payouts"):
+        run(server.db[coll].delete_many({"id": {"$regex": f"^{TAG}"}}))
 
 
 def teardown_module():
@@ -153,6 +155,10 @@ def test_rows_pasted_from_stripes_activity_table_come_in():
     rows = {r["payee"]: r for r in _txns(admin, account)}
     assert rows[f"{TAG} AMAZON MARKETPLACE"]["amount"] == -38.42
     assert rows[f"{TAG} Cashback"]["amount"] == 0.77
+    # A row with no description is named by its type.
+    nameless = _post(admin, "preview", account=account,
+                     text="Amount\tStatus\tType\tDescription\tBalance\tCreated\n$9.00\tPosted\tInbound payment\t\t\t2027-01-09\n")
+    assert nameless.json()["sample"][0]["payee"] == "Inbound payment"
 
 
 def test_an_unknown_layout_asks_for_columns_once_and_then_remembers_them():
@@ -276,3 +282,98 @@ def test_a_merge_restore_never_puts_a_sorted_row_back_to_unreviewed():
     write = rules.merge_update("bank_transactions", {"id": "t1", "payee": "Amazon", "status": "unreviewed"})
     assert write["$set"] == {"id": "t1", "payee": "Amazon"}
     assert write["$setOnInsert"] == {"status": "unreviewed"}
+
+
+# ─────────────────────────── matching: nothing counted twice ───────────────────────────
+
+def _row(admin, account, *rows):
+    """rows: (date mm/dd/yyyy, payee, amount, type)"""
+    text = _relay(*[(d, p, typ, "Card" if typ == "Spend" else typ, "SETTLED", amt, "") for d, p, amt, typ in rows])
+    assert _post(admin, "import", account=account, text=text).status_code == 200
+    return {t["payee"]: t for t in _txns(admin, account)}
+
+
+def _expense(day, amount, **extra):
+    doc = {"id": f"{TAG}-exp-{uuid.uuid4().hex[:6]}", "date": day, "description": f"{TAG} Electric", "amount": amount,
+           "category": "Utilities", "payment_method": "transfer", "from_cash_drawer": False, **extra}
+    run(server.db.expenses.insert_one(dict(doc)))
+    return doc
+
+
+def test_a_bill_already_paid_is_offered_as_already_counted_and_matched_once():
+    _clean()
+    admin, account = _user(), _acct()
+    exp = _expense("2027-01-04", 88.12, bill_id="bill-x")
+    rows = _row(admin, account, ("01/06/2027", f"{TAG} Power Co", "-88.12", "Spend"),
+                ("01/07/2027", f"{TAG} Power Co again", "-88.12", "Spend"))
+    first, second = rows[f"{TAG} Power Co"], rows[f"{TAG} Power Co again"]
+    # One record, two look-alike rows: only the closer one is offered it.
+    assert first["suggestion"] == {"decision": "already_counted", "match_key": f"expense:{exp['id']}",
+                                   "label": f"Bill paid: {TAG} Electric (Utilities)"}
+    assert "suggestion" not in second
+    res = _decide(admin, first, decision="already_counted", match_key=f"expense:{exp['id']}")
+    assert res.status_code == 200, res.text
+    assert res.json()["match_label"].startswith("Bill paid")
+    # The other row cannot take the same record.
+    assert _decide(admin, second, decision="already_counted", match_key=f"expense:{exp['id']}").status_code == 409
+    assert run(server.db.expenses.count_documents({"description": f"{TAG} Electric"})) == 1   # nothing added
+
+
+def test_cash_drawer_and_bank_made_expenses_are_never_offered():
+    _clean()
+    admin, account = _user(), _acct()
+    _expense("2027-01-04", 12.34, from_cash_drawer=True)
+    _expense("2027-01-04", 12.34, source_kind="bank_import", bank_transaction_id="x")
+    rows = _row(admin, account, ("01/04/2027", f"{TAG} Shop", "-12.34", "Spend"))
+    assert "suggestion" not in rows[f"{TAG} Shop"]
+
+
+def test_staff_pay_cash_deposits_and_stripe_payouts_are_recognised():
+    _clean()
+    admin, account = _user(), _acct()
+    run(server.db.payroll_payments.insert_one({"id": f"{TAG}-pay", "paid_on": "2027-01-08", "name": "Sam",
+                                               "amount": 500.0, "handed_over": 431.75, "from_cash_drawer": False}))
+    run(server.db.till_adjustments.insert_one({"id": f"{TAG}-till", "date": "2027-01-08", "amount": 300.0,
+                                               "adjustment_type": "bank_deposit", "direction": "remove"}))
+    run(server.db.stripe_payouts.insert_one({"id": f"{TAG}-po", "arrival_date": "2027-01-09", "amount": 812.4, "status": "paid"}))
+    rows = _row(admin, account, ("01/08/2027", f"{TAG} Sam", "-431.75", "Spend"),
+                ("01/09/2027", f"{TAG} Deposit", "300.00", "Receive"),
+                ("01/09/2027", f"{TAG} STRIPE", "812.40", "Receive"))
+    assert rows[f"{TAG} Sam"]["suggestion"]["label"] == "Staff pay to Sam (Payday)"
+    assert rows[f"{TAG} Deposit"]["suggestion"]["decision"] == "transfer"
+    assert rows[f"{TAG} STRIPE"]["suggestion"]["match_key"] == f"payout:{TAG}-po"
+    # Accepting with the wrong decision is refused.
+    assert _decide(admin, rows[f"{TAG} Deposit"], decision="already_counted", match_key=f"till:{TAG}-till").status_code == 409
+    assert _decide(admin, rows[f"{TAG} Deposit"], decision="transfer", match_key=f"till:{TAG}-till").status_code == 200
+
+
+def test_money_moved_between_two_accounts_is_one_transfer_both_ways():
+    _clean()
+    admin, relay, stripe = _user(), _acct(), _acct()
+    out = _row(admin, relay, ("01/10/2027", f"{TAG} To Stripe", "-150.00", "Spend"))[f"{TAG} To Stripe"]
+    inn = _row(admin, stripe, ("01/11/2027", f"{TAG} From Relay", "150.00", "Receive"))[f"{TAG} From Relay"]
+    out = _txns(admin, relay)[0]
+    assert out["suggestion"]["decision"] == "transfer" and out["suggestion"]["match_key"] == f"bank:{inn['id']}"
+    assert _decide(admin, out, **{k: out["suggestion"][k] for k in ("decision", "match_key")}).status_code == 200
+    other = _txns(admin, stripe)[0]
+    assert other["status"] == "transfer" and other["match_key"] == f"bank:{out['id']}"
+    # Undo one half: both go back to sort.
+    assert run(_http.post(f"/api/admin/bank/transactions/{out['id']}/undo", headers=_auth(admin))).status_code == 200
+    assert _txns(admin, stripe)[0]["status"] == "unreviewed" and "match_key" not in _txns(admin, stripe)[0]
+
+
+def test_stripe_or_venmo_money_in_with_no_record_still_gets_a_hint():
+    rows = [{"id": "a", "date": "2027-01-05", "amount": 213.32, "payee": "", "type": "Inbound payment", "status": "unreviewed"},
+            {"id": "b", "date": "2027-01-05", "amount": 40.0, "payee": "Venmo", "status": "unreviewed"},
+            {"id": "c", "date": "2027-01-05", "amount": -40.0, "payee": "Venmo", "status": "unreviewed"}]
+    hints = bank.suggest(rows, [], set(), [])
+    assert hints["a"]["decision"] == "already_counted" and hints["a"]["match_key"] is None
+    assert hints["b"]["decision"] == "already_counted"
+    assert "c" not in hints   # money out to Venmo could be anything
+
+
+def test_a_match_already_taken_is_not_offered_again():
+    rows = [{"id": "r", "date": "2027-01-05", "amount": -10.0, "status": "unreviewed"}]
+    cands = [{"key": "expense:e1", "amount": -10.0, "date": "2027-01-05", "decision": "already_counted", "label": "x"}]
+    assert "r" in bank.suggest(rows, cands, set(), [])
+    assert "r" not in bank.suggest(rows, cands, {"expense:e1"}, [])

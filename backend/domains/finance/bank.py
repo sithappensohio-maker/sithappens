@@ -20,6 +20,11 @@ expenses, not through POST /expenses: a card or bank payment never touches the
 cash drawer, so a closed register day does not refuse it. Undo puts the row back
 to unreviewed and deletes that expense through the deletion log.
 
+Each unreviewed row may carry a suggestion (see "matching" below): a bill or
+expense already logged, staff pay, cash carried to the bank, a Stripe payout,
+or the other half of a transfer between two accounts. Accepting it records the
+match, and a record can be matched by one row only.
+
 Personal, Transfer, Already counted and Other income are recorded on the row
 only for now; owner's draw, owner contributions and other income reach the
 reports in a later step.
@@ -29,11 +34,12 @@ import hashlib
 import io
 import re
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from domains.backup import deletion_log
 
@@ -58,6 +64,8 @@ ALIASES: Dict[str, Tuple[str, ...]] = {
 MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
 
+UNDO_FIELDS = {k: "" for k in ("category", "business_amount", "personal_amount", "note", "decided_at", "decided_by",
+                                "expense_id", "match_key", "match_label")}
 OUT_DECISIONS = ("business", "split", "personal", "transfer", "already_counted")
 IN_DECISIONS = ("already_counted", "transfer", "personal", "other_income")
 
@@ -170,7 +178,8 @@ def parse_rows(text: str, mapping: Optional[Dict[str, int]], today: date) -> Dic
             amount = None if out_amt is None and in_amt is None else round((in_amt or 0) - abs(out_amt or 0), 2)
         status = _cell(row, used, "status")
         rec.update({
-            "date": when, "amount": amount, "payee": _cell(row, used, "payee")[:120],
+            # A row with no payee (a Stripe "Inbound payment" has no description) is named by its type.
+            "date": when, "amount": amount, "payee": (_cell(row, used, "payee") or _cell(row, used, "type"))[:120],
             "description": _cell(row, used, "description")[:200], "reference": _cell(row, used, "reference")[:120],
             "status": status[:40], "type": _cell(row, used, "type")[:60],
             "balance": parse_amount(_cell(row, used, "balance")),
@@ -217,6 +226,108 @@ def _payment_method(reference: str, type_: str) -> str:
     return "card" if ("card" in text or "issuing" in text or "spend" in text) else "transfer"
 
 
+# ───────────────────── matching: so nothing is counted twice ─────────────────────
+#
+# A bank row often shows money the app already knows about: a bill marked paid or an
+# expense typed in by hand, staff pay from Payday, cash carried from the drawer to the
+# bank, a Stripe payout, or the other half of a move between two of the owner's accounts.
+# Each unreviewed row gets at most one suggestion. A suggestion tied to a record has a
+# match key ("expense:<id>"); accepting it stores the key on the row, and a unique index
+# lets one record be matched by one row only. Rows that only look like sales arriving
+# (Stripe, Venmo, PayPal) get a suggestion with no key.
+
+MATCH_DAYS = 5
+STRIPE_WORDS = ("stripe", "inbound payment", "payout", "payments balance")
+APP_PAYMENT_WORDS = ("venmo", "paypal", "square", "cash app")
+
+
+def _gap(a: str, b: str) -> int:
+    return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+
+
+def _same(a: float, b: float) -> bool:
+    return abs(round(a, 2) - round(b, 2)) < 0.005
+
+
+def _text(t: Dict[str, Any]) -> str:
+    return " ".join(str(t.get(k) or "") for k in ("payee", "description", "type", "reference")).lower()
+
+
+async def load_candidates(db, rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], set]:
+    """Records the app already has that a bank row in `rows` could be, and the match keys
+    already taken. Each candidate is {key, amount (as the bank sees it), date, decision, label}."""
+    dated = [r["date"] for r in rows if r.get("date")]
+    if not dated:
+        return [], set()
+    lo = (date.fromisoformat(min(dated)) - timedelta(days=MATCH_DAYS)).isoformat()
+    hi = (date.fromisoformat(max(dated)) + timedelta(days=MATCH_DAYS)).isoformat()
+    span = {"$gte": lo, "$lte": hi}
+    out: List[Dict[str, Any]] = []
+    async for e in db.expenses.find(
+            {"date": span, "amount": {"$gt": 0}, "from_cash_drawer": {"$ne": True},
+             "source_kind": {"$nin": ["bank_import", "stripe_processor_fee"]}},
+            {"_id": 0, "id": 1, "date": 1, "amount": 1, "description": 1, "category": 1, "bill_id": 1}):
+        what = "Bill paid" if e.get("bill_id") else "Expense"
+        out.append({"key": f"expense:{e['id']}", "amount": -round(float(e["amount"]), 2), "date": e["date"],
+                    "decision": "already_counted",
+                    "label": f"{what}: {e.get('description') or 'expense'}" + (f" ({e['category']})" if e.get("category") else "")})
+    async for p in db.payroll_payments.find(
+            {"paid_on": span, "from_cash_drawer": {"$ne": True}},
+            {"_id": 0, "id": 1, "paid_on": 1, "handed_over": 1, "amount": 1, "name": 1}):
+        paid = p.get("handed_over") if p.get("handed_over") is not None else p.get("amount")
+        out.append({"key": f"payroll:{p['id']}", "amount": -round(float(paid or 0), 2), "date": p["paid_on"],
+                    "decision": "already_counted", "label": f"Staff pay to {p.get('name') or 'staff'} (Payday)"})
+    async for a in db.till_adjustments.find(
+            {"date": span, "adjustment_type": "bank_deposit"}, {"_id": 0, "id": 1, "date": 1, "amount": 1}):
+        out.append({"key": f"till:{a['id']}", "amount": round(abs(float(a.get("amount") or 0)), 2), "date": a["date"],
+                    "decision": "transfer", "label": "Cash taken from the register drawer to the bank"})
+    async for p in db.stripe_payouts.find(
+            {"arrival_date": span, "status": "paid"}, {"_id": 0, "id": 1, "arrival_date": 1, "amount": 1}):
+        out.append({"key": f"payout:{p['id']}", "amount": round(float(p.get("amount") or 0), 2), "date": p["arrival_date"],
+                    "decision": "already_counted", "label": "Stripe payout of sales the app already counted"})
+    taken = set()
+    async for t in db.bank_transactions.find({"match_key": {"$type": "string"}}, {"_id": 0, "match_key": 1}):
+        taken.add(t["match_key"])
+    return out, taken
+
+
+def suggest(rows: List[Dict[str, Any]], candidates: List[Dict[str, Any]], taken: set,
+            unsorted: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Row id → its suggestion, for the unreviewed rows in `rows`. A record is offered to one
+    row only (the one closest in date). `unsorted` is every unreviewed bank row, for transfers."""
+    open_rows = sorted((r for r in rows if r.get("status") == "unreviewed"), key=lambda r: (r["date"], r["id"]))
+    used, out = set(taken), {}
+    pairs = []   # (gap, row, candidate)
+    for r in open_rows:
+        for c in candidates:
+            if c["key"] not in used and _same(c["amount"], r["amount"]) and _gap(c["date"], r["date"]) <= MATCH_DAYS:
+                pairs.append((_gap(c["date"], r["date"]), r["date"], r["id"], c))
+    for gap, _d, rid, c in sorted(pairs, key=lambda p: (p[0], p[1], p[2])):
+        if rid in out or c["key"] in used:
+            continue
+        used.add(c["key"])
+        out[rid] = {"decision": c["decision"], "match_key": c["key"], "label": c["label"]}
+    for r in open_rows:
+        if r["id"] in out:
+            continue
+        other = min((o for o in unsorted
+                     if o["id"] != r["id"] and o.get("account") != r.get("account") and _same(o["amount"], -r["amount"])
+                     and _gap(o["date"], r["date"]) <= 4 and f"bank:{o['id']}" not in used),
+                    key=lambda o: (_gap(o["date"], r["date"]), o["id"]), default=None)
+        if other:
+            out[r["id"]] = {"decision": "transfer", "match_key": f"bank:{other['id']}",
+                            "label": f"Money moved {'to' if r['amount'] < 0 else 'from'} {other['account']}"}
+            continue
+        words = _text(r)
+        if r["amount"] > 0 and any(w in words for w in STRIPE_WORDS):
+            out[r["id"]] = {"decision": "already_counted", "match_key": None,
+                            "label": "Stripe sales arriving: the app counted each sale when it was made"}
+        elif r["amount"] > 0 and any(w in words for w in APP_PAYMENT_WORDS):
+            out[r["id"]] = {"decision": "already_counted", "match_key": None,
+                            "label": "Customer payments you took in the app are already counted"}
+    return out
+
+
 # ──────────────────────────────── the routes ────────────────────────────────
 
 def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_permission):
@@ -236,6 +347,8 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
         category: Optional[str] = Field(default="", max_length=80)
         business_amount: Optional[float] = Field(default=None, gt=0)   # Split only: the business part
         note: Optional[str] = Field(default="", max_length=300)
+        # A suggestion being accepted: the record this row is ("expense:<id>", "bank:<id>", ...).
+        match_key: Optional[str] = Field(default=None, max_length=120)
 
     def _account(name: str) -> str:
         return re.sub(r"\s+", " ", name).strip()
@@ -300,9 +413,8 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
             try:
                 await db.bank_transactions.insert_one(doc)
                 added += 1
-            except Exception as exc:   # the same row brought in by a second upload at the same moment
-                if "duplicate key" not in str(exc).lower() and "E11000" not in str(exc):
-                    raise
+            except DuplicateKeyError:   # the same row brought in by a second upload at the same moment
+                pass
         counts = {**_counts(parsed, good, have), "new": added}
         await db.bank_imports.insert_one({
             "id": import_id, "account": account, "filename": (body.filename or "").strip()[:200],
@@ -331,8 +443,33 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
         accounts = sorted(a for a in await db.bank_transactions.distinct("account") if a)
         unreviewed = await db.bank_transactions.count_documents({"status": "unreviewed"})
         imports = await db.bank_imports.find({}, {"_id": 0}).sort("created_at", -1).to_list(20)
+        open_rows = [r for r in rows if r["status"] == "unreviewed"]
+        if open_rows:
+            candidates, taken = await load_candidates(db, open_rows)
+            unsorted = await db.bank_transactions.find(
+                {"status": "unreviewed"}, {"_id": 0, "id": 1, "account": 1, "amount": 1, "date": 1}).to_list(MAX_ROWS)
+            hints = suggest(open_rows, candidates, taken, unsorted)
+            for r in open_rows:
+                if r["id"] in hints:
+                    r["suggestion"] = hints[r["id"]]
         return {"transactions": rows, "accounts": accounts, "unreviewed": unreviewed,
                 "imports": imports, "start_date": START_DATE}
+
+    async def _check_match(txn: dict, key: str, decision: str) -> str:
+        """The label for accepting match `key` on `txn`, or a 409 when it no longer fits."""
+        gone = HTTPException(status_code=409, detail="That match is no longer there. Refresh the list.")
+        if key.startswith("bank:"):
+            other = await db.bank_transactions.find_one({"id": key[5:]}, {"_id": 0})
+            if (decision != "transfer" or not other or other["status"] != "unreviewed"
+                    or other.get("account") == txn.get("account") or not _same(other["amount"], -txn["amount"])):
+                raise gone
+            return f"Money moved {'to' if txn['amount'] < 0 else 'from'} {other['account']}"
+        candidates, taken = await load_candidates(db, [txn])
+        c = next((c for c in candidates if c["key"] == key), None)
+        if (not c or key in taken or c["decision"] != decision or not _same(c["amount"], txn["amount"])
+                or _gap(c["date"], txn["date"]) > MATCH_DAYS):
+            raise gone
+        return c["label"]
 
     async def _txn(txn_id: str) -> dict:
         txn = await db.bank_transactions.find_one({"id": txn_id}, {"_id": 0})
@@ -367,10 +504,27 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
                 spent if body.decision == "personal" else None),
             "note": (body.note or "").strip(), "decided_at": now_iso(), "decided_by": user.get("id"),
         }
-        # Claim the row first, only if it is still unreviewed: a double click decides it once.
-        claimed = await db.bank_transactions.update_one({"id": txn_id, "status": "unreviewed"}, {"$set": fields})
+        key = (body.match_key or "").strip() or None
+        if key:
+            fields.update({"match_key": key, "match_label": await _check_match(txn, key, body.decision)})
+        # Claim the row first, only if it is still unreviewed: a double click decides it once. A record
+        # can be matched by one row only (unique index on match_key).
+        try:
+            claimed = await db.bank_transactions.update_one({"id": txn_id, "status": "unreviewed"}, {"$set": fields})
+        except DuplicateKeyError:
+            raise HTTPException(status_code=409, detail="Another transaction was just matched to that. Refresh the list.")
         if claimed.modified_count != 1:
             raise HTTPException(status_code=409, detail="That transaction was already sorted. Refresh the list.")
+        if key and key.startswith("bank:"):
+            # The other half of the move is a transfer too.
+            try:
+                await db.bank_transactions.update_one(
+                    {"id": key[5:], "status": "unreviewed"},
+                    {"$set": {"status": "transfer", "match_key": f"bank:{txn_id}",
+                              "match_label": f"Money moved {'from' if txn['amount'] < 0 else 'to'} {txn['account']}",
+                              "decided_at": fields["decided_at"], "decided_by": fields["decided_by"]}})
+            except DuplicateKeyError:
+                pass
         if not business_amount:
             return await _txn(txn_id)
         payee = txn.get("payee") or "Bank transaction"
@@ -407,11 +561,15 @@ def make_bank_domain(*, api, db, business_today, now_iso, require_admin_and_perm
         reset = await db.bank_transactions.update_one(
             {"id": txn_id, "status": txn["status"]},
             {"$set": {"status": "unreviewed"},
-             "$unset": {"category": "", "business_amount": "", "personal_amount": "", "note": "",
-                        "decided_at": "", "decided_by": "", "expense_id": ""}})
+             "$unset": UNDO_FIELDS})
         if reset.modified_count != 1:
             raise HTTPException(status_code=409, detail="That transaction just changed. Refresh the list.")
         await deletion_log.delete_one(db, "expenses", {"bank_transaction_id": txn_id})
+        if (txn.get("match_key") or "").startswith("bank:"):
+            # The other half of the move goes back too, if it is still matched to this one.
+            await db.bank_transactions.update_one(
+                {"id": txn["match_key"][5:], "match_key": f"bank:{txn_id}"},
+                {"$set": {"status": "unreviewed"}, "$unset": UNDO_FIELDS})
         return await _txn(txn_id)
 
     @api.delete("/admin/bank/imports/{import_id}")

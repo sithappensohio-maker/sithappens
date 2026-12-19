@@ -69,3 +69,18 @@ test("a sorted row says what it was sorted as", () => {
     .toBe("Split · $40.00 business (Other), $14.59 personal");
   expect(decisionText({ status: "already_counted" })).toBe("Already counted");
 });
+
+test("a suggested match is shown and one click accepts it", async () => {
+  const hinted = { ...OUT, suggestion: { decision: "already_counted", match_key: "expense:e1", label: "Bill paid: Electric (Utilities)" } };
+  api.get.mockImplementation((url) => url === "/expenses/categories"
+    ? Promise.resolve({ data: { categories: [] } })
+    : Promise.resolve({ data: { transactions: [hinted, IN], accounts: ["Relay"], unreviewed: 2, imports: [], start_date: "2027-01-01" } }));
+  await act(async () => { root = createRoot(container); root.render(<BankTab />); });
+  await flush();
+  expect($("bank-suggestion-t-out").textContent).toContain("Looks like: Bill paid: Electric (Utilities)");
+  expect($("bank-suggestion-t-in")).toBeNull();
+  await act(async () => { $("bank-accept-t-out").click(); });
+  await flush();
+  expect(api.post).toHaveBeenCalledWith("/admin/bank/transactions/t-out/decide",
+    { decision: "already_counted", match_key: "expense:e1" });
+});

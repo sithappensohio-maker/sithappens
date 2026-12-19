@@ -264,6 +264,11 @@ export default function BankTab({ onExpensesChanged }) {
       body: `Removes the ${money(t.business_amount)} expense it added and puts it back in To sort.`,
       confirmText: "Undo", tone: "danger",
     }))) return;
+    if ((t.match_key || "").startsWith("bank:") && !(await confirm({
+      title: "Undo this transfer?",
+      body: "The other half of the transfer, in your other account, goes back to To sort too.",
+      confirmText: "Undo both", tone: "danger",
+    }))) return;
     act(`u-${t.id}`, async () => {
       await api.post(`/admin/bank/transactions/${t.id}/undo`);
       if (t.expense_id) onExpensesChanged?.();
@@ -314,7 +319,7 @@ export default function BankTab({ onExpensesChanged }) {
       <div className="flex flex-wrap items-center gap-2">
         {chip("unreviewed", "To sort")}{chip("reviewed", "Sorted")}{chip("all", "All")}
         {accounts.length > 1 && (
-          <select value={account} onChange={(e) => setAccount(e.target.value)} className={`${input} w-auto`} data-testid="bank-account-filter">
+          <select value={account} onChange={(e) => setAccount(e.target.value)} className="bg-[var(--sh-card-base)] border border-shBorder rounded p-2 text-shText text-sm" data-testid="bank-account-filter">
             <option value="">All accounts</option>
             {accounts.map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
@@ -349,7 +354,16 @@ export default function BankTab({ onExpensesChanged }) {
                 {t.status === "unreviewed" ? (
                   sorting ? (
                     <SortForm txn={t} mode={open.mode} categories={categories} busy={b} onSave={(body) => decide(t, body)} onCancel={() => setOpen(null)}/>
-                  ) : (
+                  ) : (<>
+                    {t.suggestion && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-shPrimary/40 bg-shPrimary/10 p-2 text-[13px]" data-testid={`bank-suggestion-${t.id}`}>
+                        <span className="text-shText"><i className="fas fa-link text-shPrimary mr-1"/>Looks like: {t.suggestion.label}</span>
+                        <button disabled={b} onClick={() => decide(t, { decision: t.suggestion.decision, ...(t.suggestion.match_key ? { match_key: t.suggestion.match_key } : {}) })}
+                                className={`${primaryBtn} py-1`} data-testid={`bank-accept-${t.id}`}>
+                          Yes, {DECISION_LABEL[t.suggestion.decision]}
+                        </button>
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-2 mt-3">
                       {out ? (<>
                         <button onClick={() => setOpen({ id: t.id, mode: "business" })} className={primaryBtn} data-testid={`bank-business-${t.id}`}>Business</button>
@@ -364,12 +378,13 @@ export default function BankTab({ onExpensesChanged }) {
                         <button disabled={b} onClick={() => decide(t, { decision: "other_income" })} className={ghostBtn} data-testid={`bank-other-income-${t.id}`}>Other income</button>
                       </>)}
                     </div>
-                  )
+                  </>)
                 ) : (
                   <div className="flex flex-wrap items-center gap-2 mt-2 text-[12px]">
                     <span className={`px-2 py-0.5 rounded border font-black uppercase tracking-widest text-[11px] ${DECISION_TONE[t.status] || "bg-[var(--sh-card-base)] text-shTextMuted border-shBorder"}`} data-testid={`bank-decision-${t.id}`}>
                       {decisionText(t)}
                     </span>
+                    {t.match_label && <span className="text-shTextMuted break-words" data-testid={`bank-match-${t.id}`}><i className="fas fa-link mr-1"/>{t.match_label}</span>}
                     {t.note && <span className="text-shTextMuted break-words">{t.note}</span>}
                     {canDelete && (
                       <button onClick={() => undo(t)} disabled={busy === `u-${t.id}`} className={`${ghostBtn} py-1`} data-testid={`bank-undo-${t.id}`}>Undo</button>
