@@ -78,14 +78,18 @@ function CheckoutModalBody({ booking, services, onClose, onRequestCancel, lateDa
         const rows = data.bookings || [];
         // A friends & family booking leaves as its group, whichever family each
         // dog belongs to; a family's own dogs as the household (with a dog that
-        // joined a stay under way — same group, a later start).
+        // joined a stay under way — same group, a later start). A family's
+        // boarding dogs leave together when they go home the same day, whatever
+        // day each arrived (as the server's household_checkout_rows lists them).
         const fresh = rows.find(b => b.id === booking.id) || booking;
         setAnchorGone(groupReload > 0 && !rows.some(b => b.id === booking.id));
         const ffGroup = isFriendsFamily(fresh) && fresh.group_id;
+        const sameGoHome = booking.service_type === "boarding" && !!booking.end_date;
         const active = rows.filter(b =>
           (ffGroup ? b.group_id === fresh.group_id
                    : b.client_id === booking.client_id &&
-                     (b.date === booking.date || (!!booking.group_id && b.group_id === booking.group_id))) &&
+                     (sameGoHome ? b.end_date === booking.end_date
+                                 : (b.date === booking.date || (!!booking.group_id && b.group_id === booking.group_id)))) &&
           b.service_type === booking.service_type &&
           b.status !== "completed" && !b.checked_out_at &&
           // A booked-but-never-arrived household dog (e.g. Bolt never

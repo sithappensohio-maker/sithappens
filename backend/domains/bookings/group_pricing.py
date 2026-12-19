@@ -159,20 +159,27 @@ async def apply_group_pricing(created: List[dict], body: Any, group_id: str) -> 
 async def household_checkout_rows(anchor: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Find the dogs that should close on one household ticket.
 
-    New reservations use group_id. Legacy/separately-entered daycare and
-    boarding rows are also grouped when owner, service, and stay dates match.
+    New reservations use group_id. Separately-entered rows are grouped too:
+    daycare when owner and day match, boarding when owner and GO-HOME day
+    (end_date) match — the same family's dogs leaving together, whichever day
+    each one arrived (booked on its own, joined later, came a day after).
     """
     service_type = anchor.get("service_type")
     if service_type not in ("daycare", "boarding") and not anchor.get("group_id"):
         return [anchor]
     same_visit: Dict[str, Any] = {"date": anchor.get("date")}
-    if service_type == "boarding" and anchor.get("group_id"):
-        # a dog that joined the stay under way (group_add) starts later but leaves with its group
+    if service_type == "boarding" and anchor.get("end_date"):   # (no end day: same start day, as before)
+        # The day a boarding dog arrived doesn't split the family at pickup (it
+        # used to: same start day or one group_id was required, so dogs booked
+        # apart left one by one). The shared end_date below is what keeps one
+        # answer right for every dog: the late-stay question's nights, the extra
+        # nights added, and whether the household is leaving early.
+        same_visit = {}
+    elif service_type == "boarding" and anchor.get("group_id"):
         same_visit = {"$or": [same_visit, {"group_id": anchor.get("group_id")}]}
     q: Dict[str, Any] = {
         "client_id": anchor.get("client_id"),
         "service_type": service_type,
-        "$and": [same_visit],
         "status": {"$nin": ["completed", "cancelled", "rejected"]},
         "$or": [{"checked_out_at": {"$exists": False}}, {"checked_out_at": None}],
         # Front Desk household-checkout fix — a booked-but-never-arrived
@@ -183,6 +190,8 @@ async def household_checkout_rows(anchor: Dict[str, Any]) -> List[Dict[str, Any]
         # on one combined household ticket.
         "checked_in_at": {"$exists": True, "$nin": [None, ""]},
     }
+    if same_visit:
+        q["$and"] = [same_visit]
     if service_type == "boarding":
         q["end_date"] = anchor.get("end_date")
     elif anchor.get("group_id") and service_type not in ("daycare", "boarding"):
