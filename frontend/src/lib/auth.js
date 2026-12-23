@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback } from "react";
+import { readLanding } from "./landing";
 import { api, clearSharedApiCache, formatErr } from "./api";
 import { clearAllAuthCarts } from "./cartIntent";
 import { clearAllRecent } from "./shopRecent";
@@ -105,6 +106,8 @@ export function AuthProvider({ children }) {
       const payload = { email, password, name };
       if (referredByCode) payload.referred_by_code = referredByCode;
       if (heardFrom) payload.heard_from = heardFrom;   // "How did you hear about us?" (domains/growth)
+      const landing = readLanding();                   // arrived from the public website (lib/landing)
+      if (landing) payload.landing = landing;
       const { data } = await api.post("/auth/register", payload);
       // Already on file with no login: the server emailed a one-time link to
       // that inbox instead of signing anyone in. Nothing to store — say so.

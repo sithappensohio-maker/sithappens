@@ -2,7 +2,7 @@
 import Buttons from "./Buttons.astro";
 import Img from "./Img.astro";
 import Paras from "./Paras.astro";
-const { hero, hasMeetGreet } = Astro.props;
+const { hero, ctx } = Astro.props;
 ---
 <section class={`hero ${hero.image ? "" : "no-image"}`} aria-labelledby="page-title">
   <div class="wrap hero-grid">
@@ -10,7 +10,7 @@ const { hero, hasMeetGreet } = Astro.props;
       {hero.eyebrow && <p class="eyebrow">{hero.eyebrow}</p>}
       <h1 id="page-title">{hero.heading}</h1>
       <Paras text={hero.lede} class="lede" />
-      <Buttons buttons={hero.buttons} hasMeetGreet={hasMeetGreet} />
+      <Buttons buttons={hero.buttons} ctx={ctx} />
       {hero.note && <p class="note">{hero.note}</p>}
     </div>
     {hero.image && <div class="hero-photo"><Img image={hero.image} eager sizes="(max-width: 760px) 100vw, 45vw" /></div>}

@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { BackendError, createCache, postForm, visitorIp } from "../src/lib/backend.js";
 import { handleForms, whenLabel } from "../src/lib/forms.js";
-import { buttonHref } from "../src/lib/links.js";
+import { buttonHref, landingFor, linkContext, tagForApp } from "../src/lib/links.js";
 import {
   findRedirect, friendlyError, imageAttrs, pageKeyForPath, paragraphs, parseContact, parseMeetGreet,
   robotsTxt, safeRedirectTarget, securityHeaders, sitemapXml,
@@ -61,6 +61,37 @@ describe("rendering helpers", () => {
     expect(buttonHref({ action: "contact" })).toBe("/contact#form");
     expect(buttonHref({ href: "tel:3309785575" })).toBe("tel:3309785575");
     expect(buttonHref({ href: "javascript:alert(1)" })).toBe("/");
+  });
+});
+
+describe("links into the client app carry the website arrival", () => {
+  const url = new URL("https://www.x.test/dog-daycare?utm_source=google&utm_medium=cpc&utm_campaign=bad%20value&email=a@b.c");
+  const ctx = linkContext({ hasMeetGreet: false, bookingBase: "https://sithappens.app/", url });
+
+  test("the context takes the page and well-formed campaign tags only", () => {
+    expect(ctx).toEqual({ hasMeetGreet: false, bookingBase: "https://sithappens.app", page: "/dog-daycare",
+      utm: { utm_source: "google", utm_medium: "cpc" } });
+  });
+
+  test("only links into the app are tagged, keeping their own query", () => {
+    expect(buttonHref({ href: "https://sithappens.app/portal?book=daycare" }, ctx))
+      .toBe("https://sithappens.app/portal?book=daycare&from=website&page=%2Fdog-daycare&utm_source=google&utm_medium=cpc");
+    expect(tagForApp("https://sithappens.app.evil.test/x", ctx)).toBe("https://sithappens.app.evil.test/x");
+    expect(buttonHref({ href: "https://sithappensdogtraining.mypixieset.com/" }, ctx)).toBe("https://sithappensdogtraining.mypixieset.com/");
+    expect(buttonHref({ href: "/contact" }, ctx)).toBe("/contact");
+  });
+
+  test("forms send the same arrival", () => {
+    expect(landingFor(ctx)).toEqual({ site: "website", page: "/dog-daycare", utm_source: "google", utm_medium: "cpc" });
+  });
+
+  test("a posted form forwards where it was sent from", async () => {
+    const post = vi.fn(async () => ({ ok: true, status: 200, data: {} }));
+    const req = new Request("https://www.x.test/dog-boarding?utm_source=facebook", { method: "POST", body: fd({
+      form: "contact", name: "Ann", email: "a@b.co", phone: "3305550100", dog_name: "Rex", breed: "Lab", dog_age: "2",
+      interests: "boarding", message: "Hi" }) });
+    await handleForms(req, new URL(req.url), { post });
+    expect(post.mock.calls[0][1].landing).toEqual({ site: "website", page: "/dog-boarding", utm_source: "facebook" });
   });
 });
 

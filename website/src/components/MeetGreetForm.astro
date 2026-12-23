@@ -15,7 +15,7 @@ const date = state.date || v.date || "";
 const interestLabels = Object.entries(options?.interests || {
   daycare: "Daycare", boarding: "Boarding", in_person_training: "In-person training", not_sure: "Not sure yet",
 }).filter(([k]) => ["daycare", "boarding", "in_person_training", "grooming", "not_sure"].includes(k));
-const heard = Object.entries(options?.heard_from_channels || {}).filter(([k]) => !["referral", "partner"].includes(k));
+const heard = Object.entries(options?.heard_from_channels || {}).filter(([k]) => !["referral", "partner", "website"].includes(k));
 const chosen = new Set(v.interests || []);
 const today = new Date().toISOString().slice(0, 10);
 const err = (k) => (e[k] ? { "aria-invalid": "true", "aria-describedby": `mg-${k}-err` } : {});

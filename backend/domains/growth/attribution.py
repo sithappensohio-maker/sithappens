@@ -36,9 +36,18 @@ LEAD_CHANNELS: Dict[str, str] = {
     "flyer": "Flyer or poster",
     "local_business": "Another local business",
     "other": "Other",
+    # Set by the code, never picked: they arrived through the public website
+    # (www.sithappensohiodogtraining.com) and didn't say how they found us.
+    "website": "Our website",
 }
 # The channels a person can pick on a form (the two code-driven ones are set by the code itself).
-PICKABLE = [k for k in LEAD_CHANNELS if k not in ("referral", "partner")]
+PICKABLE = [k for k in LEAD_CHANNELS if k not in ("referral", "partner", "website")]
+
+# Where on the public website someone arrived from. Only these keys, only
+# these shapes: it is copied from a link anyone can type, so nothing free-form.
+LANDING_SITES = ("website",)
+_LANDING_PAGE = re.compile(r"^/[a-z0-9\-/]{0,80}$")
+_UTM = re.compile(r"^[A-Za-z0-9_.\-]{1,60}$")
 
 CODE_RE = re.compile(r"^[A-Z0-9]{3,20}$")
 # Client statuses that still count as "new" — a form they fill in can tell us where they came from.
@@ -71,36 +80,61 @@ async def resolve_code(db, raw: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def lead_source(*, resolved: Optional[dict], heard_from: str = "", detail: str = "", via: str) -> Optional[dict]:
-    """The one `lead_source` shape. A code beats what they ticked: it is proof."""
+def clean_landing(raw: Any) -> Optional[Dict[str, str]]:
+    """The public-website arrival a form or sign-up carried, or None.
+
+    {"site": "website", "page": "/dog-daycare", "utm_source": "google", ...}.
+    Unknown keys and anything that isn't the expected shape are dropped."""
+    if not isinstance(raw, dict) or raw.get("site") not in LANDING_SITES:
+        return None
+    out: Dict[str, str] = {"site": raw["site"]}
+    page = str(raw.get("page") or "").strip().lower()
+    if _LANDING_PAGE.match(page):
+        out["page"] = page
+    for key in ("utm_source", "utm_medium", "utm_campaign"):
+        val = str(raw.get(key) or "").strip()
+        if _UTM.match(val):
+            out[key] = val
+    return out
+
+
+def lead_source(*, resolved: Optional[dict], heard_from: str = "", detail: str = "", via: str,
+                landing: Optional[dict] = None) -> Optional[dict]:
+    """The one `lead_source` shape. A code beats what they ticked: it is proof.
+    What they ticked beats "came through the website" (which says where, not how)."""
     now = datetime.now(timezone.utc).isoformat()
+    land = clean_landing(landing)
+    extra = {"landing": land} if land else {}
     if resolved and resolved.get("kind") == "partner":
         return {"channel": "partner", "partner_id": resolved["partner_id"], "detail": resolved.get("name") or "",
-                "via": via, "at": now}
+                "via": via, "at": now, **extra}
     if resolved and resolved.get("kind") == "client":
-        return {"channel": "referral", "detail": resolved.get("code") or "", "via": via, "at": now}
-    channel = heard_from if heard_from in LEAD_CHANNELS else ("other" if heard_from or detail else "")
+        return {"channel": "referral", "detail": resolved.get("code") or "", "via": via, "at": now, **extra}
+    # "website" is ours to set from a real arrival, never something a form can claim.
+    picked = heard_from if heard_from in LEAD_CHANNELS and heard_from != "website" else ""
+    channel = picked or ("other" if heard_from or detail else "") or ("website" if land else "")
     if not channel:
         return None
     text = (detail or ("" if heard_from in LEAD_CHANNELS else heard_from) or "").strip()[:200]
-    return {"channel": channel, "detail": text, "via": via, "at": now}
+    return {"channel": channel, "detail": text, "via": via, "at": now, **extra}
 
 
-def new_client_fields(*, resolved: Optional[dict], heard_from: str = "", detail: str = "", via: str) -> Dict[str, Any]:
+def new_client_fields(*, resolved: Optional[dict], heard_from: str = "", detail: str = "", via: str,
+                      landing: Optional[dict] = None) -> Dict[str, Any]:
     """Fields for a brand-new client row. `referred_by_code` stays a CLIENT
     code only — the referral reward looks the referrer up by it."""
     out: Dict[str, Any] = {}
     if resolved and resolved.get("kind") == "partner":
         out["referred_by_partner_id"] = resolved["partner_id"]
         out["referral_offer"] = resolved.get("offer") or ""
-    src = lead_source(resolved=resolved, heard_from=heard_from, detail=detail, via=via)
+    src = lead_source(resolved=resolved, heard_from=heard_from, detail=detail, via=via, landing=landing)
     if src:
         out["lead_source"] = src
     return out
 
 
 async def stamp_existing(db, client_id: str, *, resolved: Optional[dict], heard_from: str = "",
-                         detail: str = "", via: str) -> None:
+                         detail: str = "", via: str, landing: Optional[dict] = None) -> None:
     """An existing record (a prospect reaching out again): fill only what is
     missing. A first touch is never overwritten by a later one, and an
     existing client's referral never changes hands."""
@@ -109,7 +143,7 @@ async def stamp_existing(db, client_id: str, *, resolved: Optional[dict], heard_
     if not c or (c.get("client_status") or "active") not in STILL_NEW:
         # A long-standing client filling in a form is not a new lead.
         return
-    fields = new_client_fields(resolved=resolved, heard_from=heard_from, detail=detail, via=via)
+    fields = new_client_fields(resolved=resolved, heard_from=heard_from, detail=detail, via=via, landing=landing)
     update: Dict[str, Any] = {}
     if fields.get("lead_source") and not c.get("lead_source"):
         update["lead_source"] = fields["lead_source"]

@@ -70,6 +70,7 @@ class ContactInquiryIn(BaseModel):
     heard_from: str = Field(default="", max_length=200)
     heard_from_channel: str = Field(default="", max_length=40)   # picked from domains/growth/attribution.LEAD_CHANNELS
     ref_code: str = Field(default="", max_length=24)             # a referral / partner link they arrived by
+    landing: Optional[Dict[str, Any]] = None                     # arrived from the public website (growth attribution.clean_landing)
     # Honeypot — hidden on the real form; bots fill it in. Never stored.
     website: str = Field(default="", max_length=500)
 
@@ -239,11 +240,15 @@ def register_public_site_routes(
             inquiry["referred_by"] = resolved["name"] if resolved["kind"] == "partner" else "A client's referral code"
             if resolved["kind"] == "partner" and resolved.get("offer"):
                 inquiry["referral_offer"] = resolved["offer"]
-        channel = body.heard_from_channel if body.heard_from_channel in growth_attribution.LEAD_CHANNELS else ""
+        # "website" is set from a real arrival (landing below), never claimed by the form.
+        channel = body.heard_from_channel if body.heard_from_channel in growth_attribution.LEAD_CHANNELS and body.heard_from_channel != "website" else ""
         if channel:
             inquiry["heard_from_channel"] = channel
+        landing = growth_attribution.clean_landing(body.landing)
+        if landing:
+            inquiry["landing"] = landing
         await growth_attribution.stamp_existing(db, client_id, resolved=resolved, heard_from=channel,
-                                                detail=inquiry["heard_from"], via="inquiry")
+                                                detail=inquiry["heard_from"], via="inquiry", landing=landing)
         await db.inquiries.insert_one(dict(inquiry))
 
         # Operator alert — durable (outbox retry, notification_log stamp); the

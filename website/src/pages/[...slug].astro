@@ -8,6 +8,7 @@ import Section from "../components/Section.astro";
 import { getInquiryOptions, getPage, getPhotography, getSite, getTrainingPrograms } from "../lib/backend.js";
 import { handleForms } from "../lib/forms.js";
 import { pageKeyForPath } from "../lib/site.js";
+import { linkContext } from "../lib/links.js";
 
 let site;
 try {
@@ -39,6 +40,7 @@ const [programs, photography, inquiryOptions] = await Promise.all([
 ]);
 const form = await handleForms(Astro.request, Astro.url);
 const hasMeetGreet = needs("meet_greet_form");
+const ctx = linkContext({ hasMeetGreet, bookingBase: site.booking_base_url, url: Astro.url });
 // One of each form per page (unique field ids).
 const seen = new Set();
 const sections = page.sections.filter((s) => {
@@ -50,7 +52,7 @@ const sections = page.sections.filter((s) => {
 Astro.response.headers.set("Cache-Control", Astro.request.method === "POST" ? "no-store" : "public, max-age=60, stale-while-revalidate=300");
 ---
 <Base site={site} title={page.title} description={page.description} url={page.url} noindex={page.noindex}
-      ogImage={page.og_image} jsonld={page.jsonld} banners={page.banners} current={key} hasMeetGreet={hasMeetGreet}>
-  <Hero hero={page.hero} hasMeetGreet={hasMeetGreet} />
-  {sections.map((s) => <Section s={s} hasMeetGreet={hasMeetGreet} live={{ programs, photography, inquiryOptions }} form={form} />)}
+      ogImage={page.og_image} jsonld={page.jsonld} banners={page.banners} current={key} hasMeetGreet={hasMeetGreet} ctx={ctx}>
+  <Hero hero={page.hero} ctx={ctx} />
+  {sections.map((s) => <Section s={s} ctx={ctx} live={{ programs, photography, inquiryOptions }} form={form} />)}
 </Base>

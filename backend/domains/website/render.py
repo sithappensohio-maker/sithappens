@@ -22,9 +22,11 @@ DEFAULT_BOOKING = "https://sithappens.app"
 
 # book:<service> → path in the client app. One table, so the booking address
 # can change (deep links, a new portal route) without editing any page.
+# Daycare and boarding open the portal's booking wizard on that service
+# (a guest signs in or creates an account first and comes straight back).
 BOOKING_PATHS = {
-    "daycare": "/daycare",
-    "boarding": "/boarding",
+    "daycare": "/portal?book=daycare",
+    "boarding": "/portal?book=boarding",
     "training": "/training",
     "photography": "/photography",
 }

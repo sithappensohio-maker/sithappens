@@ -7,7 +7,7 @@ import Paras from "./Paras.astro";
 import MeetGreetForm from "./MeetGreetForm.astro";
 import ContactForm from "./ContactForm.astro";
 
-const { s, hasMeetGreet, live = {}, form = {} } = Astro.props;
+const { s, ctx = {}, live = {}, form = {} } = Astro.props;
 const headingId = `h-${s.id}`;
 const programs = (live.programs?.programs || []);
 const sessions = (live.photography?.session_types || []);
@@ -23,7 +23,7 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
           {s.eyebrow && <p class="eyebrow">{s.eyebrow}</p>}
           {s.heading && <h2 id={headingId}>{s.heading}</h2>}
           <Paras text={s.body} class="lede" />
-          <Buttons buttons={s.buttons} hasMeetGreet={hasMeetGreet} />
+          <Buttons buttons={s.buttons} ctx={ctx} />
         </div>
       </div>
     ) : s.type === "cta" ? (
@@ -32,7 +32,7 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
           {s.heading && <h2 id={headingId}>{s.heading}</h2>}
           <Paras text={s.body} class="lede" />
         </div>
-        <Buttons buttons={s.buttons} hasMeetGreet={hasMeetGreet} />
+        <Buttons buttons={s.buttons} ctx={ctx} />
       </div>
     ) : (
       <>
@@ -50,7 +50,7 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
               {s.eyebrow && <p class="eyebrow">{s.eyebrow}</p>}
               {s.heading && <h2 id={headingId}>{s.heading}</h2>}
               <Paras text={s.body} class="lede" />
-              <Buttons buttons={s.buttons} hasMeetGreet={hasMeetGreet} />
+              <Buttons buttons={s.buttons} ctx={ctx} />
             </div>
             {s.pricing?.available ? (
               <div class="price-card">
@@ -137,7 +137,7 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
         {s.type === "meet_greet_form" && <MeetGreetForm state={form.meet_greet} options={live.inquiryOptions} />}
         {s.type === "contact_form" && <ContactForm state={form.contact} options={live.inquiryOptions} />}
 
-        {!["pricing", "cta", "image_text"].includes(s.type) && <Buttons buttons={s.buttons} hasMeetGreet={hasMeetGreet} />}
+        {!["pricing", "cta", "image_text"].includes(s.type) && <Buttons buttons={s.buttons} ctx={ctx} />}
       </>
     )}
   </div>

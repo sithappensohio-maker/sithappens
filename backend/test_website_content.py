@@ -130,7 +130,7 @@ def test_resolved_page_fills_facts_buttons_and_structured_data():
     assert out["missing_facts"] == []
     hero_buttons = {b["label"]: b for b in out["hero"]["buttons"]}
     assert hero_buttons["Request a free meet & greet"]["action"] == "meet_greet"
-    assert hero_buttons["Book daycare"]["href"] == "https://app.example-dogs.test/daycare"
+    assert hero_buttons["Book daycare"]["href"] == "https://app.example-dogs.test/portal?book=daycare"
     rates = next(s for s in out["sections"] if s["type"] == "pricing")
     assert [r["price"] for r in rates["pricing"]["rows"]] == ["$30", "$15", "50% off"]
     types = {d["@type"] for d in out["jsonld"]}

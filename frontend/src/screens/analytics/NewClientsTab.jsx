@@ -96,6 +96,15 @@ export default function NewClientsTab() {
               "Not asked" is people from before the question was added, or added by staff.
             </p>
           </Card>
+          {data.website && (
+            <Card title={`Through the website (${data.website.new} new · ${data.website.booked} booked · ${data.website.inquiries} inquiries)`} testid="new-clients-website">
+              <FunnelTable rows={data.website.pages} testid="new-clients-website-page" emptyText="No new clients from the website in this window." />
+              <p className="text-[12px] text-shTextMuted mt-3">
+                New clients whose first request came through sithappensohiodogtraining.com, by the page they started on,
+                whatever they said about how they found us.
+              </p>
+            </Card>
+          )}
           {data.partners.length > 0 && (
             <Card title="Partner codes" testid="new-clients-partners">
               <FunnelTable rows={data.partners} testid="new-clients-partner" emptyText="" />

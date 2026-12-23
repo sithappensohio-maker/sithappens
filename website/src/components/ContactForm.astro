@@ -9,7 +9,7 @@ const e = state.errors || {};
 const interests = Object.entries(options?.interests || { daycare: "Daycare", boarding: "Boarding", in_person_training: "In-person training", not_sure: "Not sure — help me choose" });
 const concerns = Object.entries(options?.concerns || { other: "Other" });
 const contact = Object.entries(options?.preferred_contact || { call: "Call", text: "Text", email: "Email" });
-const heard = Object.entries(options?.heard_from_channels || {}).filter(([k]) => !["referral", "partner"].includes(k));
+const heard = Object.entries(options?.heard_from_channels || {}).filter(([k]) => !["referral", "partner", "website"].includes(k));
 const has = (k, val) => (v[k] || []).includes(val);
 const err = (k) => (e[k] ? { "aria-invalid": "true", "aria-describedby": `cf-${k}-err` } : {});
 ---

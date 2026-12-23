@@ -4,7 +4,7 @@ The marketing website moves off Webador to a site we host ourselves. It stays
 separate from the client portal at sithappens.app, but reads its business facts
 from the app, so a price or an hour is never typed twice.
 
-Status: **phases 1–4 done (inventory, backend, admin Website section, website container).** Nothing is live. No domain,
+Status: **phases 1–5 done (inventory, backend, admin Website section, website container, booking links + attribution).** Nothing is live. No domain,
 DNS, tunnel or production setting has changed.
 
 ## Plan
@@ -16,8 +16,8 @@ DNS, tunnel or production setting has changed.
 | 3 | Admin → Website section (`/admin/website`: Pages, Photos, Banners, Settings) | done |
 
 | 4 | Website container (Astro, server-rendered), Compose service on `127.0.0.1:8090` | done |
-| 5 | Booking links into the portal + "came from the website" attribution | next |
-| 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | |
+| 5 | Booking links into the portal + "came from the website" attribution | done |
+| 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | next |
 | 7 | Private preview hostname behind Cloudflare Access | |
 | 8 | Launch (owner approval): tunnel route, DNS, redirects, Search Console, Google Business Profile | |
 
@@ -221,4 +221,45 @@ WEBSITE_URL=http://127.0.0.1:8090 npm run test:e2e              # every page: ax
 * The Docker image was not built on the development PC (no Docker there). CI
   builds the site (`website` job), and the image's first build happens on the
   server.
+
+## Phase 5 — booking links and "came from the website"
+
+**Booking links.** "Book daycare" and "Book boarding" go to
+`https://sithappens.app/portal?book=daycare` (or `boarding`). The portal
+(`screens/Portal.jsx`, `lib/landing.js`) then opens the booking wizard with
+that service already chosen, through the same gate as Book Now:
+* no dog yet → "Add your dog";
+* setup incomplete → the checklist;
+* otherwise → the wizard.
+
+A signed-out visitor is sent to sign in or register first, then lands back in
+the wizard. Only `daycare`, `boarding`, `training` and `grooming` are
+accepted. The photography link (`?view=photography&book=<id>`) is unchanged.
+
+**Tagging.** Every link from the website into the app carries
+`from=website&page=/the-page` plus any `utm_source`/`utm_medium`/`utm_campaign`
+the visitor arrived with. Nothing about the person is added.
+* The app keeps that for the browser tab only (sessionStorage, no cookie).
+* Sign-up then sends it as `landing`.
+* The website's own meet & greet and contact forms send the same `landing`.
+
+**What the app records** (`domains/growth/attribution.py`):
+* `lead_source.landing = {site, page, utm_*}` on the new client, first touch
+  only.
+* `inquiries.landing` on the inquiry.
+* The server re-checks every value. Only `site: "website"`, a short lowercase
+  path and `utm_*` made of letters and digits are kept.
+* Lead source **"Our website"** is used only when the person didn't say how
+  they found us. Their answer, or a referral/partner code, still wins, and the
+  website arrival is kept beside it.
+* A form can't claim "website" as its answer, and it is never offered as a
+  choice.
+
+**Report.** Analytics → New Clients has a **"Through the website"** card: new
+clients, how many booked and came in, and inquiries, broken down by the page
+they arrived on.
+
+Tests: `backend/test_website_attribution.py`, `frontend/src/lib/landing.test.js`,
+`frontend/src/screens/analytics/newClientsWebsite.test.js`, plus the link
+tests in `website/tests/site.test.js`.
 

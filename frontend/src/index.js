@@ -4,6 +4,11 @@ import { BrowserRouter } from "react-router-dom";
 import "@/index.css";
 import "@/components/training/practiceTypography.css";
 import App from "@/App";
+import { captureLanding } from "@/lib/landing";
+
+// Remember a visitor who arrived from the public website (sessionStorage only),
+// before any redirect to sign-in rewrites the address.
+captureLanding(window.location.search);
 
 // Keep the app aligned to the *visible* mobile viewport. `100vh` can include
 // browser chrome or the area hidden by the on-screen keyboard, which makes

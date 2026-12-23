@@ -14,6 +14,11 @@ are what somebody said):
 
 Then for each channel: how many signed up, how many booked a real visit
 (a Meet & Greet is not one), and how many actually came (a completed visit).
+
+Separately, "Through the website": every new client whose first contact came
+through the public website (lead_source.landing), whatever channel they also
+named, by the page they arrived on, so the owner can see which pages bring
+paying customers.
 """
 from __future__ import annotations
 
@@ -68,10 +73,26 @@ def build(*, clients: Iterable[dict], booked: set, visited: set, inquiry_channel
             p["visited"] += v
     channels = sorted(rows.values(), key=lambda r: (r["key"] == "unknown", -r["new"], r["label"]))
 
+    web = {"new": 0, "booked": 0, "visited": 0}
+    web_pages: Dict[str, Dict[str, Any]] = {}
+    for c in clients:
+        land = (c.get("lead_source") or {}).get("landing") or {}
+        if land.get("site") != "website":
+            continue
+        b, v = c.get("id") in booked, c.get("id") in visited
+        page = land.get("page") or "/"
+        p = web_pages.setdefault(page, {"key": page, "label": page, "new": 0, "booked": 0, "visited": 0})
+        for target in (web, p):
+            target["new"] += 1
+            target["booked"] += b
+            target["visited"] += v
+
     inq = {"total": 0, "booked": 0}
     inq_by: Dict[str, int] = {}
+    web_inquiries = 0
     for i in inquiries:
         inq["total"] += 1
+        web_inquiries += bool(((i.get("landing") or {}).get("site")) == "website")
         inq["booked"] += bool(i.get("client_id") in booked)
         key = i.get("heard_from_channel") or ("other" if (i.get("heard_from") or "").strip() else "unknown")
         inq_by[key] = inq_by.get(key, 0) + 1
@@ -92,6 +113,8 @@ def build(*, clients: Iterable[dict], booked: set, visited: set, inquiry_channel
         "partners": sorted(partners.values(), key=lambda p: -p["new"]),
         "inquiries": {**inq, "by_channel": _list(inq_by)},
         "events": {"guests": guests, "by_heard_from": _list(ev_by)},
+        "website": {**web, "inquiries": web_inquiries,
+                    "pages": sorted(web_pages.values(), key=lambda r: (-r["new"], r["key"]))},
     }
 
 
@@ -113,7 +136,7 @@ async def gather(db, *, start_iso: str) -> Dict[str, Any]:
     inquiry_channel: Dict[str, str] = {}
     inquiries = []
     async for i in db.inquiries.find({"created_at": {"$gte": start_iso}},
-                                     {"_id": 0, "client_id": 1, "heard_from_channel": 1, "heard_from": 1}):
+                                     {"_id": 0, "client_id": 1, "heard_from_channel": 1, "heard_from": 1, "landing": 1}):
         inquiries.append(i)
         if i.get("client_id") and i.get("heard_from_channel"):
             inquiry_channel.setdefault(i["client_id"], i["heard_from_channel"])
