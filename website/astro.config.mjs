@@ -19,7 +19,9 @@ export default defineConfig({
     allowedDomains: [
       { hostname: "www.sithappensohiodogtraining.com", protocol: "https" },
       { hostname: "sithappensohiodogtraining.com", protocol: "https" },
-      { hostname: "preview.sithappensohiodogtraining.com", protocol: "https" },
+      // Private preview before launch, on the app's own Cloudflare zone behind
+      // Cloudflare Access (docs/website/PREVIEW_AND_LAUNCH.md).
+      { hostname: "website-preview.sithappens.app", protocol: "https" },
     ],
     // A strict Content-Security-Policy <meta> with hashes for Astro's own
     // scripts and styles. No third-party scripts, fonts or frames: fonts and

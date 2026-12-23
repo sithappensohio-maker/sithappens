@@ -1,12 +1,22 @@
 # Public website: private preview and launch runbook
 
 Phase 7 puts the new website on a **private** address,
-`preview.sithappensohiodogtraining.com`, that only people you list can open.
-You then review it on real phones and finish the content. Phase 8, the launch,
-is a separate decision with its own steps at the end of this document.
+`website-preview.sithappens.app`, that only people you list can open. You then
+review it on real phones and finish the content. Phase 8, the launch on
+www.sithappensohiodogtraining.com, is a separate decision with its own steps
+at the end of this document.
 
-Nothing here changes `sithappens.app`, the Webador site, or email. Every step
-can be undone; the undo is listed with it.
+**Why the preview uses a sithappens.app address.** Checked on 2026-12-23 in
+your Cloudflare account: `sithappens.app` is a Cloudflare zone and the
+`sithappens` tunnel serves it. `sithappensohiodogtraining.com` is **not** on
+Cloudflare: its DNS is at Openprovider through Webador. Its website records
+point at Webador, its email (MX) goes to `mail.webador.com`, and its SPF
+covers Webador and MailerLite. A Cloudflare tunnel can only serve a domain
+whose DNS is on Cloudflare, so the preview uses the zone you already have, and
+moving the real domain is part of the launch.
+
+Nothing here changes the app's own address, the Webador site, or any email
+records. Every step can be undone; the undo is listed with it.
 
 ---
 
@@ -30,9 +40,9 @@ removed):
 
 Prices, hours, bookings, payments and client data are untouched.
 
-**How it gets to the server:** your usual way. The branch
-`feature/public-website-backend` is merged into `main` (through a pull
-request, so CI runs the new `website` and `website-e2e` checks too). Then the
+**How it gets to the server:** your usual way. The website was merged into
+`main` in PR #25. The small follow-up that allows the
+`website-preview.sithappens.app` address is merged the same way. Then the
 server pulls and rebuilds as normal. `update.sh` is not needed.
 
 ---
@@ -87,36 +97,49 @@ time with `scripts/website-smoke.sh`.
 *Check:* `scripts/website-enable.sh --status`
 *Undo:* `scripts/website-enable.sh --off` (stops the container; the app is not touched)
 
-## 3. Cloudflare Access: lock the preview address first
+## 3. Turn on Cloudflare Zero Trust (dashboard, once)
 
-Do this **before** creating the address, so it is never public, not even for
-a minute.
+Cloudflare Access, the lock in front of the preview, is part of **Zero
+Trust**. It isn't turned on for your account yet.
 
-1. Check that `sithappensohiodogtraining.com` is a zone in your Cloudflare
-   account (dash.cloudflare.com → Websites). If it isn't, stop here: the
-   domain's DNS is somewhere else, and that needs a separate decision.
-2. Cloudflare dashboard → **Zero Trust** → Access → **Applications** → Add
-   an application → **Self-hosted**.
+1. dash.cloudflare.com → **Zero Trust**.
+2. Choose a team name, for example `sithappens`. It becomes
+   `sithappens.cloudflareaccess.com`, the sign-in page reviewers see.
+3. Choose the **Free** plan (up to 50 users). Cloudflare may ask for a card
+   even for the free plan; it is not charged on Free.
+
+*Undo:* nothing to undo; an unused free plan costs nothing.
+
+## 4. Lock the preview address (dashboard)
+
+Do this **before** the address exists, so it is never public, not even for a
+minute.
+
+1. Zero Trust → Access → **Applications** → Add an application →
+   **Self-hosted**.
    * Name: `Website preview`
-   * Domain: `preview.sithappensohiodogtraining.com`
+   * Domain: `website-preview.sithappens.app`
    * Session duration: 24 hours
-3. Add a policy: **Allow**, Include → **Emails** → your email address (plus
+2. Add a policy: **Allow**, Include → **Emails** → your email address (plus
    anyone else who should review it). Login method: one-time PIN is fine.
-4. Save.
+3. Save.
 
-*Undo:* delete the Access application. Do that only after step 5's undo, or
+Only that one address is locked. The app at `sithappens.app` is not affected.
+
+*Undo:* delete the Access application. Do that only after step 6's undo, or
 the preview becomes public.
 
-## 4. Point the preview address at the website (server)
+## 5. Point the preview address at the website (server)
 
-Edit the tunnel's config (`/etc/cloudflared/config.yml`). Add the preview
-hostname **above** the catch-all line, next to the existing app hostname:
+The `sithappens` tunnel is configured by the file on the server
+(`/etc/cloudflared/config.yml`). Add the preview hostname **above** the
+catch-all line. Leave every existing line exactly as it is: today that file
+serves `sithappens.app` and `echoes.sithappens.app`.
 
 ```yaml
 ingress:
-  - hostname: sithappens.app          # existing: unchanged
-    service: http://localhost:8080
-  - hostname: preview.sithappensohiodogtraining.com
+  # …your existing hostnames, unchanged…
+  - hostname: website-preview.sithappens.app
     service: http://localhost:8090
   - service: http_status:404           # existing catch-all: stays last
 ```
@@ -128,26 +151,31 @@ sudo cloudflared tunnel ingress validate
 sudo systemctl restart cloudflared
 ```
 
-*Undo:* remove the two `preview` lines, then validate and restart again.
+The restart drops connections to the app for a second or two, so do it at a
+quiet time.
 
-## 5. Create the preview DNS record (server)
+*Undo:* remove the two `website-preview` lines, then validate and restart again.
+
+## 6. Create the preview DNS record (server)
 
 ```
-cloudflared tunnel route dns sithappens preview.sithappensohiodogtraining.com
+cloudflared tunnel route dns sithappens website-preview.sithappens.app
 ```
 
-This adds **one** new record (`preview` → the tunnel). It does not touch
-`www`, the bare domain, MX, SPF/DKIM (Resend) or anything Webador uses. In
-Cloudflare → DNS, confirm that `preview` is the only new record.
+This adds **one** record to the `sithappens.app` zone (`website-preview` → the
+tunnel, proxied). It does not touch the `sithappens.app` record itself,
+`echoes`, or any mail records (Resend/SES). In Cloudflare → sithappens.app →
+DNS, confirm that `website-preview` is the only new record.
 
-*Undo:* delete the `preview` record in Cloudflare → DNS.
+*Undo:* delete the `website-preview` record in Cloudflare → DNS.
 
-## 6. Review the preview
+## 7. Review the preview
 
-1. Open `https://preview.sithappensohiodogtraining.com`, sign in with the
-   one-time PIN, and browse every page.
-2. Search engines can't see it. Cloudflare Access blocks them, and the site
-   also sends `noindex` until launch.
+1. Open `https://website-preview.sithappens.app`, sign in with the one-time
+   PIN, and browse every page.
+2. Search engines can't see it. Cloudflare Access blocks them, the site sends
+   `noindex` until launch, and every page names
+   `www.sithappensohiodogtraining.com` as its real address.
 3. Do the **real-phone checklist** in `PUBLIC_WEBSITE.md` on one iPhone and
    one Android phone, on mobile data.
 4. In **Admin → Website**:
@@ -170,30 +198,61 @@ Use your own details and cancel test meet & greets afterwards.
 
 ## Launch (phase 8; separate decision, not during the preview)
 
-When you're happy with the preview:
+The real domain has to move its DNS to Cloudflare first. That touches its
+**email**, so answer these before starting:
 
-1. **Tunnel:** add `www.sithappensohiodogtraining.com` and
-   `sithappensohiodogtraining.com` → `http://localhost:8090` (step 4 again).
+* **Webador mail.** Does anyone use an `@sithappensohiodogtraining.com`
+  mailbox at Webador (MX `mail.webador.com`)? If yes, it keeps working only
+  while Webador hosts it. Cancelling Webador later would stop it, so it would
+  need a new home first (for example Google Workspace, or Cloudflare Email
+  Routing forwarding to the Gmail inbox).
+* **MailerLite.** The domain is verified for MailerLite sending (TXT and SPF).
+  Those records must be copied exactly so newsletters keep being delivered.
+* **Who controls the nameservers?** They are at Openprovider through Webador.
+  Check in Webador's domain settings that you can change nameservers. Some
+  builder plans require transferring the domain out first.
+
+Then:
+
+1. **Add the domain to Cloudflare** (Free plan): dash.cloudflare.com → Add a
+   domain → `sithappensohiodogtraining.com`. Cloudflare copies the existing
+   records. **Compare them line by line** with the current ones before going
+   further:
+   * the bare domain and `www` (Webador, for now);
+   * MX `mail.webador.com`;
+   * SPF `v=spf1 include:_spf.mlsend.com include:_spf.webador.com ~all`;
+   * the MailerLite verification TXT;
+   * both `google-site-verification` TXTs.
+
+   Add any that are missing. Set the web records to **DNS only** (grey cloud)
+   for now, so nothing about the live site changes.
+2. **Change the nameservers** at Webador/Openprovider to the two Cloudflare
+   gives you. Wait until Cloudflare says the zone is **Active** (minutes to a
+   day). The site and email keep working throughout, because the records are
+   identical.
+3. **Tunnel:** add `www.sithappensohiodogtraining.com` and
+   `sithappensohiodogtraining.com` → `http://localhost:8090` (like step 5).
    The site redirects the bare domain to `www`.
-2. **DNS:** in Cloudflare → DNS, note down the current Webador records for
-   `www` and the bare domain (so you can restore them). Then replace them
-   with the tunnel: `cloudflared tunnel route dns sithappens www.…` (and the
-   same for the bare domain). Leave the **MX and TXT records exactly as they
-   are**: email depends on them.
-3. **Admin → Website → Settings:** tick "Let search engines list the
+4. **Switch the web records:** note down the current `www` and bare-domain
+   records (so you can restore them). Then replace them with the tunnel:
+   `cloudflared tunnel route dns sithappens www.sithappensohiodogtraining.com`,
+   and the same for the bare domain. Leave the **MX and TXT records exactly as
+   they are**.
+5. **Admin → Website → Settings:** tick "Let search engines list the
    website".
-4. **Google Search Console:** verify the domain (paste the code into Website
-   Settings), submit `https://www.sithappensohiodogtraining.com/sitemap.xml`,
+6. **Google Search Console:** the domain is already verified (its TXT records
+   are kept). Submit `https://www.sithappensohiodogtraining.com/sitemap.xml`
    and request indexing of the home page.
-5. **Google Business Profile:** the website link should already say
-   `https://www.sithappensohiodogtraining.com`. Check it does.
-6. Check that the old addresses redirect: open `/the-dogs-of-sit-happens` and
+7. **Google Business Profile:** check the website link says
+   `https://www.sithappensohiodogtraining.com`.
+8. Check that the old addresses redirect: open `/the-dogs-of-sit-happens` and
    one old `/product/…` link.
-7. Keep the Webador subscription for a few weeks in case you need to roll
-   back, then cancel it.
+9. Keep Webador for a few weeks in case you need to roll back. Cancel it only
+   once email (if any) has moved.
 
-*Undo launch:* put the noted Webador DNS records back (Cloudflare → DNS) and
-remove the two hostnames from the tunnel. The preview keeps working.
+*Undo launch:* put the noted Webador records for `www` and the bare domain
+back in Cloudflare → DNS, and remove the two hostnames from the tunnel. Email
+is unaffected throughout. The preview keeps working.
 
 Still to decide before launch: whether sithappens.app's own logged-out pages
 (`/daycare`, `/boarding`, …) should redirect to the new website, so Google
