@@ -13,6 +13,9 @@ const programs = (live.programs?.programs || []);
 const sessions = (live.photography?.session_types || []);
 const money = (n) => (Number.isInteger(n) ? `$${n}` : `$${Number(n).toFixed(2)}`);
 const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact_form" ? "form" : s.id;
+// Card titles sit one level under the section heading; with no section
+// heading they are the next level after the page's h1 (no skipped levels).
+const Item = s.heading ? "h3" : "h2";
 ---
 <section class="section" id={anchor} aria-labelledby={s.heading ? headingId : undefined} data-section={s.type}>
   <div class="wrap">
@@ -69,10 +72,10 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
         {(s.type === "features" || s.type === "steps") && s.items.length > 0 && (
           s.type === "steps" ? (
             <ol class="grid steps-list">
-              {s.items.map((it, i) => <li class="card"><span class="step-num" aria-hidden="true">{i + 1}</span><h3>{it.title}</h3><p>{it.body}</p></li>)}
+              {s.items.map((it, i) => <li class="card"><span class="step-num" aria-hidden="true">{i + 1}</span><Item>{it.title}</Item><p>{it.body}</p></li>)}
             </ol>
           ) : (
-            <div class="grid">{s.items.map((it) => <div class="card"><h3>{it.title}</h3><p>{it.body}</p></div>)}</div>
+            <div class="grid">{s.items.map((it) => <div class="card"><Item>{it.title}</Item><p>{it.body}</p></div>)}</div>
           )
         )}
 
@@ -109,7 +112,7 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
               {programs.map((p) => (
                 <article class="card program-card">
                   <p class="tag">{p.type_label}</p>
-                  <h3>{p.name}</h3>
+                  <Item>{p.name}</Item>
                   {p.description && <p>{p.description}</p>}
                   <p class="price">{p.pricing?.display || "Contact us for pricing"}</p>
                 </article>
@@ -125,7 +128,7 @@ const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact
                 <article class="card program-card">
                   {t.cover_version && <img src={`/media/photography/cover/${encodeURIComponent(t.id)}?v=${encodeURIComponent(t.cover_version)}`} alt="" loading="lazy" decoding="async" width="640" height="400" />}
                   {t.kind_label && <p class="tag">{t.kind_label}</p>}
-                  <h3>{t.name}</h3>
+                  <Item>{t.name}</Item>
                   {t.description && <p>{t.description}</p>}
                   {t.base_price > 0 && <p class="price">{money(t.base_price)}{t.duration_minutes ? ` · ${t.duration_minutes} minutes` : ""}</p>}
                 </article>

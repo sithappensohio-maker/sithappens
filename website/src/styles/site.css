@@ -104,7 +104,7 @@ h3 { font-size: clamp(1.4rem, 2.2vw, 1.8rem); }
 .section-head .lede p:last-child { margin-bottom: 0; }
 .grid { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 26px; }
-.card h3 { font-size: 1.5rem; margin-bottom: 8px; }
+.card h2, .card h3 { font-size: 1.5rem; margin-bottom: 8px; }
 .card p { color: var(--muted); margin: 0; }
 .steps-list { list-style: none; padding: 0; margin: 0; }
 .hours-note { margin-top: 12px; }

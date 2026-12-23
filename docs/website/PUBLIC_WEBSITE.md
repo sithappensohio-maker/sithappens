@@ -4,7 +4,7 @@ The marketing website moves off Webador to a site we host ourselves. It stays
 separate from the client portal at sithappens.app, but reads its business facts
 from the app, so a price or an hour is never typed twice.
 
-Status: **phases 1–5 done (inventory, backend, admin Website section, website container, booking links + attribution).** Nothing is live. No domain,
+Status: **phases 1–6 done (inventory, backend, admin Website section, website container, booking links + attribution, automated QA).** Nothing is live. No domain,
 DNS, tunnel or production setting has changed.
 
 ## Plan
@@ -17,8 +17,8 @@ DNS, tunnel or production setting has changed.
 
 | 4 | Website container (Astro, server-rendered), Compose service on `127.0.0.1:8090` | done |
 | 5 | Booking links into the portal + "came from the website" attribution | done |
-| 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | next |
-| 7 | Private preview hostname behind Cloudflare Access | |
+| 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | done (real-phone pass happens on the preview, phase 7) |
+| 7 | Private preview hostname behind Cloudflare Access | next |
 | 8 | Launch (owner approval): tunnel route, DNS, redirects, Search Console, Google Business Profile | |
 
 ## Phase 1 — what the Webador site has today (fetched 2026-12-23)
@@ -189,7 +189,7 @@ npm ci
 npm test                      # unit tests (no network)
 npm run build
 BACKEND_URL=http://127.0.0.1:8001 node dist/server/entry.mjs    # → http://127.0.0.1:8090
-WEBSITE_URL=http://127.0.0.1:8090 npm run test:e2e              # every page: axe WCAG 2.2 AA, console/CSP errors, sideways scroll; 4 screen sizes
+npm run test:e2e              # starts a seeded test app + the built site itself; see phase 6
 ```
 
 ### Settings
@@ -262,4 +262,52 @@ they arrived on.
 Tests: `backend/test_website_attribution.py`, `frontend/src/lib/landing.test.js`,
 `frontend/src/screens/analytics/newClientsWebsite.test.js`, plus the link
 tests in `website/tests/site.test.js`.
+
+## Phase 6 — automated quality checks
+
+`cd website && npm run build && npm run test:e2e` runs the whole set.
+Playwright starts everything itself:
+1. Seeds a throwaway database (`backend/e2e_website_seed.py` →
+   `sit_happens_test_e2e_website`; the name must contain "test" and the
+   database is wiped first).
+2. Starts the app's backend on :8031 with email switched off.
+3. Starts the built website on :8091.
+
+It runs the same way in CI (`website-e2e` job), which keeps the Lighthouse
+reports and any failure traces as a download.
+
+| File | What it checks |
+|---|---|
+| `e2e/pages.spec.js` | Every page at 4 sizes (320 px phone, 412 px phone, 1280 and 1440 px desktop): one h1 and no skipped heading levels, a title and description, **axe WCAG 2.2 AA with zero violations**, no console or CSP errors, no sideways scrolling |
+| `e2e/flows.spec.js` | Meet & greet booked for real, with and without JavaScript; a missing field is flagged field by field; contact form without JavaScript; the app's "bad email" message shown with input kept; honeypot; live prices, hours and banner; tagged booking links; old-address redirects; a real 404; security headers; strict CSP with no `unsafe-inline`; cross-site form post refused (403); noindex/robots/sitemap before launch; LocalBusiness and Service+Offer structured data; hero photo served as cached WEBP with alt text and srcset |
+| `e2e/lighthouse.spec.js` | Lighthouse (mobile, throttled) on home, daycare, boarding, meet & greet and contact. Must reach performance ≥ 85, accessibility ≥ 95 and best practices ≥ 95, and every SEO audit except "blocked from indexing" (on purpose until launch) must pass. Reports go to `test-results/lighthouse/` |
+
+First local run (2026-12-23): **52/52 checks pass**. Lighthouse scored
+performance 100, accessibility 100, best practices 100 on all five pages. SEO
+is 66–69 only because indexing is off before launch; every other SEO audit
+passes. The checks found one heading-order issue on the home page, which is
+fixed.
+
+### Real-phone checklist (on the preview hostname, before launch)
+
+Emulators can't replace a real phone. On one iPhone (Safari) and one Android
+phone (Chrome), on mobile data, not Wi-Fi:
+
+1. Open the home page. It loads quickly, the text is readable without
+   zooming, and nothing scrolls sideways.
+2. Tap **Menu**: every page opens and the menu closes.
+3. On **Dog Daycare**, the prices are right ($30 full day, $15 half day,
+   50% off additional dogs).
+4. Tap **Call us** in the bottom bar: the phone app opens with
+   330-978-5575.
+5. **Request a free meet & greet**: the date picker opens, times appear, and
+   the request goes through. Check it shows on the app's calendar, then cancel
+   it there.
+6. **Contact** form: send one test message and check it appears in Admin →
+   Inquiries.
+7. **Book daycare**: it opens sithappens.app, sign-in works, and you land in
+   the booking wizard with Daycare chosen.
+8. Turn the phone sideways on one page. Nothing overlaps.
+9. iPhone only: turn on Settings → Accessibility → Display & Text Size → Larger
+   Text. Pages still read well.
 

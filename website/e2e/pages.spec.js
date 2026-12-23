@@ -20,6 +20,9 @@ for (const path of PAGES) {
     const res = await page.goto(path);
     expect(res.status()).toBe(path.includes("does-not-exist") ? 404 : 200);
     await expect(page.locator("h1")).toHaveCount(1);
+    // Headings never skip a level (h1 → h3 confuses screen-reader navigation).
+    const levels = await page.locator("main :is(h1,h2,h3,h4)").evaluateAll((els) => els.map((e) => Number(e.tagName[1])));
+    levels.forEach((lvl, i) => { if (i) expect(lvl - levels[i - 1], `heading levels ${levels.join(",")}`).toBeLessThanOrEqual(1); });
     expect(await page.title()).not.toBe("");
     expect(await page.locator('meta[name="description"]').getAttribute("content")).toBeTruthy();
 
