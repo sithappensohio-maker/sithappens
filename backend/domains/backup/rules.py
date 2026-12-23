@@ -26,7 +26,7 @@ OMIT_FIELDS: Dict[str, Tuple[str, ...]] = {
 # to rebuild them from, so they cannot simply be left out. JSON cannot carry
 # bytes (see OMIT_FIELDS above for what happened when it tried), so the file
 # carries each one as {BYTES_KEY: "<base64>"} and a restore turns it back.
-BINARY_COLLECTIONS = frozenset({"theme_assets"})
+BINARY_COLLECTIONS = frozenset({"theme_assets", "website_photos"})
 BYTES_KEY = "__bytes_b64__"
 
 
@@ -78,6 +78,7 @@ MERGE_KEYS: Dict[str, Tuple[str, ...]] = {
     "settings": ("key",),            # the key/value rows; the main row has an id
     "task_dismissals": ("item_id",),
     "vaccine_dismissals": ("dog_id",),
+    "website_pages": ("key",),       # domains/website: one row per page
 }
 
 

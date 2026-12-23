@@ -30875,6 +30875,10 @@ BACKUP_COLLECTIONS = [
     # The pictures those themes point at (Theme Studio uploads). Stored as raw
     # bytes; the file carries them as base64 (rules.BINARY_COLLECTIONS).
     "theme_assets",
+    # The public marketing website (domains/website): page drafts and what is
+    # live, every published version, banners, settings and its photos (raw
+    # bytes — rules.BINARY_COLLECTIONS).
+    "website_pages", "website_page_versions", "website_banners", "website_config", "website_photos",
     # Printify print-on-demand — a stuck/held row represents a real
     # production obligation (paid, not yet submitted); losing it on restore
     # would mean no record the order still needs to go out. The webhook
@@ -58851,6 +58855,9 @@ PERMISSION_KEYS = (
     # settings. Owner/manager by default; _empty_perms() defaults every other
     # role False. (Booking and taking payment stay booking_edit / take_payments.)
     "photo_sessions", "photo_galleries", "photo_finance", "photo_settings",
+    # The public marketing website (domains/website): page words, banners,
+    # website photos and website settings. Owner/manager by default.
+    "website",
 )
 
 

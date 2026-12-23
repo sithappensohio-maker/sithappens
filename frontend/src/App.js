@@ -20,6 +20,7 @@ import Portal from "./screens/Portal";
 import EmployeePortal from "./screens/EmployeePortal";
 import Settings from "./screens/Settings";
 import ThemeStudio from "./screens/ThemeStudio";
+import WebsiteManager from "./screens/WebsiteManager";
 import Incidents from "./screens/Incidents";
 import RunSheet from "./screens/RunSheet";
 import Income from "./screens/Income";
@@ -200,7 +201,7 @@ function AdminShell() {
     { label: "Training", ids: ["pipeline", "school_hq", "rewards_center", "trophies"] },
     { label: "Shop", ids: ["shop_manager"] },
     { label: "Money", ids: ["income", "analytics", "monthly_reports", "year_in_review", "gift_cards", "credit_reconciliation"] },
-    { label: "Communication", ids: ["announcements", "bulkemail", "intake"] },
+    { label: "Communication", ids: ["announcements", "bulkemail", "intake", "website"] },
     { label: "Administration", ids: ["staff", "duplicate_check", "audit", "settings", "theme_studio", "tutorials"] },
   ];
   // The three core operating areas are open by default; secondary/admin groups stay collapsed.
@@ -784,6 +785,7 @@ function AdminShell() {
             onSectionChange={(section)=>navigateAdmin("settings", { kind: "settings", section })}
           />}
           {tab === "theme_studio" && navAllowed("theme_studio") && <ThemeStudio />}
+          {tab === "website" && navAllowed("website") && <WebsiteManager can={can} onOpenSettings={(section) => navigateAdmin("settings", { kind: "settings", section })} />}
           {tab === "tutorials" && navAllowed("tutorials") && <Tutorials role="admin" />}
         </div>
       </main>
@@ -965,6 +967,7 @@ export const NAV_ITEMS = [
     { id: "audit", label: "Audit Log", icon: "fa-list-check", perm: "audit_log" },
     { id: "settings", label: "Settings", icon: "fa-cog", perm: "settings" },
     { id: "theme_studio", label: "Theme Studio", icon: "fa-palette", perm: "settings" },
+    { id: "website", label: "Website", icon: "fa-globe", perm: "website" },
     { id: "tutorials", label: "How to Use", icon: "fa-circle-question" },
 ];
 
