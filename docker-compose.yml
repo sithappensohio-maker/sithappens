@@ -179,9 +179,11 @@ services:
       - "127.0.0.1:8080:80"
 
   # Public marketing website (www.sithappensohiodogtraining.com) — see
-  # docs/website/PUBLIC_WEBSITE.md. OFF by default: it is only built and
-  # started when the "website" profile is enabled (COMPOSE_PROFILES=website in
-  # .env), so a normal update.sh deploy is unchanged until launch.
+  # docs/website/PREVIEW_AND_LAUNCH.md. In its own "website" profile, so the
+  # usual `docker compose build --pull backend frontend && docker compose up -d`
+  # never builds, starts or stops it. Turn it on once with
+  # scripts/website-enable.sh; after each deploy update it with
+  #   docker compose --profile website up -d --build website
   website:
     profiles: ["website"]
     build:

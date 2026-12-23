@@ -4,7 +4,7 @@ The marketing website moves off Webador to a site we host ourselves. It stays
 separate from the client portal at sithappens.app, but reads its business facts
 from the app, so a price or an hour is never typed twice.
 
-Status: **phases 1–6 done (inventory, backend, admin Website section, website container, booking links + attribution, automated QA).** Nothing is live. No domain,
+Status: **phases 1–6 done, phase 7 (private preview) ready to run on the server: see [PREVIEW_AND_LAUNCH.md](PREVIEW_AND_LAUNCH.md).** Nothing is live. No domain,
 DNS, tunnel or production setting has changed.
 
 ## Plan
@@ -18,7 +18,7 @@ DNS, tunnel or production setting has changed.
 | 4 | Website container (Astro, server-rendered), Compose service on `127.0.0.1:8090` | done |
 | 5 | Booking links into the portal + "came from the website" attribution | done |
 | 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | done (real-phone pass happens on the preview, phase 7) |
-| 7 | Private preview hostname behind Cloudflare Access | next |
+| 7 | Private preview hostname behind Cloudflare Access | scripts + runbook ready; server steps are the owner's |
 | 8 | Launch (owner approval): tunnel route, DNS, redirects, Search Console, Google Business Profile | |
 
 ## Phase 1 — what the Webador site has today (fetched 2026-12-23)
@@ -198,19 +198,14 @@ npm run test:e2e              # starts a seeded test app + the built site itself
 |---|---|---|
 | `BACKEND_URL` | website | The app's API (`http://backend:8001` in Compose) |
 | `WEBSITE_INTERNAL_TOKEN` | website **and** backend (`.env`) | Same long random value on both. The website's own page reads then skip the per-IP limit. Leave empty and nothing is exempt |
-| `COMPOSE_PROFILES=website` | `.env` | Builds and starts the website container. **Off until launch**, so `update.sh` is unchanged |
+| (no switch) | | The website is in the `website` Compose profile, so the usual deploy (`git pull`, `docker compose build --pull backend frontend`, `docker compose up -d`) never touches it. Turn it on once with `scripts/website-enable.sh`; after each deploy, `docker compose --profile website up -d --build website` updates it |
 
-### Switching it on (phase 7/8, needs the owner's go-ahead)
+### Switching it on
 
-1. In `.env`, set `WEBSITE_INTERNAL_TOKEN` (for example `openssl rand -hex 32`) and `COMPOSE_PROFILES=website`, then run `update.sh`.
-2. Cloudflare Tunnel (`/etc/cloudflared/config.yml`): add the hostname above the catch-all, then restart cloudflared:
-   ```
-   - hostname: www.sithappensohiodogtraining.com
-     service: http://localhost:8090
-   ```
-   Do the same for `preview.` (behind Cloudflare Access) first, and for the bare domain, which the site redirects to www.
-3. DNS: `cloudflared tunnel route dns sithappens www.sithappensohiodogtraining.com`. This replaces the Webador record. **Leave the MX/SPF/DKIM records alone** (Resend sends from this domain).
-4. Admin → Website → Settings: switch on "Let search engines list the website". Then submit the sitemap in Search Console.
+Step by step, with how to undo each step: **[PREVIEW_AND_LAUNCH.md](PREVIEW_AND_LAUNCH.md)**.
+In short: your usual git pull + rebuild, run `scripts/website-enable.sh`, set up a Cloudflare Access
+lock, add the preview tunnel hostname and its DNS record, review, then launch
+(`www` + bare domain), which is a separate decision.
 
 ### Known
 
