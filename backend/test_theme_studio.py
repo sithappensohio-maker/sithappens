@@ -1054,3 +1054,109 @@ def test_bulk_upload_colors_only_with_no_images_still_works():
         assert body["colors"] == {"brand_primary": "#001122"}
     finally:
         _cleanup(user_ids=[owner["id"]], theme_ids=[theme_id] if theme_id else ())
+
+
+# ───────────────────────────── focus points (asset_focus) ─────────────────
+
+def test_clean_asset_focus_keeps_only_valid_points_on_real_slots():
+    cleaned = server._clean_asset_focus({
+        "heroBackground": {"x": 30, "y": 70},
+        "loginBackground": {"x": "120", "y": -5},   # clamped
+        "eventBanner": None,                          # "clear" marker kept
+        "notASlot": {"x": 1, "y": 1},
+        "sectionHeaderBackground": {"x": "abc", "y": 1},
+        "dashboardCardOverlay": "50% 50%",
+    })
+    assert cleaned == {
+        "heroBackground": {"x": 30.0, "y": 70.0},
+        "loginBackground": {"x": 100.0, "y": 0.0},
+        "eventBanner": None,
+    }
+    assert server._clean_asset_focus("nonsense") == {}
+
+
+def test_focus_saves_merges_clears_and_reaches_branding():
+    owner = _mk_user("admin")
+    theme_id = None
+    try:
+        created = _call("POST", "/settings/themes", owner, {
+            "name": "Focus Me",
+            "assets": {"heroBackground": "hero-1", "loginBackground": "login-1"},
+            "asset_focus": {"heroBackground": {"x": 40, "y": 65}, "bogus": {"x": 1, "y": 1}},
+        }).json()
+        theme_id = created["id"]
+        assert created["asset_focus"] == {"heroBackground": {"x": 40.0, "y": 65.0}}
+
+        # Per-slot merge: adding one slot keeps the other.
+        r = _call("PUT", f"/settings/themes/{theme_id}", owner,
+                  {"asset_focus": {"loginBackground": {"x": 80, "y": 50}}})
+        assert r.status_code == 200, r.text
+        assert r.json()["asset_focus"] == {"heroBackground": {"x": 40.0, "y": 65.0},
+                                            "loginBackground": {"x": 80.0, "y": 50.0}}
+
+        act = _call("POST", f"/settings/themes/{theme_id}/activate", owner)
+        assert act.status_code == 200, act.text
+        assert _call("GET", "/branding").json()["asset_focus"]["heroBackground"] == {"x": 40.0, "y": 65.0}
+
+        # null clears one slot, live on branding straight away.
+        r2 = _call("PUT", f"/settings/themes/{theme_id}", owner, {"asset_focus": {"heroBackground": None}})
+        assert r2.json()["asset_focus"] == {"loginBackground": {"x": 80.0, "y": 50.0}}
+        assert _call("GET", "/branding").json()["asset_focus"] == {"loginBackground": {"x": 80.0, "y": 50.0}}
+    finally:
+        _cleanup(user_ids=[owner["id"]], theme_ids=[theme_id] if theme_id else ())
+
+
+def test_replacing_a_slot_image_drops_its_old_focus_unless_a_new_one_is_sent():
+    owner = _mk_user("admin")
+    theme_id = None
+    try:
+        created = _call("POST", "/settings/themes", owner, {
+            "name": "Swap Pictures",
+            "assets": {"heroBackground": "hero-1", "eventBanner": "banner-1"},
+            "asset_focus": {"heroBackground": {"x": 10, "y": 10}, "eventBanner": {"x": 90, "y": 90}},
+        }).json()
+        theme_id = created["id"]
+
+        r = _call("PUT", f"/settings/themes/{theme_id}", owner, {
+            "assets": {"heroBackground": "hero-2", "eventBanner": "banner-1"},   # same banner: unchanged
+        })
+        assert r.json()["asset_focus"] == {"eventBanner": {"x": 90.0, "y": 90.0}}
+
+        r2 = _call("PUT", f"/settings/themes/{theme_id}", owner, {
+            "assets": {"eventBanner": "banner-2"},
+            "asset_focus": {"eventBanner": {"x": 20, "y": 30}},
+        })
+        assert r2.json()["asset_focus"] == {"eventBanner": {"x": 20.0, "y": 30.0}}
+    finally:
+        _cleanup(user_ids=[owner["id"]], theme_ids=[theme_id] if theme_id else ())
+
+
+def test_branding_has_no_focus_when_nothing_is_active():
+    assert _call("GET", "/branding").json()["asset_focus"] == {}
+
+
+def test_import_keeps_focus_only_for_slots_whose_image_came_in():
+    import base64
+    owner = _mk_user("admin")
+    theme_id = None
+    try:
+        png_bytes = base64.b64decode(PNG_DATA_URL.split(",", 1)[1])
+        pack = _make_pack_zip(
+            {"name": "Imported Focus",
+             "assets": {"heroBackground": "hero.png"},
+             "asset_focus": {"heroBackground": {"x": 33, "y": 66},
+                             "loginBackground": {"x": 50, "y": 10},   # no image in the pack
+                             "eventBanner": "garbage"}},
+            {"hero.png": png_bytes},
+        )
+        r = _call_upload("POST", "/settings/themes/import", owner, {"file": ("pack.zip", pack, "application/zip")})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        theme_id = body["id"]
+        assert body["asset_focus"] == {"heroBackground": {"x": 33.0, "y": 66.0}}
+    finally:
+        asset_ids = []
+        if theme_id:
+            t = run(server.db.theme_presets.find_one({"id": theme_id}, {"_id": 0})) or {}
+            asset_ids = [v for v in (t.get("assets") or {}).values() if v]
+        _cleanup(user_ids=[owner["id"]], theme_ids=[theme_id] if theme_id else (), asset_ids=asset_ids)

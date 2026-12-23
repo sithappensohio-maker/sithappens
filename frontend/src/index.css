@@ -3001,7 +3001,7 @@ html[data-theme-intensity="bold"] {
      simply unused, never an error. */
   background-repeat: no-repeat, no-repeat;
   background-size: cover, cover;
-  background-position: center, center;
+  background-position: center, var(--theme-asset-hero-background-position, center);
   opacity: var(--theme-decoration-opacity);
   pointer-events: none;
   z-index: 0;
@@ -3013,7 +3013,7 @@ html[data-theme-intensity="bold"] {
   border-radius: inherit;
   background-repeat: no-repeat, no-repeat;
   background-size: cover, cover;
-  background-position: center, center;
+  background-position: center, var(--theme-asset-hero-background-position, center);
   opacity: var(--theme-decoration-opacity);
   pointer-events: none;
   z-index: -2;
@@ -3197,7 +3197,7 @@ html[data-theme-target-staff-portal="true"] .sh-theme-sidebar-header-staff::befo
   border-radius: inherit;
   background-repeat: no-repeat;
   background-size: cover;
-  background-position: center;
+  background-position: center, var(--theme-asset-event-banner-position, center);
   opacity: var(--theme-decoration-opacity);
   pointer-events: none;
   z-index: -1;
@@ -3229,7 +3229,7 @@ html[data-theme-target-staff-portal="true"] .sh-theme-event-banner-staff::after 
   border-radius: inherit;
   background-repeat: no-repeat;
   background-size: cover;
-  background-position: center;
+  background-position: center, var(--theme-asset-section-header-background-position, center);
   opacity: calc(var(--theme-decoration-opacity) * 0.35);
   pointer-events: none;
   z-index: -2;
@@ -3291,7 +3291,7 @@ html[data-theme-target-staff-portal="true"] .sh-admin-page-header--decorated::be
   /* `top`, not `center` — see the comment above. A letterbox-shaped image
      stretched to cover a much taller box keeps its top edge in frame this
      way instead of losing an equal slice off both the top and bottom. */
-  background-position: top;
+  background-position: top, var(--theme-asset-section-header-background-position, top);
   opacity: var(--theme-decoration-opacity);
   pointer-events: none;
   z-index: -2;
@@ -3332,7 +3332,7 @@ html[data-theme-target-client-portal="true"] .sh-theme-section-header-client::be
   border-radius: inherit;
   background-repeat: no-repeat;
   background-size: cover;
-  background-position: center;
+  background-position: center, var(--theme-asset-dashboard-card-overlay-position, center);
   opacity: var(--theme-decoration-opacity);
   pointer-events: none;
   z-index: 0;
@@ -3434,7 +3434,7 @@ html[data-theme-target-staff-portal="true"] .app-shell .sh-theme-empty-state::af
   inset: 0;
   background-repeat: no-repeat;
   background-size: cover;
-  background-position: center;
+  background-position: center, var(--theme-asset-login-background-position, center);
   opacity: var(--theme-decoration-opacity);
   pointer-events: none;
   z-index: 0;

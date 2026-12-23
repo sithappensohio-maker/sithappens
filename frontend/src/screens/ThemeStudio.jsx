@@ -11,7 +11,7 @@
 // changes immediately (nothing is duplicated or kept in sync by hand).
 import { useEffect, useRef, useState } from "react";
 import { api, formatErr } from "../lib/api";
-import { useTheme, FONT_OPTIONS, DISPLAY_FONT_OPTIONS } from "../lib/theme";
+import { useTheme, FONT_OPTIONS, DISPLAY_FONT_OPTIONS, THEME_ASSET_SLOT_CONFIG } from "../lib/theme";
 import { toast } from "sonner";
 import { useConfirm } from "../lib/useConfirm";
 import PageHero from "../components/PageHero";
@@ -244,7 +244,12 @@ function FontField({ label, sub, options, value, onChange, testid }) {
 }
 
 function cloneTheme(t) {
-  return { ...t, assets: { ...(t.assets || {}) }, enabled_targets: { ...(t.enabled_targets || {}) } };
+  return {
+    ...t,
+    assets: { ...(t.assets || {}) },
+    enabled_targets: { ...(t.enabled_targets || {}) },
+    asset_focus: { ...(t.asset_focus || {}) },
+  };
 }
 
 // Remembers which theme the admin was last editing — purely a per-browser
@@ -361,7 +366,19 @@ export default function ThemeStudio() {
   };
 
   const updateDraft = (patch) => setDraft((d) => ({ ...d, ...patch }));
-  const updateAssets = (patch) => setDraft((d) => ({ ...d, assets: { ...d.assets, ...patch } }));
+  // A new or removed picture starts from the default framing: a focus point
+  // picked for the old image means nothing for the new one.
+  const updateAssets = (patch) => setDraft((d) => {
+    const asset_focus = { ...(d.asset_focus || {}) };
+    for (const slot of Object.keys(patch)) delete asset_focus[slot];
+    return { ...d, assets: { ...d.assets, ...patch }, asset_focus };
+  });
+  const updateFocus = (slot, point) => setDraft((d) => {
+    const asset_focus = { ...(d.asset_focus || {}) };
+    if (point) asset_focus[slot] = point;
+    else delete asset_focus[slot];
+    return { ...d, asset_focus };
+  });
   const updateTargets = (patch) => setDraft((d) => ({ ...d, enabled_targets: { ...d.enabled_targets, ...patch } }));
 
   const save = async () => {
@@ -376,6 +393,13 @@ export default function ThemeStudio() {
         brand_font_family: draft.brand_font_family,
         brand_display_font_family: draft.brand_display_font_family,
         assets: draft.assets,
+        // Every focusable slot, null where unset, so a reset reaches the server
+        // (the backend merges this per slot, like `assets`).
+        asset_focus: Object.fromEntries(
+          Object.entries(THEME_ASSET_SLOT_CONFIG)
+            .filter(([, cfg]) => cfg.focus)
+            .map(([slot]) => [slot, draft.asset_focus?.[slot] || null]),
+        ),
         enabled_targets: draft.enabled_targets,
         start_date: draft.start_date,
         end_date: draft.end_date,
@@ -800,6 +824,10 @@ export default function ThemeStudio() {
                       assetId={draft.assets?.[slot.key] || null}
                       originalAssetId={savedTheme.assets?.[slot.key] || null}
                       onChange={(id) => updateAssets({ [slot.key]: id })}
+                      focusable={!!THEME_ASSET_SLOT_CONFIG[slot.key]?.focus}
+                      wide={!!THEME_ASSET_SLOT_CONFIG[slot.key]?.focus && hintAspectRatio(slot.hint) >= 4}
+                      focus={draft.asset_focus?.[slot.key] || null}
+                      onFocusChange={(point) => updateFocus(slot.key, point)}
                     />
                   ))}
                 </div>

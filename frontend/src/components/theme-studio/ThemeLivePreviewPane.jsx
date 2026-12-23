@@ -5,7 +5,7 @@
 // div (never touches document.documentElement — that's the live global
 // theme, this is just a preview of an in-progress edit).
 import { useState } from "react";
-import { themeAssetUrl, themeAssetLayeredValue } from "../../lib/theme";
+import { themeAssetUrl, themeAssetLayeredValue, themeAssetFocusPosition } from "../../lib/theme";
 
 const TABS = [
   { key: "client", label: "Client Portal" },
@@ -93,16 +93,18 @@ export default function ThemeLivePreviewPane({ draft }) {
         style={{ ...scopedStyle, fontFamily: "var(--sh-font)" }}
         data-testid="theme-preview-surface"
       >
-        {surface === "client" && <ClientPortalMock assetUrl={assetUrl} cardFrameStyle={cardFrameStyle} />}
+        {surface === "client" && <ClientPortalMock assetUrl={assetUrl} cardFrameStyle={cardFrameStyle} focus={draft?.asset_focus?.heroBackground} />}
         {surface === "staff" && <StaffPortalMock cardFrameStyle={cardFrameStyle} />}
-        {surface === "login" && <LoginPageMock assetUrl={assetUrl} loginAccentUrl={loginAccentUrl} />}
+        {surface === "login" && <LoginPageMock assetUrl={assetUrl} loginAccentUrl={loginAccentUrl} focus={draft?.asset_focus?.loginBackground} />}
       </div>
     </div>
   );
 }
 
-function ClientPortalMock({ assetUrl, cardFrameStyle }) {
-  const heroUrl = assetUrl("heroBackground", "card");
+function ClientPortalMock({ assetUrl, cardFrameStyle, focus }) {
+  // "pdp" (900px), the size the real hero uses: the 400px "card" copy came
+  // out soft when stretched across the preview's banner.
+  const heroUrl = assetUrl("heroBackground", "pdp");
   return (
     <div className="flex h-full">
       <div className="w-12 bg-bgHeader flex flex-col items-center gap-3 py-3">
@@ -117,6 +119,9 @@ function ClientPortalMock({ assetUrl, cardFrameStyle }) {
           style={{
             backgroundImage: heroUrl ? `url("${heroUrl}")` : undefined,
             backgroundSize: "cover",
+        // The slot's focus point, as the real app uses it; centre otherwise
+        // (CSS's own default, top-left, cut the subject off).
+        backgroundPosition: themeAssetFocusPosition(focus) || "center",
             backgroundColor: "var(--bg-panel)",
           }}
         >
@@ -192,14 +197,17 @@ function StaffPortalMock({ cardFrameStyle }) {
   );
 }
 
-function LoginPageMock({ assetUrl, loginAccentUrl }) {
-  const loginBgUrl = assetUrl("loginBackground", "card");
+function LoginPageMock({ assetUrl, loginAccentUrl, focus }) {
+  const loginBgUrl = assetUrl("loginBackground", "pdp");
   return (
     <div
       className="h-full flex items-center justify-center"
       style={{
         backgroundImage: loginBgUrl ? `url("${loginBgUrl}")` : undefined,
         backgroundSize: "cover",
+        // The slot's focus point, as the real app uses it; centre otherwise
+        // (CSS's own default, top-left, cut the subject off).
+        backgroundPosition: themeAssetFocusPosition(focus) || "center",
         backgroundColor: "var(--bg-base)",
       }}
     >

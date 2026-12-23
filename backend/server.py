@@ -11352,6 +11352,11 @@ class ThemePresetIn(BaseModel):
     intensity: Optional[Literal["subtle", "standard", "bold"]] = None
     animation_enabled: Optional[bool] = None
     extends_theme_id: Optional[str] = None  # unset asset/color on this theme falls back to the parent's
+    # Theme Studio focus picker: per slot, the point of the image (x, y in
+    # percent) the app keeps in view when it crops the image to fit its box.
+    # A partial dict, merged per slot like `assets`; cleaned by
+    # _clean_asset_focus so an imported manifest can't store anything else.
+    asset_focus: Optional[Dict[str, Any]] = None
 
 
 # The 13 asset slots a theme may fill. Each value is a theme_assets id (see
@@ -11399,6 +11404,33 @@ ThemePresetIn.model_rebuild()
 _THEME_TARGET_DEFAULTS = {"client_portal": True, "staff_portal": True, "login": True}
 _THEME_ASSET_DEFAULTS = {slot: None for slot in THEME_ASSET_SLOTS}
 
+
+def _clean_asset_focus(raw) -> Dict[str, dict]:
+    """Keep only {slot: {"x": 0-100, "y": 0-100}} for real slot names; drop
+    anything else silently (bad values from an old or hand-edited theme pack
+    must not break an import). A slot set to None is kept as None, meaning
+    "clear this slot's focus" in a PUT merge."""
+    out: Dict[str, Any] = {}
+    if not isinstance(raw, dict):
+        return out
+    for slot, point in raw.items():
+        if slot not in THEME_ASSET_SLOTS:
+            continue
+        if point is None:
+            out[slot] = None
+            continue
+        if not isinstance(point, dict):
+            continue
+        try:
+            x = float(point.get("x"))
+            y = float(point.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if x != x or y != y:   # NaN
+            continue
+        out[slot] = {"x": round(min(100.0, max(0.0, x)), 1), "y": round(min(100.0, max(0.0, y)), 1)}
+    return out
+
 # Mirrored onto the global settings doc on activate (like THEME_FIELD_KEYS'
 # colors already are) so GET /branding — the single unauthenticated source
 # every surface reads — stays the one place the frontend looks, without a
@@ -11407,9 +11439,10 @@ _THEME_ASSET_DEFAULTS = {slot: None for slot in THEME_ASSET_SLOTS}
 # dedicated theme-preset endpoints below.
 THEME_EXTENDED_FIELD_KEYS = (
     "assets", "enabled_targets", "start_date", "end_date",
-    "intensity", "animation_enabled",
+    "intensity", "animation_enabled", "asset_focus",
 )
 _THEME_EXTENDED_DEFAULTS = {
+    "asset_focus": {},
     "assets": dict(_THEME_ASSET_DEFAULTS),
     "enabled_targets": dict(_THEME_TARGET_DEFAULTS),
     "start_date": None,
@@ -11467,6 +11500,7 @@ async def fetch_branding():
         # image, ever), every surface enabled, no schedule window.
         "assets": {**_THEME_ASSET_DEFAULTS, **(s.get("assets") or {})} if schedule_active else dict(_THEME_ASSET_DEFAULTS),
         "enabled_targets": {**_THEME_TARGET_DEFAULTS, **(s.get("enabled_targets") or {})},
+        "asset_focus": {k: v for k, v in _clean_asset_focus(s.get("asset_focus")).items() if v} if schedule_active else {},
         "start_date": s.get("start_date"),
         "end_date": s.get("end_date"),
         "theme_intensity": (_tv("intensity") or "standard") if schedule_active else "standard",
@@ -11758,6 +11792,7 @@ async def create_theme_preset(body: ThemePresetIn, _: dict = Depends(require_adm
     # stored document always carries every slot/target key.
     doc["assets"] = {**_THEME_ASSET_DEFAULTS, **(fields.get("assets") or {})}
     doc["enabled_targets"] = {**_THEME_TARGET_DEFAULTS, **(fields.get("enabled_targets") or {})}
+    doc["asset_focus"] = {k: v for k, v in _clean_asset_focus(fields.get("asset_focus")).items() if v}
     doc["start_date"] = fields.get("start_date")
     doc["end_date"] = fields.get("end_date")
     doc["intensity"] = fields.get("intensity") or "standard"
@@ -11790,7 +11825,7 @@ async def update_theme_preset(theme_id: str, body: ThemePresetIn, _: dict = Depe
     # extends_theme_id — actually keep an explicit null in the patch.
     THEME_NULLABLE_PATCH_FIELDS = {"start_date", "end_date", "extends_theme_id"}
     patch = {k: v for k, v in fields.items()
-             if k not in ("assets", "enabled_targets") and (v is not None or k in THEME_NULLABLE_PATCH_FIELDS)}
+             if k not in ("assets", "enabled_targets", "asset_focus") and (v is not None or k in THEME_NULLABLE_PATCH_FIELDS)}
     # Partial per-slot / per-target merge onto what's already stored — PUTting
     # one asset slot (the normal Theme Studio upload flow) must never wipe
     # out the other eleven, and narrowing one target must never reset the
@@ -11799,6 +11834,18 @@ async def update_theme_preset(theme_id: str, body: ThemePresetIn, _: dict = Depe
         patch["assets"] = {**(existing.get("assets") or _THEME_ASSET_DEFAULTS), **fields["assets"]}
     if fields.get("enabled_targets") is not None:
         patch["enabled_targets"] = {**(existing.get("enabled_targets") or _THEME_TARGET_DEFAULTS), **fields["enabled_targets"]}
+    # A new picture in a slot starts from the default framing: the old focus
+    # point was chosen for a different image. A focus sent in this same
+    # request for that slot still wins.
+    old_assets = existing.get("assets") or {}
+    replaced = [slot for slot, asset_id in (fields.get("assets") or {}).items()
+                if asset_id != old_assets.get(slot)]
+    if fields.get("asset_focus") is not None or (replaced and existing.get("asset_focus")):
+        merged = {**(existing.get("asset_focus") or {})}
+        for slot in replaced:
+            merged.pop(slot, None)
+        merged.update(_clean_asset_focus(fields.get("asset_focus")))
+        patch["asset_focus"] = {k: v for k, v in merged.items() if v}   # None = back to the default
     if patch:
         patch["updated_at"] = now_iso()
         await db.theme_presets.update_one({"id": theme_id}, {"$set": patch})
@@ -11974,6 +12021,9 @@ async def import_theme_pack(file: UploadFile = File(...), user: dict = Depends(r
                    ("name", "slug", "version", "description", "author", *THEME_FIELD_KEYS, *THEME_EXTENDED_FIELD_KEYS)
                    if k in manifest}
     body_fields["assets"] = new_assets
+    if "asset_focus" in body_fields:   # only for slots whose image actually came in
+        body_fields["asset_focus"] = {k: v for k, v in _clean_asset_focus(body_fields["asset_focus"]).items()
+                                      if v and k in new_assets}
     return await create_theme_preset(ThemePresetIn(**body_fields), user)
 
 
