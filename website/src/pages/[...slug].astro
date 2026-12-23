@@ -1,0 +1,56 @@
+---
+// Every content page (/, /dog-daycare, /dog-boarding, /training,
+// /pet-photography, /about-us, /contact), rendered from the app's published
+// content on each request (cached briefly). Forms on a page post back here.
+import Base from "../layouts/Base.astro";
+import Hero from "../components/Hero.astro";
+import Section from "../components/Section.astro";
+import { getInquiryOptions, getPage, getPhotography, getSite, getTrainingPrograms } from "../lib/backend.js";
+import { handleForms } from "../lib/forms.js";
+import { pageKeyForPath } from "../lib/site.js";
+
+let site;
+try {
+  site = await getSite();
+} catch (err) {
+  console.error("[website] site data unavailable:", err?.message);
+  return new Response("The website is briefly unavailable. Please call us at 330-978-5575.", {
+    status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Retry-After": "30" },
+  });
+}
+const key = pageKeyForPath(Astro.url.pathname, site.nav);
+if (!key) return Astro.rewrite("/404");
+
+let page;
+try {
+  page = await getPage(key);
+} catch (err) {
+  console.error(`[website] page ${key} unavailable:`, err?.message);
+  return new Response("The website is briefly unavailable. Please call us at 330-978-5575.", {
+    status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Retry-After": "30" },
+  });
+}
+const types = new Set(page.sections.map((s) => s.type));
+const needs = (t) => types.has(t);
+const [programs, photography, inquiryOptions] = await Promise.all([
+  needs("training_programs") ? getTrainingPrograms().catch(() => null) : null,
+  needs("photography_services") ? getPhotography().catch(() => null) : null,
+  needs("meet_greet_form") || needs("contact_form") ? getInquiryOptions().catch(() => null) : null,
+]);
+const form = await handleForms(Astro.request, Astro.url);
+const hasMeetGreet = needs("meet_greet_form");
+// One of each form per page (unique field ids).
+const seen = new Set();
+const sections = page.sections.filter((s) => {
+  if (s.type !== "meet_greet_form" && s.type !== "contact_form") return true;
+  if (seen.has(s.type)) return false;
+  seen.add(s.type);
+  return true;
+});
+Astro.response.headers.set("Cache-Control", Astro.request.method === "POST" ? "no-store" : "public, max-age=60, stale-while-revalidate=300");
+---
+<Base site={site} title={page.title} description={page.description} url={page.url} noindex={page.noindex}
+      ogImage={page.og_image} jsonld={page.jsonld} banners={page.banners} current={key} hasMeetGreet={hasMeetGreet}>
+  <Hero hero={page.hero} hasMeetGreet={hasMeetGreet} />
+  {sections.map((s) => <Section s={s} hasMeetGreet={hasMeetGreet} live={{ programs, photography, inquiryOptions }} form={form} />)}
+</Base>

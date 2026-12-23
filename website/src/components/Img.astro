@@ -1,0 +1,7 @@
+---
+import { imageAttrs } from "../lib/site.js";
+const { image, sizes = "(max-width: 760px) 100vw, 50vw", preferred = "pdp", eager = false, class: cls } = Astro.props;
+const a = imageAttrs(image, preferred);
+---
+{a && <img class={cls} src={a.src} srcset={a.srcset || undefined} sizes={a.srcset ? sizes : undefined} width={a.width} height={a.height}
+          alt={a.alt} loading={eager ? "eager" : "lazy"} decoding="async" fetchpriority={eager ? "high" : undefined} />}

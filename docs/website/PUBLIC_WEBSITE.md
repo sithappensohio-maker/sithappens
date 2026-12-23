@@ -4,7 +4,7 @@ The marketing website moves off Webador to a site we host ourselves. It stays
 separate from the client portal at sithappens.app, but reads its business facts
 from the app, so a price or an hour is never typed twice.
 
-Status: **phases 1–3 done (inventory, backend, admin Website section).** Nothing is live. No domain,
+Status: **phases 1–4 done (inventory, backend, admin Website section, website container).** Nothing is live. No domain,
 DNS, tunnel or production setting has changed.
 
 ## Plan
@@ -15,8 +15,8 @@ DNS, tunnel or production setting has changed.
 | 2 | Backend `domains/website` (content, facts, banners, photos, SEO data) | done |
 | 3 | Admin → Website section (`/admin/website`: Pages, Photos, Banners, Settings) | done |
 
-| 4 | Website container (Astro, server-rendered), Compose service on `127.0.0.1:8090` | next |
-| 5 | Booking links into the portal + "came from the website" attribution | |
+| 4 | Website container (Astro, server-rendered), Compose service on `127.0.0.1:8090` | done |
+| 5 | Booking links into the portal + "came from the website" attribution | next |
 | 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | |
 | 7 | Private preview hostname behind Cloudflare Access | |
 | 8 | Launch (owner approval): tunnel route, DNS, redirects, Search Console, Google Business Profile | |
@@ -139,4 +139,86 @@ Tests: `backend/test_website_content.py` (no database),
   (only for accounts with the `settings` permission).
 
 Tests: `frontend/src/screens/websiteManager.test.js`.
+
+## Phase 4 — the website (`website/`, Astro 7, Node 22)
+
+Server-rendered on every request from `/api/public/website/*` (cached 30 s in
+memory, cleared when the admin publishes). If the app is briefly unreachable,
+the last good copy of each page keeps being served for up to 24 hours.
+
+| Path | What |
+|---|---|
+| `/`, `/dog-daycare`, `/dog-boarding`, `/training`, `/pet-photography`, `/about-us`, `/contact` | Pages, from the admin's published content |
+| `/meet-greet` | Free meet & greet request: the target of every "meet & greet" button on a page without its own form |
+| `/media/website/{id}/{size}`, `/media/photography/cover/{id}` | Photos, proxied from the app (images only, cached a year) |
+| `/forms/meet-greet-slots?date=` | Open times for the form's script (never cached) |
+| `/sitemap.xml`, `/robots.txt` | Built from the page list. Both block everything while `site_noindex` is on |
+| `/healthz` | Container health check |
+
+**Forms** post back to their page (they work without JavaScript) and are
+forwarded to the app's existing `/api/public/meet-greet-request` and
+`/api/public/contact-inquiry`, with the visitor's `CF-Connecting-IP`. That
+means the app's rate limits apply per visitor. Each form also has a hidden
+honeypot field (trap field) that catches bots. The meet & greet picks a date
+with a GET that carries only the date, never personal details. JavaScript then
+loads the times in place.
+
+**Security:**
+* Content-Security-Policy `<meta>` with hashes. Only `'self'` is allowed for
+  scripts, styles, fonts, images and form actions. There are no third-party
+  scripts, fonts or frames.
+* Response headers: HSTS (behind HTTPS), `X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy`, `Permissions-Policy` and COOP.
+* Astro's origin check refuses cross-site form posts.
+* Redirect targets are limited to this site or `https://`.
+* The bare domain 301-redirects to `www`.
+* While unlaunched, every response carries `X-Robots-Tag: noindex`.
+* The container runs as non-root with a read-only filesystem, all capabilities
+  dropped and `no-new-privileges`, and is bound to `127.0.0.1:8090`.
+
+**Accessibility:** a skip link, one h1 per page, labelled form fields with error
+text linked to the field (`aria-describedby`), focus moves to the form result,
+a mobile menu that works without JavaScript, colour contrast is checked by a
+test, and reduced-motion is respected.
+
+### Run it locally
+
+```
+cd website
+npm ci
+npm test                      # unit tests (no network)
+npm run build
+BACKEND_URL=http://127.0.0.1:8001 node dist/server/entry.mjs    # → http://127.0.0.1:8090
+WEBSITE_URL=http://127.0.0.1:8090 npm run test:e2e              # every page: axe WCAG 2.2 AA, console/CSP errors, sideways scroll; 4 screen sizes
+```
+
+### Settings
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `BACKEND_URL` | website | The app's API (`http://backend:8001` in Compose) |
+| `WEBSITE_INTERNAL_TOKEN` | website **and** backend (`.env`) | Same long random value on both. The website's own page reads then skip the per-IP limit. Leave empty and nothing is exempt |
+| `COMPOSE_PROFILES=website` | `.env` | Builds and starts the website container. **Off until launch**, so `update.sh` is unchanged |
+
+### Switching it on (phase 7/8, needs the owner's go-ahead)
+
+1. In `.env`, set `WEBSITE_INTERNAL_TOKEN` (for example `openssl rand -hex 32`) and `COMPOSE_PROFILES=website`, then run `update.sh`.
+2. Cloudflare Tunnel (`/etc/cloudflared/config.yml`): add the hostname above the catch-all, then restart cloudflared:
+   ```
+   - hostname: www.sithappensohiodogtraining.com
+     service: http://localhost:8090
+   ```
+   Do the same for `preview.` (behind Cloudflare Access) first, and for the bare domain, which the site redirects to www.
+3. DNS: `cloudflared tunnel route dns sithappens www.sithappensohiodogtraining.com`. This replaces the Webador record. **Leave the MX/SPF/DKIM records alone** (Resend sends from this domain).
+4. Admin → Website → Settings: switch on "Let search engines list the website". Then submit the sitemap in Search Console.
+
+### Known
+
+* `npm audit` reports advisories in `svgo` → `css-select`/`css-what`/`domutils`,
+  pulled in by Astro for SVG optimisation at build time. The site does not
+  optimise SVGs or parse visitor-supplied markup, so they are not reachable at
+  runtime. Re-check when Astro updates.
+* The Docker image was not built on the development PC (no Docker there). CI
+  builds the site (`website` job), and the image's first build happens on the
+  server.
 

@@ -1,0 +1,122 @@
+---
+// Every page's frame: meta tags, structured data, header, banners, footer.
+import "@fontsource/cormorant-garamond/600.css";
+import "@fontsource/cormorant-garamond/700.css";
+import "@fontsource-variable/inter";
+import "../styles/site.css";
+import { buttonHref } from "../lib/links.js";
+
+const { site, title, description, url, noindex = false, ogImage, jsonld = [], banners = [], current = "", hasMeetGreet = false } = Astro.props;
+const facts = site?.facts || {};
+const robots = noindex || site?.site_noindex ? "noindex, nofollow" : "index, follow, max-image-preview:large";
+const ldJson = (data) => JSON.stringify(data).replace(/</g, "\\u003c");
+const nav = (site?.nav || []).filter((p) => p.key !== "home");
+const booking = (site?.booking_base_url || "https://sithappens.app").replace(/\/+$/, "");
+const meetGreetHref = buttonHref({ action: "meet_greet", href: "#meet-greet" }, { hasMeetGreet });
+const year = new Date().getFullYear();
+---
+<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="robots" content={robots} />
+    {url && <link rel="canonical" href={url} />}
+    <meta name="theme-color" content="#211812" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={facts.business_name || "Sit Happens Dog Training"} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {url && <meta property="og:url" content={url} />}
+    {ogImage && <meta property="og:image" content={ogImage} />}
+    <meta name="twitter:card" content={ogImage ? "summary_large_image" : "summary"} />
+    {site?.verification?.google && <meta name="google-site-verification" content={site.verification.google} />}
+    {site?.verification?.bing && <meta name="msvalidate.01" content={site.verification.bing} />}
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    {jsonld.map((d) => <script type="application/ld+json" set:html={ldJson(d)} />)}
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    {banners.map((b) => (
+      <div class={`banner-bar ${b.tone || "info"}`} role="region" aria-label="Announcement">
+        <div class="wrap">
+          <span>{b.message}</span>
+          {b.link && <a href={buttonHref(b.link, { hasMeetGreet })}>{b.link.label}</a>}
+        </div>
+      </div>
+    ))}
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/">
+          <strong>Sit <em>Happens</em></strong>
+          <small>Dog training · daycare · boarding</small>
+        </a>
+        <nav class="nav" aria-label="Main">
+          {nav.map((p) => <a href={p.path} aria-current={p.key === current ? "page" : undefined}>{p.label}</a>)}
+        </nav>
+        <div class="header-actions">
+          <a class="login-link" href={`${booking}/login`}>Client login</a>
+          <a class="btn small desktop-only" href={meetGreetHref}>Free meet &amp; greet</a>
+          <details class="menu">
+            <summary aria-label="Menu">Menu</summary>
+            <nav class="menu-panel" aria-label="Main (mobile)">
+              <a href="/">Home</a>
+              {nav.map((p) => <a href={p.path} aria-current={p.key === current ? "page" : undefined}>{p.label}</a>)}
+              <a href={`${booking}/login`}>Client login</a>
+            </nav>
+          </details>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-grid">
+          <div>
+            <h2>{facts.business_name || "Sit Happens Dog Training"}</h2>
+            <p>Dog daycare · Overnight boarding · Training · Pet photography</p>
+            {facts.address && <p>{facts.address}</p>}
+            {facts.map_url && <p><a href={facts.map_url} rel="noopener">Get directions</a></p>}
+          </div>
+          <div>
+            <h2>Visit or contact us</h2>
+            <ul>
+              {(facts.hours || []).map((h) => <li>{h.days}: {h.hours}</li>)}
+              {facts.hours_note && <li>{facts.hours_note}</li>}
+              {facts.phone && <li><a href={facts.phone_href}>{facts.phone}</a></li>}
+              {facts.email && <li><a href={`mailto:${facts.email}`}>{facts.email}</a></li>}
+            </ul>
+          </div>
+          <div>
+            <h2>Explore</h2>
+            <ul>
+              {nav.map((p) => <li><a href={p.path}>{p.label}</a></li>)}
+              <li><a href={`${booking}/login`}>Client portal</a></li>
+              {Object.entries(facts.social || {}).map(([k, v]) => <li><a href={v} rel="noopener">{k.startsWith("facebook") ? "Facebook" : "Instagram"}</a></li>)}
+            </ul>
+          </div>
+        </div>
+        <div class="legal">
+          <span>© {year} {facts.business_name || "Sit Happens Dog Training"}. Warren, Ohio.</span>
+          <a href={`${booking}/privacy`}>Privacy</a>
+        </div>
+      </div>
+    </footer>
+
+    <div class="mobile-bar" aria-label="Quick contact">
+      {facts.phone_href && <a class="btn secondary" href={facts.phone_href}>Call us</a>}
+      <a class="btn" href={meetGreetHref}>Meet &amp; greet</a>
+    </div>
+    <script>
+      // After a form is sent, move focus to its result so screen readers announce it.
+      // (after load, so jumping to the form's #anchor doesn't take focus back)
+      window.addEventListener("load", () => setTimeout(() => document.querySelector("[data-focus]")?.focus(), 0));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,12 @@
+---
+import { buttonHref, isExternal } from "../lib/links.js";
+const { buttons = [], hasMeetGreet = false } = Astro.props;
+---
+{buttons.length > 0 && (
+  <div class="actions">
+    {buttons.map((b) => {
+      const href = buttonHref(b, { hasMeetGreet });
+      return <a class={`btn ${b.style === "secondary" ? "secondary" : ""}`} href={href} rel={isExternal(href) ? "noopener" : undefined}>{b.label}</a>;
+    })}
+  </div>
+)}

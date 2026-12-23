@@ -15,3 +15,6 @@ frontend/dist
 test_reports
 memory
 backups
+website/dist
+website/.astro
+website/test-results

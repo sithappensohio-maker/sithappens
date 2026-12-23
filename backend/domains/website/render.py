@@ -108,7 +108,7 @@ def page_url(key: str, config: dict) -> str:
 
 def photo_url(photo_id: str, size: str, config: dict) -> str:
     base = (config.get("canonical_base_url") or DEFAULT_CANONICAL).rstrip("/")
-    return f"{base}/media/{quote(photo_id)}/{quote(size)}"
+    return f"{base}/media/website/{quote(photo_id)}/{quote(size)}"   # the website container proxies this path
 
 
 def resolve_page(*, key: str, content: Dict[str, Any], facts: dict, config: dict,

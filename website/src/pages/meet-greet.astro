@@ -1,0 +1,38 @@
+---
+// The standing home of the free meet & greet request: buttons on pages
+// without their own form link here.
+import Base from "../layouts/Base.astro";
+import MeetGreetForm from "../components/MeetGreetForm.astro";
+import { getInquiryOptions, getSite } from "../lib/backend.js";
+import { handleForms } from "../lib/forms.js";
+
+let site;
+try { site = await getSite(); } catch {
+  return new Response("The website is briefly unavailable. Please call us at 330-978-5575.", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8", "Retry-After": "30" } });
+}
+const options = await getInquiryOptions().catch(() => null);
+const form = await handleForms(Astro.request, Astro.url);
+const base = (site.canonical_base_url || "").replace(/\/+$/, "");
+const name = site.facts?.business_name || "Sit Happens Dog Training";
+Astro.response.headers.set("Cache-Control", Astro.request.method === "POST" ? "no-store" : "public, max-age=60");
+---
+<Base site={site} title={`Free Meet & Greet | ${name}, Warren, OH`} url={`${base}/meet-greet`} hasMeetGreet
+      description={`Book a free meet & greet with ${name} in Warren, Ohio before your dog's first daycare day or boarding stay. No account needed.`}
+      banners={(site.banners || []).filter((b) => !b.pages?.length)}>
+  <section class="hero no-image" aria-labelledby="page-title">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">New to Sit Happens?</p>
+        <h1 id="page-title">Book a free meet &amp; greet.</h1>
+        <p class="lede">Every new dog starts here. We'll meet your dog, talk about daycare, boarding or training, and answer your questions. It takes about 30 minutes and there's no obligation.</p>
+      </div>
+    </div>
+  </section>
+  <section class="section" id="meet-greet" aria-label="Meet and greet request">
+    <div class="wrap">
+      {site.facts?.meet_greet_enabled === false
+        ? <p class="lede">Meet &amp; greets are paused right now. Please call us at <a href={site.facts.phone_href}>{site.facts.phone}</a>.</p>
+        : <MeetGreetForm state={form.meet_greet} options={options} />}
+    </div>
+  </section>
+</Base>

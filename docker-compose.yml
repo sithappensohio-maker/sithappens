@@ -50,6 +50,8 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       ADMIN_NAME: "${ADMIN_NAME:-Admin}"
       CORS_ORIGINS: "${CORS_ORIGINS:-}"
+      # Public website container's shared secret (domains/website/routes.py).
+      WEBSITE_INTERNAL_TOKEN: "${WEBSITE_INTERNAL_TOKEN:-}"
       ACCESS_TOKEN_EXPIRE_DAYS: "${ACCESS_TOKEN_EXPIRE_DAYS:-7}"
       BACKUP_ROOT: "/app/backups"
       SCHOOL_MEDIA_ROOT: "/app/school_media"
@@ -175,6 +177,36 @@ services:
     # forwards to this port. Nothing on your LAN should hit nginx directly.
     ports:
       - "127.0.0.1:8080:80"
+
+  # Public marketing website (www.sithappensohiodogtraining.com) — see
+  # docs/website/PUBLIC_WEBSITE.md. OFF by default: it is only built and
+  # started when the "website" profile is enabled (COMPOSE_PROFILES=website in
+  # .env), so a normal update.sh deploy is unchanged until launch.
+  website:
+    profiles: ["website"]
+    build:
+      context: .
+      dockerfile: Dockerfile.website
+    container_name: sit-happens-website
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      BACKEND_URL: "http://backend:8001"
+      # Shared with the backend so the website's own page reads are not
+      # rate-limited as if every visitor were one IP. Set the same long random
+      # value in .env; leave empty and nothing is exempt.
+      WEBSITE_INTERNAL_TOKEN: "${WEBSITE_INTERNAL_TOKEN:-}"
+    # Localhost only, like the app: Cloudflare Tunnel on the host forwards the
+    # website hostname here.
+    ports:
+      - "127.0.0.1:8090:8090"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   mongo_data:

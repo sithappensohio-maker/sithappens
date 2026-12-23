@@ -1,0 +1,141 @@
+---
+// The free meet & greet request: the main door for new daycare and boarding
+// clients. Posts to this page; the server forwards it to the app's own
+// /api/public/meet-greet-request (which books the slot and emails the owner).
+//
+// Works without JavaScript: step 1 picks a date (a GET with only the date in
+// the address, never personal details), step 2 shows that day's open times.
+// With JavaScript the times load in place as soon as a date is picked.
+import { clockLabel } from "../lib/site.js";
+const { state = {}, options } = Astro.props;
+const v = state.values || {};
+const e = state.errors || {};
+const slots = state.slots || null;            // [{time, available}] for state.date, or null
+const date = state.date || v.date || "";
+const interestLabels = Object.entries(options?.interests || {
+  daycare: "Daycare", boarding: "Boarding", in_person_training: "In-person training", not_sure: "Not sure yet",
+}).filter(([k]) => ["daycare", "boarding", "in_person_training", "grooming", "not_sure"].includes(k));
+const heard = Object.entries(options?.heard_from_channels || {}).filter(([k]) => !["referral", "partner"].includes(k));
+const chosen = new Set(v.interests || []);
+const today = new Date().toISOString().slice(0, 10);
+const err = (k) => (e[k] ? { "aria-invalid": "true", "aria-describedby": `mg-${k}-err` } : {});
+const open = (slots || []).filter((t) => t.available);
+---
+<div class="form" data-meet-greet>
+  {state.status === "ok" && (
+    <p class="form-status ok" role="status" tabindex="-1" data-focus>
+      Thank you! Your meet &amp; greet request for {state.whenLabel} is in. We've emailed you a confirmation and will be in touch if anything changes.
+    </p>
+  )}
+  {state.status === "err" && <p class="form-status err" role="alert" tabindex="-1" data-focus>{state.message}</p>}
+
+  {state.status !== "ok" && (
+    <>
+      <form method="get" action="#meet-greet" class="field" data-mg-date-form>
+        <label for="mg-date-pick">1. Choose a day <span class="req" aria-hidden="true">*</span></label>
+        <div class="date-row">
+          <input id="mg-date-pick" type="date" name="mg_date" min={today} value={date} required data-mg-date />
+          <button class="btn small secondary" type="submit" data-mg-show>Show times</button>
+        </div>
+        <p class="hint" data-mg-hint aria-live="polite">
+          {slots === null ? "Pick a day to see open times." : open.length ? `${open.length} open time${open.length === 1 ? "" : "s"} on this day.` : "No open times that day. Please try another day, or call us."}
+        </p>
+      </form>
+
+      <form method="post" action="#meet-greet" novalidate>
+        <input type="hidden" name="form" value="meet_greet" />
+        <input type="hidden" name="date" value={date} data-mg-date-hidden />
+        <div class="hp" aria-hidden="true"><label>Leave this empty <input type="text" name="website" tabindex="-1" autocomplete="off" /></label></div>
+        <div class="form-grid">
+          <div class="field full">
+            <label for="mg-time">2. Choose a time <span class="req" aria-hidden="true">*</span></label>
+            <select id="mg-time" name="time" required {...err("time")} data-mg-time disabled={!open.length}>
+              <option value="">{open.length ? "Choose a time" : "Pick a day first"}</option>
+              {open.map((t) => <option value={t.time} selected={t.time === v.time}>{clockLabel(t.time)}</option>)}
+            </select>
+            {(e.time || e.date) && <p class="error" id="mg-time-err">{e.time || e.date}</p>}
+          </div>
+          <div class="field">
+            <label for="mg-name">Your name <span class="req" aria-hidden="true">*</span></label>
+            <input id="mg-name" name="owner_name" autocomplete="name" required maxlength="120" value={v.owner_name || ""} {...err("owner_name")} />
+            {e.owner_name && <p class="error" id="mg-owner_name-err">{e.owner_name}</p>}
+          </div>
+          <div class="field">
+            <label for="mg-dog">Dog's name <span class="req" aria-hidden="true">*</span></label>
+            <input id="mg-dog" name="dog_name" required maxlength="80" value={v.dog_name || ""} {...err("dog_name")} />
+            {e.dog_name && <p class="error" id="mg-dog_name-err">{e.dog_name}</p>}
+          </div>
+          <div class="field">
+            <label for="mg-email">Email <span class="req" aria-hidden="true">*</span></label>
+            <input id="mg-email" name="email" type="email" autocomplete="email" required maxlength="200" value={v.email || ""} {...err("email")} />
+            {e.email && <p class="error" id="mg-email-err">{e.email}</p>}
+          </div>
+          <div class="field">
+            <label for="mg-phone">Phone <span class="req" aria-hidden="true">*</span></label>
+            <input id="mg-phone" name="phone" type="tel" autocomplete="tel" required maxlength="40" value={v.phone || ""} {...err("phone")} />
+            {e.phone && <p class="error" id="mg-phone-err">{e.phone}</p>}
+          </div>
+          <fieldset class="field full">
+            <legend>Interested in</legend>
+            <div class="checks">
+              {interestLabels.map(([k, label]) => <label><input type="checkbox" name="interests" value={k} checked={chosen.has(k)} />{label}</label>)}
+            </div>
+          </fieldset>
+          {heard.length > 0 && (
+            <div class="field">
+              <label for="mg-heard">How did you hear about us?</label>
+              <select id="mg-heard" name="heard_from">
+                <option value="">Choose (optional)</option>
+                {heard.map(([k, label]) => <option value={k} selected={v.heard_from === k}>{label}</option>)}
+              </select>
+            </div>
+          )}
+          <div class="field full">
+            <label for="mg-msg">Anything we should know? (optional)</label>
+            <textarea id="mg-msg" name="message" maxlength="2000">{v.message || ""}</textarea>
+          </div>
+        </div>
+        <div class="actions"><button class="btn" type="submit">Request my free meet &amp; greet</button></div>
+        <p class="fine">No account needed. We'll use your details only to arrange the visit.</p>
+      </form>
+    </>
+  )}
+</div>
+
+<script>
+  import { clockLabel } from "../lib/site.js";
+  // Load open times as soon as a day is picked, without a page reload.
+  for (const box of document.querySelectorAll("[data-meet-greet]")) {
+    const dateForm = box.querySelector("[data-mg-date-form]");
+    const dateInput = box.querySelector("[data-mg-date]");
+    const hidden = box.querySelector("[data-mg-date-hidden]");
+    const select = box.querySelector("[data-mg-time]");
+    const hint = box.querySelector("[data-mg-hint]");
+    const showBtn = box.querySelector("[data-mg-show]");
+    if (!dateForm || !dateInput || !select) continue;
+    if (showBtn) showBtn.hidden = true;
+    const load = async () => {
+      const day = dateInput.value;
+      hidden.value = day;
+      select.innerHTML = "";
+      const placeholder = new Option(day ? "Loading times…" : "Pick a day first", "");
+      select.add(placeholder);
+      select.disabled = true;
+      if (!day) return;
+      try {
+        const res = await fetch(`/forms/meet-greet-slots?date=${encodeURIComponent(day)}`, { headers: { Accept: "application/json" } });
+        const data = await res.json();
+        const open = (data.slots || []).filter((t) => t.available);
+        select.innerHTML = "";
+        select.add(new Option(open.length ? "Choose a time" : "No open times that day", ""));
+        for (const t of open) select.add(new Option(clockLabel(t.time), t.time));
+        select.disabled = !open.length;
+        hint.textContent = open.length ? `${open.length} open time${open.length === 1 ? "" : "s"} on this day.` : "No open times that day. Please try another day, or call us.";
+      } catch {
+        hint.textContent = "Couldn't load times. Please try again, or call us.";
+      }
+    };
+    dateInput.addEventListener("change", load);
+    dateForm.addEventListener("submit", (ev) => { ev.preventDefault(); load(); });
+  }
+</script>
