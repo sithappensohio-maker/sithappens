@@ -50,7 +50,9 @@ jobs:
 
   website-e2e:
     name: Public website browser checks (forms, a11y, Lighthouse)
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.58 ships no Chromium for ubuntu-latest (26.04).
+    # Move to ubuntu-latest when website/ upgrades @playwright/test.
+    runs-on: ubuntu-24.04
     needs: website
     services:
       mongo:
