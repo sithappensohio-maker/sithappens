@@ -18,7 +18,7 @@ DNS, tunnel or production setting has changed.
 | 4 | Website container (Astro, server-rendered), Compose service on `127.0.0.1:8090` | done |
 | 5 | Booking links into the portal + "came from the website" attribution | done |
 | 6 | QA: Playwright, axe, Lighthouse in CI; phone testing | done (real-phone pass happens on the preview, phase 7) |
-| 7 | Private preview hostname behind Cloudflare Access | scripts + runbook ready; server steps are the owner's |
+| 7 | Private preview at `website-preview.sithappens.app` behind Cloudflare Access | scripts + runbook ready; server and dashboard steps are the owner's |
 | 8 | Launch (owner approval): tunnel route, DNS, redirects, Search Console, Google Business Profile | |
 
 ## Phase 1 — what the Webador site has today (fetched 2026-12-23)
@@ -26,6 +26,12 @@ DNS, tunnel or production setting has changed.
 * **Canonical host is `www.sithappensohiodogtraining.com`.** The bare domain
   301-redirects to it, and every page's canonical tag says `www`. The new site
   must keep `www` as canonical (`website_config.canonical_base_url`).
+* **The domain's DNS is not on Cloudflare** (checked 2026-12-23). The
+  nameservers are Openprovider (through Webador), MX is `mail.webador.com`,
+  SPF covers Webador and MailerLite, and there are a MailerLite verification
+  and two Google site-verification TXT records. Moving the DNS to Cloudflare
+  is part of the launch (see PREVIEW_AND_LAUNCH.md), so the preview runs at
+  `website-preview.sithappens.app`.
 * `robots.txt` only names the sitemap. The sitemap lists 11 URLs.
 * Every page has a canonical tag, a meta description and JSON-LD.
 * **No prices, hours, or boarding/pickup/vaccination/cancellation policies
@@ -203,9 +209,15 @@ npm run test:e2e              # starts a seeded test app + the built site itself
 ### Switching it on
 
 Step by step, with how to undo each step: **[PREVIEW_AND_LAUNCH.md](PREVIEW_AND_LAUNCH.md)**.
-In short: your usual git pull + rebuild, run `scripts/website-enable.sh`, set up a Cloudflare Access
-lock, add the preview tunnel hostname and its DNS record, review, then launch
-(`www` + bare domain), which is a separate decision.
+In short:
+1. Your usual git pull + rebuild, then `scripts/website-enable.sh`.
+2. Turn on Cloudflare Zero Trust (free) and lock `website-preview.sithappens.app`
+   with Access.
+3. Add that hostname to the tunnel, then its DNS record (in the `sithappens.app`
+   zone), and review.
+4. The launch is a separate decision. It moves `sithappensohiodogtraining.com`'s
+   DNS from Webador/Openprovider to Cloudflare, keeping its Webador mail and
+   MailerLite records, then points `www` and the bare domain at the tunnel.
 
 ### Known
 
