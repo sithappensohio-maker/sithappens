@@ -149,17 +149,17 @@ function hexToHueDeg(hex) {
 // accent, empty-state art, etc.) are left unscrimmed — they're decorative
 // elements in their own right, not backgrounds text needs to sit on top of.
 export const THEME_ASSET_SLOT_CONFIG = {
-  heroBackground:          { cssVar: "--theme-asset-hero-background",           size: "pdp",      scrim: "directional" },
+  heroBackground:          { cssVar: "--theme-asset-hero-background",           size: "pdp",      scrim: "directional", focus: true },
   sidebarAccentTop:        { cssVar: "--theme-asset-sidebar-accent-top",        size: "card" },
   sidebarAccentBottom:     { cssVar: "--theme-asset-sidebar-accent-bottom",     size: "card" },
   // Owner, 2026-10-18: "still isnt right its blurry" — bumping this to
   // "pdp" (900px) wasn't enough on its own. The upload panel itself tells
   // the admin to supply a 1600×300 image (ThemeAssetSlot.jsx) — "zoom"
   // (1600px) is that slot's own stated native resolution, not a guess.
-  sectionHeaderBackground: { cssVar: "--theme-asset-section-header-background", size: "zoom",      scrim: "directional" },
-  dashboardCardOverlay:    { cssVar: "--theme-asset-dashboard-card-overlay",    size: "card",      scrim: "flat" },
-  eventBanner:             { cssVar: "--theme-asset-event-banner",              size: "pdp",       scrim: "directional" },
-  loginBackground:         { cssVar: "--theme-asset-login-background",          size: "pdp",       scrim: "flat" },
+  sectionHeaderBackground: { cssVar: "--theme-asset-section-header-background", size: "zoom",      scrim: "directional", focus: true },
+  dashboardCardOverlay:    { cssVar: "--theme-asset-dashboard-card-overlay",    size: "card",      scrim: "flat", focus: true },
+  eventBanner:             { cssVar: "--theme-asset-event-banner",              size: "pdp",       scrim: "directional", focus: true },
+  loginBackground:         { cssVar: "--theme-asset-login-background",          size: "pdp",       scrim: "flat", focus: true },
   loginAccent:             { cssVar: "--theme-asset-login-accent",              size: "card" },
   cornerSticker:           { cssVar: "--theme-asset-corner-sticker",            size: "card" },
   announcementAccent:      { cssVar: "--theme-asset-announcement-accent",       size: "card" },
@@ -172,6 +172,20 @@ export const THEME_ASSET_SLOT_CONFIG = {
   // never split by client/staff portal — this matches that precedent).
   cardFrame:               { cssVar: "--theme-asset-card-frame",               size: "card" },
 };
+
+// `focus: true` marks the slots the app shows with background-size: cover,
+// i.e. the ones that get cropped to fit their box. Each has a focus point
+// (Theme Studio's picker, stored per theme as asset_focus[slot] = {x, y} in
+// percent) that becomes the image layer's background-position, so the part
+// that matters stays in view at every screen size. The other slots are
+// shown whole (contain / small badges), so there is nothing to aim.
+export function themeAssetFocusPosition(focus) {
+  const x = Number(focus?.x);
+  const y = Number(focus?.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const clamp = (n) => Math.min(100, Math.max(0, Math.round(n)));
+  return `${clamp(x)}% ${clamp(y)}%`;
+}
 
 // Exported so Theme Studio's live-preview pane can resolve the exact same
 // URLs for a DRAFT (unsaved) theme without duplicating this logic.
@@ -275,6 +289,15 @@ function applyBranding(b) {
   const assets = b.assets || {};
   for (const [slot, { cssVar, size }] of Object.entries(THEME_ASSET_SLOT_CONFIG)) {
     root.style.setProperty(cssVar, themeAssetLayeredValue(slot, assets[slot], size));
+  }
+  // Focus points: no var at all when unset, so each CSS rule's own fallback
+  // (centre, or top for the client section header) applies as before.
+  const focus = b.asset_focus || {};
+  for (const [slot, { cssVar, focus: focusable }] of Object.entries(THEME_ASSET_SLOT_CONFIG)) {
+    if (!focusable) continue;
+    const pos = themeAssetFocusPosition(focus[slot]);
+    if (pos) root.style.setProperty(`${cssVar}-position`, pos);
+    else root.style.removeProperty(`${cssVar}-position`);
   }
 
   // Per-surface opt-in (Client Portal / Staff Portal / Login), theme
