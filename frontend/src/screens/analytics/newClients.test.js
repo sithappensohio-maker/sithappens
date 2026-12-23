@@ -22,3 +22,7 @@ test("every public door asks how they heard about us", () => {
   expect(read("components/ContactInquiryModal.jsx")).toContain('heard_from_channel: ""');
   expect(read("screens/Analytics.jsx")).toContain('{tab === "new_clients" && <NewClientsTab />}');
 });
+
+test("the fallback choices never offer the website channel either", () => {
+  expect(FALLBACK_LEAD_CHANNELS.map((c) => c.key)).not.toContain("website");
+});

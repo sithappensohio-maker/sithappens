@@ -1,0 +1,28 @@
+{
+  "name": "sithappens-website",
+  "private": true,
+  "type": "module",
+  "description": "Public marketing website for Sit Happens Dog Training (www.sithappensohiodogtraining.com). Server-rendered; reads its content and business facts from the app's /api/public/website endpoints.",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1 --port 8090",
+    "build": "astro build",
+    "start": "node ./dist/server/entry.mjs",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "@astrojs/node": "11.2.2",
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource/cormorant-garamond": "5.3.1",
+    "astro": "7.5.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2",
+    "axe-core": "4.14.1",
+    "lighthouse": "13.9.1",
+    "vitest": "5.1.2"
+  }
+}

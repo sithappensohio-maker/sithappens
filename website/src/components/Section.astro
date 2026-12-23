@@ -1,0 +1,147 @@
+---
+// One page section, drawn by its type. Everything shown comes from the app's
+// rendered payload (prices and hours are already today's real values).
+import Buttons from "./Buttons.astro";
+import Img from "./Img.astro";
+import Paras from "./Paras.astro";
+import MeetGreetForm from "./MeetGreetForm.astro";
+import ContactForm from "./ContactForm.astro";
+
+const { s, ctx = {}, live = {}, form = {} } = Astro.props;
+const headingId = `h-${s.id}`;
+const programs = (live.programs?.programs || []);
+const sessions = (live.photography?.session_types || []);
+const money = (n) => (Number.isInteger(n) ? `$${n}` : `$${Number(n).toFixed(2)}`);
+const anchor = s.type === "meet_greet_form" ? "meet-greet" : s.type === "contact_form" ? "form" : s.id;
+// Card titles sit one level under the section heading; with no section
+// heading they are the next level after the page's h1 (no skipped levels).
+const Item = s.heading ? "h3" : "h2";
+---
+<section class="section" id={anchor} aria-labelledby={s.heading ? headingId : undefined} data-section={s.type}>
+  <div class="wrap">
+    {s.type === "image_text" && s.image ? (
+      <div class="split">
+        <Img image={s.image} class="rounded-photo" />
+        <div>
+          {s.eyebrow && <p class="eyebrow">{s.eyebrow}</p>}
+          {s.heading && <h2 id={headingId}>{s.heading}</h2>}
+          <Paras text={s.body} class="lede" />
+          <Buttons buttons={s.buttons} ctx={ctx} />
+        </div>
+      </div>
+    ) : s.type === "cta" ? (
+      <div class="callout">
+        <div>
+          {s.heading && <h2 id={headingId}>{s.heading}</h2>}
+          <Paras text={s.body} class="lede" />
+        </div>
+        <Buttons buttons={s.buttons} ctx={ctx} />
+      </div>
+    ) : (
+      <>
+        {(s.eyebrow || s.heading || s.body) && s.type !== "pricing" && (
+          <div class="section-head">
+            {s.eyebrow && <p class="eyebrow">{s.eyebrow}</p>}
+            {s.heading && <h2 id={headingId}>{s.heading}</h2>}
+            <Paras text={s.body} class="lede" />
+          </div>
+        )}
+
+        {s.type === "pricing" && (
+          <div class="split">
+            <div>
+              {s.eyebrow && <p class="eyebrow">{s.eyebrow}</p>}
+              {s.heading && <h2 id={headingId}>{s.heading}</h2>}
+              <Paras text={s.body} class="lede" />
+              <Buttons buttons={s.buttons} ctx={ctx} />
+            </div>
+            {s.pricing?.available ? (
+              <div class="price-card">
+                <p class="price-headline">{s.pricing.headline_price}<span>{s.pricing.headline_unit}</span></p>
+                <ul class="price-rows">
+                  {s.pricing.rows.map((r) => <li><span>{r.label}</span><b>{r.price} {r.unit}</b></li>)}
+                </ul>
+                <p class="fine">Standard rates for new clients. Start with a free meet &amp; greet.</p>
+              </div>
+            ) : (
+              <div class="price-card"><p>Call us for current rates.</p></div>
+            )}
+          </div>
+        )}
+
+        {(s.type === "features" || s.type === "steps") && s.items.length > 0 && (
+          s.type === "steps" ? (
+            <ol class="grid steps-list">
+              {s.items.map((it, i) => <li class="card"><span class="step-num" aria-hidden="true">{i + 1}</span><Item>{it.title}</Item><p>{it.body}</p></li>)}
+            </ol>
+          ) : (
+            <div class="grid">{s.items.map((it) => <div class="card"><Item>{it.title}</Item><p>{it.body}</p></div>)}</div>
+          )
+        )}
+
+        {s.type === "faq" && (
+          <div class="faq">
+            {s.items.map((it) => <details><summary>{it.title}</summary><p>{it.body}</p></details>)}
+          </div>
+        )}
+
+        {s.type === "gallery" && s.images.length > 0 && (
+          <div class="gallery">
+            {s.images.map((im) => <figure><Img image={im} preferred="card" sizes="(max-width: 760px) 50vw, 25vw" />{im.caption && <figcaption>{im.caption}</figcaption>}</figure>)}
+          </div>
+        )}
+
+        {s.type === "hours" && s.hours && (
+          <>
+            <ul class="hours">{s.hours.lines.map((l) => <li><span>{l.days}</span><b>{l.hours}</b></li>)}</ul>
+            {s.hours.note && <p class="fine hours-note">{s.hours.note}</p>}
+          </>
+        )}
+
+        {s.type === "contact_details" && s.contact && (
+          <ul class="contact-list">
+            {s.contact.phone && <li><span>Phone</span><a href={s.contact.phone_href}>{s.contact.phone}</a></li>}
+            {s.contact.email && <li><span>Email</span><a href={`mailto:${s.contact.email}`}>{s.contact.email}</a></li>}
+            {s.contact.address && <li><span>Address</span>{s.contact.address}{s.contact.map_url && <> · <a href={s.contact.map_url} rel="noopener">Directions</a></>}</li>}
+          </ul>
+        )}
+
+        {s.type === "training_programs" && (
+          programs.length ? (
+            <div class="grid">
+              {programs.map((p) => (
+                <article class="card program-card">
+                  <p class="tag">{p.type_label}</p>
+                  <Item>{p.name}</Item>
+                  {p.description && <p>{p.description}</p>}
+                  <p class="price">{p.pricing?.display || "Contact us for pricing"}</p>
+                </article>
+              ))}
+            </div>
+          ) : <p class="lede">Ask us about puppy training, obedience, behavior modification and service dog training.</p>
+        )}
+
+        {s.type === "photography_services" && (
+          sessions.length ? (
+            <div class="grid">
+              {sessions.map((t) => (
+                <article class="card program-card">
+                  {t.cover_version && <img src={`/media/photography/cover/${encodeURIComponent(t.id)}?v=${encodeURIComponent(t.cover_version)}`} alt="" loading="lazy" decoding="async" width="640" height="400" />}
+                  {t.kind_label && <p class="tag">{t.kind_label}</p>}
+                  <Item>{t.name}</Item>
+                  {t.description && <p>{t.description}</p>}
+                  {t.base_price > 0 && <p class="price">{money(t.base_price)}{t.duration_minutes ? ` · ${t.duration_minutes} minutes` : ""}</p>}
+                </article>
+              ))}
+            </div>
+          ) : <p class="lede">Ask us about upcoming photo sessions.</p>
+        )}
+
+        {s.type === "meet_greet_form" && <MeetGreetForm state={form.meet_greet} options={live.inquiryOptions} />}
+        {s.type === "contact_form" && <ContactForm state={form.contact} options={live.inquiryOptions} />}
+
+        {!["pricing", "cta", "image_text"].includes(s.type) && <Buttons buttons={s.buttons} ctx={ctx} />}
+      </>
+    )}
+  </div>
+</section>

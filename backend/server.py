@@ -871,6 +871,7 @@ class RegisterIn(BaseModel):
     referred_by_code: Optional[str] = None  # a client's referral code OR a partner code (domains/growth/attribution)
     heard_from: str = Field(default="", max_length=40)          # "How did you hear about us?" (attribution.LEAD_CHANNELS)
     heard_from_detail: str = Field(default="", max_length=200)
+    landing: Optional[Dict[str, Any]] = None   # arrived from the public website (attribution.clean_landing)
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -1791,7 +1792,7 @@ async def register(body: RegisterIn, request: Request):
         "waiver": False,
         "referred_by_code": ref_code,
         **growth_attribution.new_client_fields(resolved=resolved_ref, heard_from=body.heard_from,
-                                               detail=body.heard_from_detail, via="sign_up"),
+                                               detail=body.heard_from_detail, via="sign_up", landing=body.landing),
         "created_at": now_iso(),
     }
     await db.clients.insert_one(client_doc)
@@ -3076,6 +3077,7 @@ class MeetGreetRequestIn(BaseModel):
     ref_code: str = Field(default="", max_length=24)         # a referral / partner link they arrived by
     heard_from: str = Field(default="", max_length=40)       # "How did you hear about us?"
     heard_from_detail: str = Field(default="", max_length=200)
+    landing: Optional[Dict[str, Any]] = None   # arrived from the public website (attribution.clean_landing)
 
 
 @api.post("/public/meet-greet-request")
@@ -3168,7 +3170,7 @@ async def request_meet_greet(body: MeetGreetRequestIn, request: Request):
         from domains.growth import attribution as growth_attribution
         await growth_attribution.stamp_existing(
             db, client_id, resolved=await growth_attribution.resolve_code(db, body.ref_code),
-            heard_from=body.heard_from, detail=body.heard_from_detail, via="meet_greet")
+            heard_from=body.heard_from, detail=body.heard_from_detail, via="meet_greet", landing=body.landing)
 
         # Put the slot on the calendar so it (a) shows up on the admin's schedule
         # and (b) itself blocks any later Meet & Greet request for the same time.
@@ -30875,6 +30877,10 @@ BACKUP_COLLECTIONS = [
     # The pictures those themes point at (Theme Studio uploads). Stored as raw
     # bytes; the file carries them as base64 (rules.BINARY_COLLECTIONS).
     "theme_assets",
+    # The public marketing website (domains/website): page drafts and what is
+    # live, every published version, banners, settings and its photos (raw
+    # bytes — rules.BINARY_COLLECTIONS).
+    "website_pages", "website_page_versions", "website_banners", "website_config", "website_photos",
     # Printify print-on-demand — a stuck/held row represents a real
     # production obligation (paid, not yet submitted); losing it on restore
     # would mean no record the order still needs to go out. The webhook
@@ -58851,6 +58857,9 @@ PERMISSION_KEYS = (
     # settings. Owner/manager by default; _empty_perms() defaults every other
     # role False. (Booking and taking payment stay booking_edit / take_payments.)
     "photo_sessions", "photo_galleries", "photo_finance", "photo_settings",
+    # The public marketing website (domains/website): page words, banners,
+    # website photos and website settings. Owner/manager by default.
+    "website",
 )
 
 

@@ -82,3 +82,9 @@ backend/stripe_refund_reconciliation_*_dry_run.*
 frontend/e2e/results/
 frontend/e2e/report/
 frontend/e2e/.seed.json
+
+# Public website (website/)
+website/dist/
+website/.astro/
+website/test-results/
+website/playwright-report/

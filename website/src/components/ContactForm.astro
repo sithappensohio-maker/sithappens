@@ -1,0 +1,100 @@
+---
+// "Tell us about your dog": forwarded to the app's /api/public/contact-inquiry,
+// which saves it, creates a prospect and emails the owner. The choices come
+// from the app (/api/public/contact-inquiry-options) so the form, the email and
+// the admin's Inquiries list always use the same words.
+const { state = {}, options } = Astro.props;
+const v = state.values || {};
+const e = state.errors || {};
+const interests = Object.entries(options?.interests || { daycare: "Daycare", boarding: "Boarding", in_person_training: "In-person training", not_sure: "Not sure — help me choose" });
+const concerns = Object.entries(options?.concerns || { other: "Other" });
+const contact = Object.entries(options?.preferred_contact || { call: "Call", text: "Text", email: "Email" });
+const heard = Object.entries(options?.heard_from_channels || {}).filter(([k]) => !["referral", "partner", "website"].includes(k));
+const has = (k, val) => (v[k] || []).includes(val);
+const err = (k) => (e[k] ? { "aria-invalid": "true", "aria-describedby": `cf-${k}-err` } : {});
+---
+<div class="form">
+  {state.status === "ok" && (
+    <p class="form-status ok" role="status" tabindex="-1" data-focus>
+      Thank you! We've got your message and will get back to you soon. A confirmation is on its way to your inbox.
+    </p>
+  )}
+  {state.status === "err" && <p class="form-status err" role="alert" tabindex="-1" data-focus>{state.message}</p>}
+  {state.status !== "ok" && (
+    <form method="post" action="#form" novalidate>
+      <input type="hidden" name="form" value="contact" />
+      <div class="hp" aria-hidden="true"><label>Leave this empty <input type="text" name="website" tabindex="-1" autocomplete="off" /></label></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="cf-name">Your name <span class="req" aria-hidden="true">*</span></label>
+          <input id="cf-name" name="name" autocomplete="name" required maxlength="120" value={v.name || ""} {...err("name")} />
+          {e.name && <p class="error" id="cf-name-err">{e.name}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-email">Email <span class="req" aria-hidden="true">*</span></label>
+          <input id="cf-email" name="email" type="email" autocomplete="email" required maxlength="200" value={v.email || ""} {...err("email")} />
+          {e.email && <p class="error" id="cf-email-err">{e.email}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-phone">Phone <span class="req" aria-hidden="true">*</span></label>
+          <input id="cf-phone" name="phone" type="tel" autocomplete="tel" required maxlength="40" value={v.phone || ""} {...err("phone")} />
+          {e.phone && <p class="error" id="cf-phone-err">{e.phone}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-pref">Best way to reach you <span class="req" aria-hidden="true">*</span></label>
+          <select id="cf-pref" name="preferred_contact" {...err("preferred_contact")}>
+            {contact.map(([k, label]) => <option value={k} selected={v.preferred_contact === k}>{label}</option>)}
+          </select>
+          {e.preferred_contact && <p class="error" id="cf-preferred_contact-err">{e.preferred_contact}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-dog">Dog's name <span class="req" aria-hidden="true">*</span></label>
+          <input id="cf-dog" name="dog_name" required maxlength="80" value={v.dog_name || ""} {...err("dog_name")} />
+          {e.dog_name && <p class="error" id="cf-dog_name-err">{e.dog_name}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-breed">Breed <span class="req" aria-hidden="true">*</span></label>
+          <input id="cf-breed" name="breed" required maxlength="120" value={v.breed || ""} {...err("breed")} />
+          {e.breed && <p class="error" id="cf-breed-err">{e.breed}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-age">Dog's age <span class="req" aria-hidden="true">*</span></label>
+          <input id="cf-age" name="dog_age" required maxlength="40" placeholder="e.g. 2 years" value={v.dog_age || ""} {...err("dog_age")} />
+          {e.dog_age && <p class="error" id="cf-dog_age-err">{e.dog_age}</p>}
+        </div>
+        <div class="field">
+          <label for="cf-zip">ZIP code (optional)</label>
+          <input id="cf-zip" name="zip" autocomplete="postal-code" maxlength="20" value={v.zip || ""} />
+        </div>
+        <fieldset class="field full" {...(e.interests ? { "aria-describedby": "cf-interests-err" } : {})}>
+          <legend>What are you interested in? <span class="req" aria-hidden="true">*</span></legend>
+          <div class="checks">
+            {interests.map(([k, label]) => <label><input type="checkbox" name="interests" value={k} checked={has("interests", k)} />{label}</label>)}
+          </div>
+          {e.interests && <p class="error" id="cf-interests-err">{e.interests}</p>}
+        </fieldset>
+        <fieldset class="field full">
+          <legend>Anything you'd like help with?</legend>
+          <div class="checks">
+            {concerns.map(([k, label]) => <label><input type="checkbox" name="concerns" value={k} checked={has("concerns", k)} />{label}</label>)}
+          </div>
+        </fieldset>
+        <div class="field full">
+          <label for="cf-msg">Tell us about your dog <span class="req" aria-hidden="true">*</span></label>
+          <textarea id="cf-msg" name="message" required maxlength="4000" {...err("message")}>{v.message || ""}</textarea>
+          {e.message && <p class="error" id="cf-message-err">{e.message}</p>}
+        </div>
+        {heard.length > 0 && (
+          <div class="field">
+            <label for="cf-heard">How did you hear about us?</label>
+            <select id="cf-heard" name="heard_from">
+              <option value="">Choose (optional)</option>
+              {heard.map(([k, label]) => <option value={k} selected={v.heard_from_channel === k}>{label}</option>)}
+            </select>
+          </div>
+        )}
+      </div>
+      <div class="actions"><button class="btn" type="submit">Send</button></div>
+    </form>
+  )}
+</div>

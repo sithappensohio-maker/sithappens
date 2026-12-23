@@ -1,0 +1,6 @@
+---
+import { paragraphs } from "../lib/site.js";
+const { text, class: cls } = Astro.props;
+const ps = paragraphs(text);
+---
+{ps.length > 0 && <div class={cls}>{ps.map((p) => <p>{p}</p>)}</div>}

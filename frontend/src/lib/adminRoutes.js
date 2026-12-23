@@ -51,6 +51,7 @@ export const ADMIN_PATH_BY_TAB = {
   audit: "/admin/audit-log",
   settings: "/admin/settings",
   theme_studio: "/admin/theme-studio",
+  website: "/admin/website",
   tutorials: "/admin/help",
 };
 
@@ -156,6 +157,7 @@ const SIMPLE_ROUTE_TO_TAB = {
   "bulk-email": "bulkemail",
   "audit-log": "audit",
   "theme-studio": "theme_studio",
+  "website": "website",
   "help": "tutorials",
 };
 

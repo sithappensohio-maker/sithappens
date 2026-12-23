@@ -15,6 +15,7 @@ import PortalFilesSection from "../components/PortalFilesSection";
 import PortalGiftCards from "../components/PortalGiftCards";
 import IntakePortalSection from "../components/IntakePortalSection";
 import PortalBookWizard from "../components/PortalBookWizard";
+import { bookTypeFromSearch, withoutLinkParams } from "../lib/landing";
 import PhotoSessionBooking from "../components/photography/PhotoSessionBooking";
 import { sessionBeingPaid } from "../lib/photoSessionFee";
 import HomeworkIncentivesPanel from "../components/HomeworkIncentivesPanel";
@@ -1189,6 +1190,23 @@ export default function Portal() {
     if (publicServices.some(s => s.id === wanted && s.service_type === "photography")) goPhotographyBookSession(wanted);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the services arrive
   }, [photoBookWanted, publicServices]);
+  // "Book daycare" / "Book boarding" on the public website lands here
+  // (/portal?book=daycare, after sign-in for a guest): open the booking wizard
+  // on that service once the services have loaded, through the same gate as
+  // the Book Now button (a dog first, then the setup checklist).
+  const [bookTypeWanted, setBookTypeWanted] = useState(() => (
+    typeof window === "undefined" ? "" : bookTypeFromSearch(window.location.search)));
+  useEffect(() => {
+    if (!bookTypeWanted || publicServices.length === 0) return;
+    const wanted = bookTypeWanted;
+    setBookTypeWanted("");
+    window.history.replaceState({}, "", window.location.pathname + withoutLinkParams(window.location.search) + window.location.hash);
+    if (!publicServices.some(s => s.service_type === wanted)) return;
+    setRebookSeed({ service_type: wanted });
+    if (dogs.length === 0) setDogModal({ open: true, dog: null });
+    else openBookingIfReady();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the services arrive
+  }, [bookTypeWanted, publicServices]);
   // A refused photography booking's fix-it button. Declared here, before the
   // early returns, and so written with state setters only (see above).
   const photoBookingFixActions = ["upload_vaccines", "sign_waiver", "request_evaluation", "pay_balance",

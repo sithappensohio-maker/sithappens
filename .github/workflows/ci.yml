@@ -29,6 +29,82 @@ jobs:
       - run: yarn test:ci
       - run: yarn build
 
+  website:
+    name: Public website tests + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+
+  website-e2e:
+    name: Public website browser checks (forms, a11y, Lighthouse)
+    # Pinned: Playwright 1.58 ships no Chromium for ubuntu-latest (26.04).
+    # Move to ubuntu-latest when website/ upgrades @playwright/test.
+    runs-on: ubuntu-24.04
+    needs: website
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # website/e2e/start-backend.mjs seeds sit_happens_test_e2e_website (the
+      # seed refuses any database name without "test") and switches email off.
+      MONGO_URL: mongodb://127.0.0.1:27017
+      JWT_SECRET: ci-only-jwt-secret-not-used-in-production
+      E2E_PYTHON: python
+      BACKUP_ROOT: ${{ github.workspace }}/backend/_ci_website_backups
+      SCHOOL_MEDIA_ROOT: ${{ github.workspace }}/backend/_ci_website_media
+      ASTRO_TELEMETRY_DISABLED: "1"
+      CI: "true"
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements-test.txt
+      - run: pip install -r ../backend/requirements-test.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: mkdir -p "$BACKUP_ROOT" "$SCHOOL_MEDIA_ROOT"
+      - run: npm run build
+      - run: npm run test:e2e
+      - name: Keep the Lighthouse reports and any failure traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-e2e-reports
+          path: |
+            website/test-results/
+            website/playwright-report/
+          retention-days: 14
+
   backend-architecture:
     name: Backend compile + modernization guards
     runs-on: ubuntu-latest

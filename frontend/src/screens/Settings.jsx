@@ -1544,6 +1544,7 @@ const PERM_META = [
   { key: "photo_galleries",         label: "Publish Photo Galleries", desc: "Add a customer's private gallery link to a session, publish it to their portal, and see the link itself." },
   { key: "photo_finance",           label: "Photography Money",       desc: "Photography income and the gallery orders recorded as income." },
   { key: "photo_settings",          label: "Photography Settings",    desc: "The studio's settings: gallery sites, the gallery site shortcut, the checklist and how many days a gallery takes." },
+  { key: "website",                 label: "Public Website",          desc: "The marketing website: page words, photos, announcement banners, redirects and search settings. Prices and hours stay in Services and Settings." },
 ];
 
 // Dependencies: granting the dependent permission auto-suggests enabling the base.

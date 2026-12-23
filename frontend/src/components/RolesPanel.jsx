@@ -53,6 +53,7 @@ const PERM_LABELS = {
   photo_galleries: "Publish photo galleries (and see gallery links)",
   photo_finance: "Photography money (income, gallery sales)",
   photo_settings: "Photography settings",
+  website: "Public website (pages, photos, banners, SEO)",
 };
 
 export default function RolesPanel() {
